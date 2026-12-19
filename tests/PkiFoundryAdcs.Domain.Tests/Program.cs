@@ -5194,12 +5194,22 @@ static void LicenseNoticesAndFirstLaunch()
     foreach (var document in new[] { "README.md", "NOTICE.md", "SECURITY.md", "CONTRIBUTING.md", "TRADEMARKS.md", "CHANGELOG.md", Path.Combine("docs", "development.md") })
         Check.True(!ReadText(document).Contains("_genAI", StringComparison.Ordinal), document + " names no private notes");
 
-    // Private maintainer tooling and the attributes file stay out of every public snapshot.
-    var attributes = ReadText(".gitattributes");
-    Check.True(attributes.Contains("/maintainer/** export-ignore", StringComparison.Ordinal) && attributes.Contains("/.gitattributes export-ignore", StringComparison.Ordinal),
-        ".gitattributes keeps maintainer tooling out of public snapshots");
-    Check.True(File.Exists(Path.Combine(RepoRoot(), "maintainer", "Publish-PublicSnapshot.ps1")) && File.Exists(Path.Combine(RepoRoot(), ".github", "scripts", "Test-PublicContent.ps1")),
-        "promotion and content-scan scripts exist");
+    // Private maintainer tooling and the attributes file stay out of every public snapshot. These tests run in both
+    // repositories: the private one, which has .gitattributes, and a public snapshot, which must not.
+    var attributesPath = Path.Combine(RepoRoot(), ".gitattributes");
+    if (File.Exists(attributesPath))
+    {
+        var attributes = File.ReadAllText(attributesPath);
+        Check.True(attributes.Contains("/maintainer/** export-ignore", StringComparison.Ordinal) && attributes.Contains("/.gitattributes export-ignore", StringComparison.Ordinal),
+            ".gitattributes keeps maintainer tooling out of public snapshots");
+        Check.True(File.Exists(Path.Combine(RepoRoot(), "maintainer", "Publish-PublicSnapshot.ps1")), "the promotion script exists");
+    }
+    else
+    {
+        var maintainer = Path.Combine(RepoRoot(), "maintainer");
+        Check.True(!Directory.Exists(maintainer) || !Directory.EnumerateFiles(maintainer, "*", SearchOption.AllDirectories).Any(), "a public snapshot has no maintainer tooling");
+    }
+    Check.True(File.Exists(Path.Combine(RepoRoot(), ".github", "scripts", "Test-PublicContent.ps1")), "the content-scan script exists");
     Check.True(ReadText(".github", "workflows", "release.yml").Contains("github.repository == 'patience0io/pkifoundry-adcs'", StringComparison.Ordinal),
         "the release workflow runs only in the public repository");
     Check.True(ReadText(".github", "workflows", "ci.yml").Contains("Test-PublicContent.ps1", StringComparison.Ordinal), "CI scans content on every push and pull request");
