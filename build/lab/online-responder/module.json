@@ -1,0 +1,19 @@
+{
+  "id": "lab-online-responder",
+  "version": "1",
+  "title": "Lab Online Responder (OCSP)",
+  "purpose": "Let the responder enroll for an OCSP Response Signing certificate from the enterprise CA, install the Online Responder, and add a revocation configuration that reads the CA's CRLs.",
+  "audience": "lab",
+  "readOnly": false,
+  "installsRoles": true,
+  "createsForest": false,
+  "installsAdcs": true,
+  "runOn": "First the enterprise lab CA as an Enterprise Admin, then the domain-joined lab responder. Both elevated.",
+  "doesNot": [
+    "Run unless the engineer passes -Lab",
+    "Install a CA",
+    "Change the CA's AIA; Set-LabCaPublishing.ps1 -OcspUrl does that",
+    "Replace an existing revocation configuration",
+    "Restart the computer"
+  ]
+}

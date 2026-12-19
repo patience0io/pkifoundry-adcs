@@ -1,0 +1,18 @@
+{
+  "id": "lab-templates-2",
+  "version": "1",
+  "title": "Second hierarchy templates and test",
+  "purpose": "New-LabMlDsaTemplates.ps1 publishes one extra hierarchy's templates on that enterprise CA only: ML-DSA chain templates, or classical copies named with the algorithm. Test-LabMlDsaChain.ps1 enrolls a code signing certificate from an ML-DSA CA, shows the chain and its algorithms, checks it and signs a test script. The app does not run these scripts.",
+  "audience": "lab",
+  "readOnly": false,
+  "installsRoles": false,
+  "createsForest": false,
+  "installsAdcs": false,
+  "runOn": "The templates script on the extra hierarchy's enterprise CA as an Enterprise Admin; the test on a lab test computer, elevated.",
+  "doesNot": [
+    "Run unless the engineer passes -Lab",
+    "Publish the lab's sign-in templates on the extra CA",
+    "Change another CA or the auto-enrollment Group Policy",
+    "Restart a service or the computer"
+  ]
+}

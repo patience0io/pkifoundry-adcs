@@ -1,0 +1,18 @@
+{
+  "id": "lab-server-readiness",
+  "version": "3",
+  "title": "Server readiness",
+  "purpose": "Read the computer that is about to change and write a versioned JSON file. The app does not run this script.",
+  "audience": "lab",
+  "readOnly": true,
+  "installsRoles": false,
+  "createsForest": false,
+  "installsAdcs": false,
+  "runOn": "The lab virtual machine you are about to change, before a forest or a CA is installed.",
+  "doesNot": [
+    "Install a role",
+    "Join or create a domain",
+    "Change the clock, the network, or the disk",
+    "Collect a password, a private key, or a certificate"
+  ]
+}

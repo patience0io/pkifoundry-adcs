@@ -1,0 +1,18 @@
+{
+  "id": "lab-security-baseline",
+  "version": "1",
+  "title": "Windows security baseline",
+  "purpose": "Write three Group Policies cited from the Windows Server 2025 Security Baseline v2602, including NTLMv2, the server Attack Surface Reduction rules, advanced audit, and sudo disabled on Windows Server 2025. The app does not run it and does not import the toolkit backups.",
+  "audience": "lab",
+  "readOnly": false,
+  "installsRoles": false,
+  "createsForest": false,
+  "installsAdcs": false,
+  "runOn": "A domain controller in the lab domain, elevated.",
+  "doesNot": [
+    "Run unless the engineer passes -Lab",
+    "Import a Microsoft GPO backup",
+    "Download the Security Compliance Toolkit",
+    "Restart the computer"
+  ]
+}

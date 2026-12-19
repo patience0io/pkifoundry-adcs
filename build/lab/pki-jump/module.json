@@ -1,0 +1,19 @@
+{
+  "id": "lab-pki-jump",
+  "version": "1",
+  "title": "Tier 0 PKI management jump server",
+  "purpose": "Install AD CS, AD, DNS, and Group Policy GUI/RSAT management tools (certsrv.msc, certtmpl.msc, pkiview.msc, dsa.msc, gpmc.msc) on a dedicated Desktop Experience Tier 0 jump server and enforce RDP NLA. The app does not run this script.",
+  "audience": "lab",
+  "readOnly": false,
+  "installsRoles": true,
+  "createsForest": false,
+  "installsAdcs": false,
+  "runOn": "The domain-joined Tier 0 PKI Desktop Experience jump server (such as LAB-PKIJMP01), elevated.",
+  "doesNot": [
+    "Connect to an offline Root CA or Policy CA over the network",
+    "Install AD CS server roles or create a certification authority",
+    "Download packages from the Internet",
+    "Store passwords or private keys",
+    "Restart the computer"
+  ]
+}

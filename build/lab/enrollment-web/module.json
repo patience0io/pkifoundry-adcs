@@ -1,0 +1,20 @@
+{
+  "id": "lab-cep-ces",
+  "version": "1",
+  "title": "Certificate enrollment web services",
+  "purpose": "Install CEP and CES on a lab server for in-forest Kerberos enrollment over HTTPS. The app does not run this script.",
+  "audience": "lab",
+  "readOnly": false,
+  "installsRoles": true,
+  "createsForest": false,
+  "installsAdcs": false,
+  "runOn": "LAB-CES01, domain-joined, elevated, after the enterprise CA exists. Not on the CA, the PKI web server, or NDES.",
+  "doesNot": [
+    "Enable key-based renewal or a custom renewal port",
+    "Configure cross-forest enrollment",
+    "Use certificate authentication instead of Kerberos",
+    "Store a password in a file",
+    "Change the firewall",
+    "Restart the computer"
+  ]
+}

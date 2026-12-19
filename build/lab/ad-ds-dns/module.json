@@ -1,0 +1,20 @@
+{
+  "id": "lab-ad-ds-dns",
+  "version": "2",
+  "title": "Minimal AD DS and DNS lab",
+  "purpose": "Install AD DS and DNS and create a new forest on an isolated lab computer, after a Test-ADDSForestInstallation preflight. This is a prerequisite for a later AD CS lab, not a CA install.",
+  "audience": "lab",
+  "readOnly": false,
+  "installsRoles": true,
+  "createsForest": true,
+  "installsAdcs": false,
+  "runOn": "A workgroup lab virtual machine, elevated. Not a production server and not a computer joined to a production domain.",
+  "doesNot": [
+    "Install Active Directory Certificate Services",
+    "Contact an existing domain or a certification authority",
+    "Store a password in this file",
+    "Restart the computer",
+    "Create OUs or admin accounts",
+    "Read the optional build-out list"
+  ]
+}

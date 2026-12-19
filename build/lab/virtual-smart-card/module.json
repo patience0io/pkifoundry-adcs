@@ -1,0 +1,19 @@
+{
+  "id": "lab-virtual-smart-card",
+  "version": "1",
+  "title": "Virtual smart card logon test",
+  "purpose": "Create a TPM virtual smart card on a lab test computer and enroll the test user for the lab Smartcard Logon template, so smart card logon can be tested without a reader. The app does not run this script.",
+  "audience": "lab",
+  "readOnly": false,
+  "installsRoles": false,
+  "createsForest": false,
+  "installsAdcs": false,
+  "runOn": "LAB-CL01, or LAB-MEM01 when the lab builds it, domain-joined, with a virtual TPM. -Create elevated; -Enroll as the test user, not elevated.",
+  "doesNot": [
+    "Run unless the engineer passes -Lab",
+    "Store the PIN or the admin key",
+    "Turn on the VM's TPM; the Hyper-V VM lines do that",
+    "Change the CA, the templates or Active Directory",
+    "Restart the computer"
+  ]
+}

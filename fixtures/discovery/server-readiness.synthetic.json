@@ -1,0 +1,34 @@
+{
+  "schemaVersion": "discovery.server-readiness.v1",
+  "synthetic": true,
+  "moduleId": "lab-server-readiness",
+  "moduleVersion": "1",
+  "collectionMode": "offline",
+  "sourceKind": "discovery",
+  "observedAt": "2026-12-13T18:00:00Z",
+  "sensitivity": "low",
+  "status": "ok",
+  "errors": [],
+  "collector": {
+    "computerName": "LABDC",
+    "dnsHostName": "LABDC",
+    "script": "Get-LabServerReadiness.ps1",
+    "scriptVersion": "1"
+  },
+  "intendedRole": "domain-controller",
+  "server": {
+    "computerName": "LABDC",
+    "dnsHostName": "LABDC",
+    "windowsVersion": "Windows Server 2025 Datacenter",
+    "partOfDomain": false,
+    "domain": "WORKGROUP",
+    "workgroup": "WORKGROUP",
+    "ipv4": ["10.0.0.10"],
+    "dnsServers": ["10.0.0.10"],
+    "roles": [],
+    "systemDriveFreeBytes": 80000000000,
+    "timeZone": "UTC",
+    "timeService": "Running",
+    "installationType": "Server"
+  }
+}

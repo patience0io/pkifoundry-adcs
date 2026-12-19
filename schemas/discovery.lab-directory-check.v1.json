@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "discovery.lab-directory-check.v1",
+  "title": "Lab directory check",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "synthetic",
+    "moduleId",
+    "moduleVersion",
+    "collectionMode",
+    "sourceKind",
+    "observedAt",
+    "sensitivity",
+    "status",
+    "errors",
+    "collector",
+    "target",
+    "checks"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "discovery.lab-directory-check.v1" },
+    "synthetic": { "type": "boolean" },
+    "moduleId": { "const": "lab-directory-check" },
+    "moduleVersion": { "type": "string" },
+    "collectionMode": { "enum": ["offline", "connected", "hybrid", "manual"] },
+    "sourceKind": { "enum": ["discovery", "human", "default"] },
+    "observedAt": { "type": "string", "format": "date-time" },
+    "sensitivity": { "enum": ["low", "moderate", "high"] },
+    "status": { "enum": ["ok", "partial", "failed"] },
+    "errors": { "type": "array", "items": { "type": "string" } },
+    "collector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["computerName", "dnsHostName", "script", "scriptVersion"],
+      "properties": {
+        "computerName": { "type": "string" },
+        "dnsHostName": { "type": "string" },
+        "script": { "type": "string" },
+        "scriptVersion": { "type": "string" }
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["domainFqdn", "netbiosName", "options"],
+      "properties": {
+        "domainFqdn": { "type": "string" },
+        "netbiosName": { "type": "string" },
+        "options": {
+          "type": "array",
+          "items": { "enum": ["tier0-baseline"] }
+        }
+      }
+    },
+    "checks": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "domainNameMatches",
+        "dnsInstalled",
+        "isDomainController",
+        "tier0OuPresent",
+        "tier0AdminPresent"
+      ],
+      "properties": {
+        "domainNameMatches": { "type": "boolean" },
+        "dnsInstalled": { "type": "boolean" },
+        "isDomainController": { "type": "boolean" },
+        "tier0OuPresent": {
+          "oneOf": [{ "type": "boolean" }, { "type": "null" }]
+        },
+        "tier0AdminPresent": {
+          "oneOf": [{ "type": "boolean" }, { "type": "null" }]
+        }
+      }
+    }
+  }
+}

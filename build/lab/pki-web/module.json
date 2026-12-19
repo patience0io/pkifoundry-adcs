@@ -1,0 +1,19 @@
+{
+  "id": "lab-pki-web",
+  "version": "1",
+  "title": "Lab PKI web server",
+  "purpose": "Install IIS on the lab PKI web server and publish a folder where the CAs' CRLs and certificates are served over HTTP, with an optional share the CAs write into.",
+  "audience": "lab",
+  "readOnly": false,
+  "installsRoles": true,
+  "createsForest": false,
+  "installsAdcs": false,
+  "runOn": "The lab PKI web server, elevated. Not a CA, not the domain controller, and not a production server.",
+  "doesNot": [
+    "Run unless the engineer passes -Lab",
+    "Install AD CS, web enrollment, or an Online Responder",
+    "Create the DNS alias for the site",
+    "Change an existing virtual directory or share",
+    "Restart the computer"
+  ]
+}

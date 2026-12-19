@@ -1,0 +1,1209 @@
+{
+  "id": "lab-design",
+  "version": "3",
+  "questions": [
+    {
+      "id": "lab-preset",
+      "section": "designer",
+      "prompt": "Lab architecture",
+      "hint": "The CA hierarchy and the defaults that come with it. Change it in the lab designer.",
+      "details": "Each architecture is a set of answers, not a mode. Single-tier is one standalone root CA with no Active Directory. Standard 2-tier is an offline root and an enterprise issuing CA in one domain, with CRLs over HTTP. Hardened 2-tier is the same hierarchy with stronger keys, OCSP, a Tier 0 admin, Server Core, CA auditing, a witnessed root key ceremony and deny-inbound firewall rules. Custom keeps the answers already there and lets you choose the hierarchy on the design page. The architecture is also the bar the checklist measures the design against; Custom has no checklist.",
+      "type": "single",
+      "required": false,
+      "sensitivity": "low",
+      "options": [
+        {
+          "value": "single-tier",
+          "label": "Single-tier",
+          "note": "One server, no Active Directory: an online standalone ML-DSA-87 root CA that holds each request until you issue it. No issuing CA, no offline root, and no revocation publishing.",
+          "sets": {
+            "lab-directory-mode": "none",
+            "lab-dns": "external",
+            "lab-test-machines": "none",
+            "hierarchy-intent": "standalone-1",
+            "ca-key-size-pqc": "ML-DSA-87",
+            "lab-revocation": "none",
+            "lab-uplink": "none",
+            "lab-os-install": "desktop",
+            "lab-address-mode": "auto",
+            "lab-firewall": "role-defaults",
+            "lab-rpc-ca": "dynamic",
+            "lab-rpc-dc": "dynamic",
+            "ca-ksp": "software",
+            "ca-key-size-rsa": "RSA-4096",
+            "ca-key-size-ecc": "ECDSA-P384",
+            "lab-ca-audit": "no",
+            "lab-key-ceremony": "no",
+            "lab-tier0-hardening": "no",
+            "lab-tier0-jump": "no",
+            "lab-step-ratification": "no",
+            "lab-adcs-roles": "no",
+            "lab-ca-backup": "no",
+            "lab-auto-backup": "no",
+            "lab-crl-automation": "no",
+            "lab-pki-alerts": "no",
+            "lab-disaster-resiliency": "no",
+            "lab-ndes": "no",
+            "lab-code-signing": "no",
+            "lab-virtual-smart-card": "no",
+            "lab-server-tls": "no",
+            "lab-key-archival": "no",
+            "lab-nps": "no",
+            "lab-kdc-check": "no",
+            "lab-second-hierarchy": "no",
+            "lab-cep-ces": "no",
+            "lab-security-baseline": "no"
+          }
+        },
+        {
+          "value": "standard",
+          "label": "Standard 2-tier",
+          "note": "The enterprise lab: an offline ML-DSA-65 root, an enterprise issuing CA in a child domain, CRLs over HTTP, and a transfer disk for the root. Learn a two-tier hierarchy and AD enrollment.",
+          "sets": {
+            "lab-directory-mode": "new",
+            "lab-dns": "ad-dns",
+            "lab-test-machines": "client",
+            "hierarchy-intent": "ad-2",
+            "ca-key-size-pqc": "ML-DSA-65",
+            "lab-revocation": "crl",
+            "ca-offline-transfer": "vhd",
+            "lab-uplink": "none",
+            "lab-os-install": "desktop",
+            "directory-layout": "single",
+            "directory-option-tier0": "no",
+            "lab-address-mode": "auto",
+            "lab-firewall": "role-defaults",
+            "lab-rpc-ca": "dynamic",
+            "lab-rpc-dc": "dynamic",
+            "ca-ksp": "software",
+            "ca-key-size-rsa": "RSA-4096",
+            "ca-key-size-ecc": "ECDSA-P384",
+            "lab-ca-audit": "no",
+            "lab-key-ceremony": "no",
+            "lab-tier0-hardening": "no",
+            "lab-tier0-jump": "no",
+            "lab-step-ratification": "no",
+            "lab-adcs-roles": "no",
+            "lab-ca-backup": "no",
+            "lab-auto-backup": "no",
+            "lab-crl-automation": "no",
+            "lab-pki-alerts": "no",
+            "lab-disaster-resiliency": "no",
+            "lab-ndes": "no",
+            "lab-code-signing": "no",
+            "lab-virtual-smart-card": "no",
+            "lab-server-tls": "no",
+            "lab-key-archival": "no",
+            "lab-nps": "no",
+            "lab-kdc-check": "no",
+            "lab-second-hierarchy": "no",
+            "lab-cep-ces": "no",
+            "lab-security-baseline": "no"
+          }
+        },
+        {
+          "value": "hardened",
+          "label": "Hardened 2-tier",
+          "note": "Standard with ML-DSA-87, a named hardware KSP for the RSA, ECDSA, and ML-DSA CAs, a separate Tier 0 admin, OCSP as well as CRLs, Server Core (use a Server Core template), CA auditing in the CA guides, a witnessed key ceremony on the root, Tier 0 hardening, AD CS role separation, a CA backup drill, static RPC ports, and a Windows security baseline cited from the 2025 toolkit. You type the KSP name. NDES and CEP/CES stay off until you choose them.",
+          "sets": {
+            "lab-directory-mode": "new",
+            "lab-dns": "ad-dns",
+            "lab-test-machines": "client",
+            "hierarchy-intent": "ad-2",
+            "ca-key-size-pqc": "ML-DSA-87",
+            "lab-revocation": "crl-ocsp",
+            "ca-offline-transfer": "vhd",
+            "lab-uplink": "none",
+            "lab-os-install": "core",
+            "directory-layout": "single",
+            "directory-option-tier0": "tier0-baseline",
+            "directory-tier0-admin": "t0-admin",
+            "lab-address-mode": "auto",
+            "lab-firewall": "deny-inbound",
+            "lab-rpc-ca": "static",
+            "lab-rpc-ca-port": "42001",
+            "lab-rpc-dc": "static",
+            "lab-rpc-dc-range": "40000-42000",
+            "ca-ksp": "custom",
+            "ca-crypto-api": "ksp",
+            "ca-key-size-rsa": "RSA-4096",
+            "ca-key-size-ecc": "ECDSA-P384",
+            "lab-ca-audit": "yes",
+            "lab-key-ceremony": "yes",
+            "lab-ceremony-mode": "witnessed",
+            "lab-tier0-hardening": "yes",
+            "lab-tier0-jump": "yes",
+            "lab-step-ratification": "yes",
+            "lab-adcs-roles": "yes",
+            "lab-ca-backup": "yes",
+            "lab-auto-backup": "yes",
+            "lab-crl-automation": "yes",
+            "lab-pki-alerts": "no",
+            "lab-disaster-resiliency": "no",
+            "lab-ndes": "no",
+            "lab-code-signing": "no",
+            "lab-virtual-smart-card": "no",
+            "lab-server-tls": "no",
+            "lab-key-archival": "no",
+            "lab-nps": "no",
+            "lab-kdc-check": "no",
+            "lab-second-hierarchy": "no",
+            "lab-cep-ces": "no",
+            "lab-security-baseline": "yes"
+          }
+        },
+        {
+          "value": "custom",
+          "label": "Custom",
+          "note": "A new lab starts from Standard's answers. Choosing Custom later keeps the answers on the page and turns the checklist off, so a change is not marked as a gap."
+        }
+      ],
+      "default": "standard"
+    },
+    {
+      "id": "lab-isolated",
+      "section": "disclaimer",
+      "prompt": "I am responsible for reviewing and running any provided code in this lab, and I intend to build this lab isolated from production",
+      "hint": "Foundry does not run scripts or contact a CA or a domain.",
+      "details": "Foundry does not run scripts and does not contact a CA or a domain. You review and run any code it provides. This lab is meant to stay isolated from production: its VMs, switch, and network have no route to a production domain, CA, or directory. Unchecking this later reopens the design.",
+      "type": "confirm",
+      "required": true,
+      "sensitivity": "low"
+    },
+    {
+      "id": "lab-os-version",
+      "section": "os",
+      "prompt": "Which Windows Server version will the lab servers run?",
+      "hint": "The lab starts with 2025, which ML-DSA CAs need. 2022 rules ML-DSA out.",
+      "details": "Every server in the inventory uses this version. Client test machines use Windows 11. The lab scripts target Windows PowerShell 5.1, which both versions include.",
+      "type": "single",
+      "required": true,
+      "sensitivity": "low",
+      "options": [
+        {
+          "value": "2025",
+          "label": "Windows Server 2025"
+        },
+        {
+          "value": "2022",
+          "label": "Windows Server 2022",
+          "note": "A Windows Server 2022 CA cannot use ML-DSA. Choose 2025 if this lab may test post-quantum keys.",
+          "unavailableWhen": {
+            "question": "algorithm-intent",
+            "equals": "pqc",
+            "reason": "the CA design uses ML-DSA, which needs 2025"
+          }
+        }
+      ],
+      "default": "2025"
+    },
+    {
+      "id": "lab-os-install",
+      "section": "os",
+      "prompt": "Which install option?",
+      "hint": "The lab starts with Desktop Experience.",
+      "details": "The lab scripts run the same on both. Server Core has a smaller footprint and no local GUI, so you manage it from PowerShell or from another machine. The Hyper-V script uses whatever your template VHDX contains.",
+      "type": "single",
+      "required": false,
+      "sensitivity": "low",
+      "options": [
+        {
+          "value": "desktop",
+          "label": "Desktop Experience"
+        },
+        {
+          "value": "core",
+          "label": "Server Core"
+        }
+      ],
+      "default": "desktop"
+    },
+    {
+      "id": "lab-dns",
+      "advanced": true,
+      "section": "directory",
+      "prompt": "How is DNS handled?",
+      "hint": "AD-integrated DNS needs Active Directory.",
+      "details": "AD-integrated DNS runs on the domain controller and is what the forest script installs. A separate DNS server adds a machine to the inventory. External DNS means the lab already resolves names through a DNS server you manage outside this lab.",
+      "type": "single",
+      "required": true,
+      "sensitivity": "low",
+      "options": [
+        {
+          "value": "ad-dns",
+          "label": "AD-integrated DNS on the domain controller"
+        },
+        {
+          "value": "separate",
+          "label": "A separate DNS server, built in this lab",
+          "note": "The DNS server is added to the inventory and to readiness. This version does not generate its install script."
+        },
+        {
+          "value": "external",
+          "label": "Existing DNS outside this lab"
+        }
+      ],
+      "default": "ad-dns"
+    },
+    {
+      "id": "lab-address-mode",
+      "section": "network",
+      "prompt": "How should the lab's address space be chosen?",
+      "hint": "Auto uses 10.10.10.0/24 and a fixed address for each online server.",
+      "details": "Auto proposes one private network and a fixed address for every online server: .10 for the domain controller, and the rest by role. You can still change one server's address in the inventory. Manual is a range you choose. Foundry does not prescribe firewall rules in that case.",
+      "type": "single",
+      "required": true,
+      "sensitivity": "low",
+      "options": [
+        {
+          "value": "auto",
+          "label": "Auto: propose the address space"
+        },
+        {
+          "value": "manual",
+          "label": "Manual: I will set the address space"
+        }
+      ],
+      "default": "auto"
+    },
+    {
+      "id": "lab-network",
+      "section": "network",
+      "prompt": "Which address space will the lab network use?",
+      "hint": "A private range, /16 to /26, that your own network does not already use.",
+      "when": {
+        "question": "lab-address-mode",
+        "equals": "manual"
+      },
+      "details": "The lab servers share one internal network. DNS servers and domain controllers need fixed addresses, so Foundry proposes one for every online server: .10 for the domain controller, .11 for a DNS server, .20 to .22 for the CAs, .30 and .31 for the PKI web server and Online Responder, .40 for a member server, and .50 for a client. The Hyper-V host takes .1. Use a private range, /16 to /26, that your own network does not already use.",
+      "type": "text",
+      "required": false,
+      "sensitivity": "low",
+      "default": "10.10.10.0/24"
+    },
+    {
+      "id": "ca-root-name",
+      "advanced": true,
+      "section": "ca",
+      "prompt": "Root CA common name",
+      "hint": "Follows the organization and the key until you type your own.",
+      "details": "This is the CA common name, the name you type again when the script asks you to confirm. It is suggested from the organization and the key, such as Contoso Internal Root CA - RSA 4096 or Contoso Internal Root CA - ML-DSA-65. A one-tier lab uses this name for its only CA. Once you type your own, it stays if you change the key later. A quote is dropped, and a name longer than 64 characters is shortened.",
+      "type": "text",
+      "required": false,
+      "sensitivity": "low"
+    },
+    {
+      "id": "ca-issuing-name",
+      "advanced": true,
+      "section": "ca",
+      "prompt": "Issuing CA common name",
+      "hint": "Follows the organization and the key until you type your own.",
+      "details": "The enterprise issuing CA's common name, suggested as Contoso Internal Issuing CA - RSA 4096. The root's script asks you to type this name when it issues the request. A one-tier lab has no separate issuing CA, so this question stays hidden.",
+      "type": "text",
+      "required": false,
+      "sensitivity": "low",
+      "when": {
+        "question": "hierarchy-intent",
+        "in": [
+          "ad-2",
+          "ad-3",
+          "standalone-2"
+        ]
+      }
+    },
+    {
+      "id": "ca-ksp",
+      "section": "ca",
+      "prompt": "Software vs. Hardware Key Protection",
+      "hint": "Software, a key bound after software, or a key minted in hardware.",
+      "details": "Pure Software uses Microsoft Software Key Storage Provider (DPAPI on disk). It is the simplest lab key, and an online issuing CA on that provider takes a -10 point deduction. Quasi-Hardware creates the classical key in software so it can be archived, then binds it to a smart card or YubiKey and purges the software key, or only checks that a vTPM provider is listed. That bind is 1 point under a key minted in the device on an offline root. Pure Hardware is a key generated inside an HSM, or inside a vTPM, smart card, or YubiKey. Type that provider's name. An imported smart-card or TPM name starts as quasi-hardware until an assessment records that the key was minted there. Parallel ML-DSA keys stay on Microsoft Software KSP unless that provider supports ML-DSA.",
+      "type": "single",
+      "required": false,
+      "sensitivity": "low",
+      "options": [
+        {
+          "value": "software",
+          "label": "Microsoft Software Key Storage Provider",
+          "note": "Pure Software (DPAPI on disk). Supports RSA, ECDSA, and ML-DSA. Online Enterprise Issuing CAs take a -10 pt exfiltration deduction."
+        },
+        {
+          "value": "quasi-hardware",
+          "label": "Quasi-Hardware (ceremony bind)",
+          "note": "Classical keys are created in software, archived, then bound to a smart card, or a later script checks that a vTPM provider is listed. A vTPM key travels with the VM. ML-DSA stays in the software KSP and does not inherit this credit."
+        },
+        {
+          "value": "tpm",
+          "label": "Microsoft Platform Crypto Provider",
+          "note": "Legacy saved answer. The install uses Microsoft Platform Crypto Provider, and scoring keeps this answer as quasi-hardware. In an assessment, record a key minted in the device as pure hardware.",
+          "unavailableWhen": {
+            "question": "algorithm-intent",
+            "equals": "pqc",
+            "reason": "The Microsoft Platform Crypto Provider cannot hold an ML-DSA key."
+          }
+        },
+        {
+          "value": "custom",
+          "label": "Pure Hardware",
+          "note": "A key minted in an HSM, vTPM, smart card, or YubiKey. Type the provider name. Foundry confirms certutil -csplist lists it before CA installation. A software key bound afterward is quasi-hardware."
+        }
+      ],
+      "default": "software"
+    },
+    {
+      "id": "ca-ksp-name",
+      "section": "ca",
+      "prompt": "Hardware key storage provider",
+      "hint": "The name certutil -csplist shows after the provider is installed.",
+      "details": "Type the provider name exactly. A step before either CA install asks you to confirm certutil -csplist lists it. Foundry does not download or install the provider.",
+      "type": "text",
+      "required": false,
+      "sensitivity": "low",
+      "when": {
+        "question": "ca-ksp",
+        "equals": "custom"
+      }
+    },
+    {
+      "id": "ca-crypto-api",
+      "section": "ca",
+      "prompt": "Crypto API for RSA CA keys",
+      "hint": "KSP is CNG, the default. CSP is legacy CryptoAPI and applies to RSA only.",
+      "details": "ECDSA and ML-DSA CA keys on Windows use a KSP (CNG). A CSP cannot hold those keys. RSA CA keys can use either. Choosing CSP names a legacy provider for the RSA CAs and leaves ECDSA and ML-DSA on the KSP.",
+      "type": "single",
+      "required": false,
+      "sensitivity": "low",
+      "options": [
+        {
+          "value": "ksp",
+          "label": "KSP / CNG",
+          "note": "Default. Required for ECDSA and ML-DSA. RSA can use it too."
+        },
+        {
+          "value": "csp",
+          "label": "CSP / CAPI",
+          "note": "Legacy CryptoAPI. RSA CA keys only."
+        }
+      ],
+      "default": "ksp"
+    },
+    {
+      "id": "ca-csp-name",
+      "section": "ca",
+      "prompt": "RSA cryptographic service provider",
+      "hint": "The CSP name certutil -csplist shows. ECDSA and ML-DSA do not use this.",
+      "details": "Used only for RSA CA keys when Crypto API is CSP. The confirm step checks certutil -csplist on each RSA CA.",
+      "type": "text",
+      "required": false,
+      "sensitivity": "low",
+      "when": {
+        "question": "ca-crypto-api",
+        "equals": "csp"
+      }
+    },
+    {
+      "id": "lab-revocation",
+      "section": "designer",
+      "prompt": "How will revocation be published?",
+      "hint": "Set by the CRL and OCSP capabilities in the lab designer.",
+      "details": "CRL only: adds LAB-PKIWEB01, an IIS server that hosts the CRLs and CA certificates over HTTP. The CAs also publish to AD when the lab has it. CRL + OCSP: adds LAB-PKIWEB01 and LAB-OCSP01, an Online Responder for an enterprise CA. No revocation publishing adds no servers and is only for quick tests: clients that check revocation will fail.",
+      "type": "single",
+      "required": true,
+      "sensitivity": "low",
+      "options": [
+        {
+          "value": "crl",
+          "label": "CRL only",
+          "note": "Adds LAB-PKIWEB01, the PKI web server for CRLs and CA certificates."
+        },
+        {
+          "value": "crl-ocsp",
+          "label": "CRL + OCSP (Online Responder)",
+          "note": "Adds LAB-PKIWEB01 for CRLs and LAB-OCSP01 for OCSP. The Online Responder script needs an enterprise CA."
+        },
+        {
+          "value": "none",
+          "label": "No revocation publishing",
+          "note": "Clients that check revocation, including smart card logon and most TLS clients, will reject certificates from this lab."
+        }
+      ],
+      "default": "crl"
+    },
+    {
+      "id": "lab-ca-audit",
+      "prompt": "Turn on CA auditing?",
+      "hint": "The CA guides set AuditFilter 127 and the Certification Services audit policy.",
+      "type": "single",
+      "section": "designer",
+      "options": [
+        {
+          "value": "no",
+          "label": "No"
+        },
+        {
+          "value": "yes",
+          "label": "Yes"
+        }
+      ],
+      "details": "With auditing on, each CA writes an event for every request, issuance, revocation and configuration change. The CA guides run certutil -setreg CA\\AuditFilter 127 and turn on Certification Services success and failure in the audit policy, then read both back. The lab designer sets this answer.",
+      "required": false,
+      "sensitivity": "low"
+    },
+    {
+      "id": "lab-key-ceremony",
+      "prompt": "Install the root as a witnessed key ceremony?",
+      "hint": "The root CA guide records the session in a transcript and adds the witness steps.",
+      "type": "single",
+      "section": "designer",
+      "options": [
+        {
+          "value": "no",
+          "label": "No"
+        },
+        {
+          "value": "yes",
+          "label": "Yes"
+        }
+      ],
+      "details": "The root CA guide opens a PowerShell transcript before the install and closes it after the check, printing its SHA-256 for the ceremony sheet. You can also choose a ceremony protection mode (single-operator, witnessed, dual control, split-knowledge custody, or M-of-N quorum) under More options in CA design or directly on any ceremony sheet. Keys stay in software unless you configure a custom HSM provider. The lab designer sets this answer.",
+      "required": false,
+      "sensitivity": "low"
+    },
+    {
+      "id": "lab-ceremony-mode",
+      "advanced": true,
+      "section": "ca",
+      "prompt": "Default ceremony protection mode",
+      "hint": "Optional. Starting mode on ceremony sheets; changeable per ceremony.",
+      "details": "Controls how the lab's ceremony sheets and guides frame multiperson control and custody. Dual control means two people act together without necessarily splitting a secret. Split knowledge divides a secret across independent custodians in separately sealed envelopes and distinct storage locations. Software AD CS Backup-CA accepts one console password, so software labs can practice N-of-N password-component concatenation procedurally, whereas true M-of-N quorum (such as 2-of-3) requires either an HSM with native quorum cards or an external cryptographic threshold secret-sharing tool outside Foundry.",
+      "type": "single",
+      "required": false,
+      "sensitivity": "low",
+      "when": {
+        "question": "lab-key-ceremony",
+        "equals": "yes"
+      },
+      "options": [
+        {
+          "value": "single-operator",
+          "label": "Standard single-operator ceremony",
+          "note": "One operator runs and logs the procedure for a quick lab. No witness or split custody."
+        },
+        {
+          "value": "witnessed",
+          "label": "Witnessed ceremony",
+          "note": "An independent witness observes the operator, reads commands aloud, and attests the transcript hash."
+        },
+        {
+          "value": "dual-control",
+          "label": "Dual-control ceremony",
+          "note": "Two authorized controllers act together for access and operations. Procedural in software AD CS; hardware-enforced only with an HSM."
+        },
+        {
+          "value": "split-knowledge",
+          "label": "Split-knowledge secret custody",
+          "note": "Independent custodians control separate secret components in separately sealed envelopes in distinct locations. Software Backup-CA supports only N-of-N console concatenation procedurally, not native secret sharing."
+        },
+        {
+          "value": "quorum",
+          "label": "M-of-N quorum (such as 2-of-3)",
+          "note": "Requires an HSM with native hardware quorum or an external cryptographic threshold secret-sharing tool (for example, Shamir's Secret Sharing). Not natively supported by software AD CS or Windows KSP."
+        }
+      ],
+      "default": "witnessed"
+    },
+    {
+      "id": "lab-tier0-hardening",
+      "prompt": "Add the Tier 0 hardening Group Policy?",
+      "hint": "One GPO on the domain controllers. It needs the Tier 0 admin baseline.",
+      "type": "single",
+      "section": "designer",
+      "default": "no",
+      "options": [
+        { "value": "no", "label": "No" },
+        { "value": "yes", "label": "Yes" }
+      ],
+      "details": "After the Tier 0 baseline, one Group Policy audits directory changes on the domain controllers and limits interactive logon there to Administrators and the Tier 0 group. It does not import a Microsoft GPO backup, and it does not add a second or third tier. The lab designer sets this answer.",
+      "required": false,
+      "sensitivity": "low"
+    },
+    {
+      "id": "lab-tier0-jump",
+      "prompt": "Add a dedicated Tier 0 PKI management jump server?",
+      "hint": "Desktop Experience server for certsrv.msc, pkiview.msc, and jump-only RDP/WinRM.",
+      "type": "single",
+      "section": "designer",
+      "default": "no",
+      "options": [
+        { "value": "no", "label": "No" },
+        { "value": "yes", "label": "Yes" }
+      ],
+      "details": "Adds a dedicated Desktop Experience Tier 0 management server (PKIJMP01) with AD CS and AD GUI/RSAT tools (certsrv.msc, certtmpl.msc, pkiview.msc, dsa.msc, gpmc.msc) so Server Core Tier 0 PKI servers can restrict inbound RDP, WinRM (WSMan), and remote MMC management to the jump server's IP address. Offline Root and Policy CAs stay strictly disconnected (console only). The lab designer sets this answer.",
+      "required": false,
+      "sensitivity": "low"
+    },
+    {
+      "id": "lab-step-ratification",
+      "prompt": "Require witnessed ratification for each build step?",
+      "hint": "An independent witness ratifies each build and test step before proceeding.",
+      "type": "single",
+      "section": "designer",
+      "default": "no",
+      "options": [
+        { "value": "no", "label": "No" },
+        { "value": "yes", "label": "Yes" }
+      ],
+      "details": "Requires an independent witness (a different person from the operator) to ratify every build and test step before it can be recorded and unlock dependent steps. Recommended for Hardened 2-tier and automatically enabled when using a witnessed, dual-control, split-knowledge, or quorum key ceremony unless turned off here. Operator and witness names and timestamps are recorded in the Markdown report and offline HTML lab record. The lab designer sets this answer.",
+      "required": false,
+      "sensitivity": "low"
+    },
+    {
+      "id": "lab-adcs-roles",
+      "prompt": "Separate AD CS roles?",
+      "hint": "Needs an enterprise CA. Domain Admins lose Enroll on the lab templates.",
+      "type": "single",
+      "section": "designer",
+      "default": "no",
+      "options": [
+        { "value": "no", "label": "No" },
+        { "value": "yes", "label": "Yes" }
+      ],
+      "details": "Implements Common Criteria 5-role AD CS separation and Microsoft Appendix C AD PKI delegation across five Tier 0 groups (T0-PKI-CA-Admins, T0-PKI-Cert-Managers, T0-PKI-Enrollment-Agents, T0-PKI-Auditors, T0-PKI-CA-Backup), removes Domain Admins and Enterprise Admins from Enroll on the User, Machine and Web Server templates, grants Lab Enrollment instead, creates optional isolated role test accounts, and provides a -Verify check. The lab designer sets this answer.",
+      "required": false,
+      "sensitivity": "low"
+    },
+    {
+      "id": "lab-ca-backup",
+      "prompt": "Practice a CA backup and restore?",
+      "hint": "A lab drill on each CA this lab installs, including Single-tier.",
+      "type": "single",
+      "section": "designer",
+      "default": "no",
+      "options": [
+        { "value": "no", "label": "No" },
+        { "value": "yes", "label": "Yes" }
+      ],
+      "details": "Backs up each CA to a folder under your lab working directory (default D:\\PkiFoundry or C:\\PkiFoundry), then restores that same backup on that lab CA. The offline root's backup is copied to the transfer disk the lab already uses. This is a lab drill, not a production disaster-recovery procedure. The password is typed when you run the script and is not stored. The lab designer sets this answer.",
+      "required": false,
+      "sensitivity": "low"
+    },
+    {
+      "id": "lab-auto-backup",
+      "prompt": "Configure automated daily CA database backups via gMSA and Task Scheduler?",
+      "hint": "Automates daily CA DB + registry backups without storing key passwords.",
+      "type": "single",
+      "section": "designer",
+      "default": "no",
+      "options": [
+        { "value": "no", "label": "No" },
+        { "value": "yes", "label": "Yes" }
+      ],
+      "details": "Creates a Group Managed Service Account (gMSA) on the Domain Controller scoped to your online Issuing CA(s) and registers a nightly Scheduled Task (certutil -backupDB + registry export + retention pruning). CA private key passwords are never stored; private key archival remains a manual ceremony or HSM backup operation.",
+      "required": false,
+      "sensitivity": "low"
+    },
+    {
+      "id": "lab-crl-automation",
+      "prompt": "Configure resilient CRL publishing schedule and Robocopy Scheduled Task?",
+      "hint": "Sets Base/Delta CRL cadence plus event-driven Robocopy mirroring.",
+      "type": "single",
+      "section": "designer",
+      "default": "no",
+      "options": [
+        { "value": "no", "label": "No" },
+        { "value": "yes", "label": "Yes" }
+      ],
+      "details": "Configures explicit Issuing CA Base/Delta CRL validity and overlap intervals, writes an Offline Root CRL renewal schedule runbook, and registers an Event-driven (CertSvc Events 64/65/72) + hourly Robocopy Scheduled Task that mirrors CertEnroll (*.crl, *.crt) to every PKI web server share with retries.",
+      "required": false,
+      "sensitivity": "low"
+    },
+    {
+      "id": "lab-pki-alerts",
+      "prompt": "Add PKI email alerts and a private IP-restricted lab SMTP relay?",
+      "hint": "Adds SMTP01 and hourly alerts for pending approvals and CRL expiry.",
+      "type": "single",
+      "section": "designer",
+      "default": "no",
+      "options": [
+        { "value": "no", "label": "No" },
+        { "value": "yes", "label": "Yes" }
+      ],
+      "details": "Adds SMTP01 running a lightweight private IP-restricted SMTP capture relay (strictly allowlisted to your Issuing CA IP addresses) and registers hourly alerts on the Issuing CA for pending certificate approvals, expiring Issuing/Root CRLs, and expiring CA certificates.",
+      "required": false,
+      "sensitivity": "low"
+    },
+    {
+      "id": "lab-disaster-resiliency",
+      "prompt": "Add Site B Disaster Resiliency (mirrored Issuing CA, PKI Web, and OCSP)?",
+      "hint": "Adds Site B ISSCA-B01, PKIWEB-B01, and OCSP-B01 with A/B failover test.",
+      "type": "single",
+      "section": "designer",
+      "default": "no",
+      "options": [
+        { "value": "no", "label": "No" },
+        { "value": "yes", "label": "Yes" }
+      ],
+      "details": "Models a multi-region/datacenter failure drill by adding a secondary Site B Issuing CA (ISSCA-B01), redundant PKI web server (PKIWEB-B01), and redundant Online Responder (OCSP-B01 when OCSP is enabled) under the shared Offline Root CA, and verifies A/B enrollment from a common template plus HTTP revocation survivability.",
+      "required": false,
+      "sensitivity": "low"
+    },
+    {
+      "id": "lab-ndes",
+      "prompt": "Add NDES for SCEP?",
+      "hint": "Adds LAB-NDES01. Needs an enterprise CA. Off until you choose it.",
+      "type": "single",
+      "section": "designer",
+      "default": "no",
+      "options": [
+        { "value": "no", "label": "No" },
+        { "value": "yes", "label": "Yes" }
+      ],
+      "details": "Installs the Network Device Enrollment Service on LAB-NDES01 and publishes one SCEP template on the enterprise CA. The service-account password is typed when you run the script and is not stored. No third-party policy module. HTTP 80 is recorded for MSCEP. The lab designer sets this answer.",
+      "required": false,
+      "sensitivity": "low"
+    },
+    {
+      "id": "lab-cep-ces",
+      "prompt": "Add CEP and CES?",
+      "hint": "Adds LAB-CES01. Needs an enterprise CA. In-forest HTTPS only.",
+      "type": "single",
+      "section": "designer",
+      "default": "no",
+      "options": [
+        { "value": "no", "label": "No" },
+        { "value": "yes", "label": "Yes" }
+      ],
+      "details": "Installs the Certificate Enrollment Policy Web Service and the Certificate Enrollment Web Service on LAB-CES01, separate from the PKI web server and from NDES. The HTTPS certificate comes from the lab enterprise CA. Enrollment is Kerberos, for computers in this forest. Key-based renewal and cross-forest enrollment are not included. TCP 443 is recorded. The lab designer sets this answer.",
+      "required": false,
+      "sensitivity": "low"
+    },
+    {
+      "id": "lab-code-signing",
+      "prompt": "Publish a lab Code Signing template?",
+      "hint": "Needs an enterprise CA. Off until you choose it.",
+      "type": "single",
+      "section": "designer",
+      "default": "no",
+      "options": [
+        { "value": "no", "label": "No" },
+        { "value": "yes", "label": "Yes" }
+      ],
+      "details": "Copies the inbox Code Signing template under the organization name and publishes it. Domain Admins and Enterprise Admins keep the inbox Enroll rights. The templates step then shows how to sign a test script. The lab designer sets this answer.",
+      "required": false,
+      "sensitivity": "low"
+    },
+    {
+      "id": "lab-virtual-smart-card",
+      "prompt": "Test smart card logon with a virtual smart card?",
+      "hint": "Needs an enterprise CA, CRLs and a test computer with a vTPM. Off until you choose it.",
+      "type": "single",
+      "section": "designer",
+      "default": "no",
+      "options": [
+        { "value": "no", "label": "No" },
+        { "value": "yes", "label": "Yes" }
+      ],
+      "details": "Creates a TPM virtual smart card on each test computer and enrolls a test user for the lab Smartcard Logon template. Domain Users get Enroll on that template. The PIN is typed when you run the script and is not stored. The lab designer sets this answer.",
+      "required": false,
+      "sensitivity": "low"
+    },
+    {
+      "id": "lab-server-tls",
+      "prompt": "Build the IIS site and Remote Desktop certificates?",
+      "hint": "Needs an enterprise CA and a member server. Off until you choose it.",
+      "type": "single",
+      "section": "designer",
+      "default": "no",
+      "options": [
+        { "value": "no", "label": "No" },
+        { "value": "yes", "label": "Yes" }
+      ],
+      "details": "Publishes a Remote Desktop template that domain computers enroll for automatically, with a Group Policy that tells Remote Desktop to use it, and a Web Server template whose requests wait for a CA manager. LAB-MEM01 requests a certificate for a name you choose, such as web.corp.local, and binds it to an IIS site after the request is approved. The lab designer sets this answer.",
+      "required": false,
+      "sensitivity": "low"
+    },
+    {
+      "id": "lab-key-archival",
+      "prompt": "Build S/MIME with key archival?",
+      "hint": "Needs an enterprise CA and a test computer. Off until you choose it.",
+      "type": "single",
+      "section": "designer",
+      "default": "no",
+      "options": [
+        { "value": "no", "label": "No" },
+        { "value": "yes", "label": "Yes" }
+      ],
+      "details": "Creates a test user with a mail address, publishes a Key Recovery Agent template and a Secure Email template that requires key archival, configures the CA to archive keys, and recovers the test user's key. The lab does not send mail. The lab designer sets this answer.",
+      "required": false,
+      "sensitivity": "low"
+    },
+    {
+      "id": "lab-nps",
+      "prompt": "Build NPS and a VPN for EAP-TLS?",
+      "hint": "Needs an enterprise CA, CRLs, a client and Desktop Experience.",
+      "type": "single",
+      "section": "designer",
+      "default": "no",
+      "options": [
+        { "value": "no", "label": "No" },
+        { "value": "yes", "label": "Yes" }
+      ],
+      "details": "Adds LAB-NPS01 with Network Policy Server and an IKEv2 VPN on one network adapter. It enrolls the RAS and IAS Server certificate, and LAB-CL01 connects with a user certificate over EAP-TLS. The network policy is created in the NPS console from the guide. A wired 802.1X policy is staged; a Hyper-V switch cannot enforce it. The lab designer sets this answer.",
+      "required": false,
+      "sensitivity": "low"
+    },
+    {
+      "id": "lab-second-hierarchy",
+      "prompt": "Add a second CA hierarchy on ML-DSA?",
+      "hint": "LAB-ROOTCA02 and LAB-ISSCA02. Needs Server 2025, 2-tier and a classical key.",
+      "type": "single",
+      "section": "designer",
+      "default": "no",
+      "options": [
+        { "value": "no", "label": "No" },
+        { "value": "yes", "label": "Yes" }
+      ],
+      "details": "Adds an offline ML-DSA root and an enterprise ML-DSA issuing CA beside the classical hierarchy. The second CA publishes only its own ML-DSA chain templates, and a test step enrolls and signs with one. The lab designer sets this answer.",
+      "required": false,
+      "sensitivity": "low"
+    },
+    {
+      "id": "lab-kdc-check",
+      "prompt": "Check the domain controller certificates?",
+      "hint": "Read-only. Needs an enterprise CA and CRLs. Off until you choose it.",
+      "type": "single",
+      "section": "designer",
+      "default": "no",
+      "options": [
+        { "value": "no", "label": "No" },
+        { "value": "yes", "label": "Yes" }
+      ],
+      "details": "Runs a read-only check on each domain controller: a certificate with KDC Authentication, its chain to a root in NTAuth, and the CRL it names. Smart card logon and Windows Hello for Business key trust rely on it. The lab designer sets this answer.",
+      "required": false,
+      "sensitivity": "low"
+    },
+    {
+      "id": "lab-security-baseline",
+      "prompt": "Add the Windows security baseline?",
+      "hint": "Three Group Policies from the 2025 baseline. Foundry writes them.",
+      "type": "single",
+      "section": "designer",
+      "default": "no",
+      "options": [
+        { "value": "no", "label": "No" },
+        { "value": "yes", "label": "Yes" }
+      ],
+      "details": "MSCT - Domain Security, MSCT - Domain Controller, and MSCT - Member Server. Password history, length, complexity, lockout, SMB signing, and LDAP signing come from the Windows Server 2025 Security Baseline v2602 in the Microsoft Security Compliance Toolkit 1.0. The script writes those settings. It does not import the toolkit backups, and it leaves out Credential Guard, virtualization-based security, Internet Explorer, Defender Antivirus, the baseline firewall, and settings that would lock this lab out. The lab designer sets this answer.",
+      "required": false,
+      "sensitivity": "low"
+    },
+    {
+      "id": "lab-use-cases",
+      "prompt": "Use cases the lab was recommended for",
+      "hint": "Chosen on the discovery screen. Their capabilities stay recommended.",
+      "type": "text",
+      "section": "designer",
+      "details": "The certificate use cases chosen before the lab designer, such as smart-card-logon,server-tls. They recommend capabilities, such as NDES for network devices, the way an architecture does. Skip and design manually leaves this empty.",
+      "required": false,
+      "sensitivity": "low"
+    },
+    {
+      "id": "lab-scenario",
+      "prompt": "Ready-made lab the design started from",
+      "hint": "Chosen under Explore PKI. Kept while the use cases are still the scenario's.",
+      "type": "single",
+      "section": "designer",
+      "details": "A ready-made lab is a named set of use cases: Foundry applies its recommendation, and the design is then an ordinary lab design. Choosing other use cases forgets the scenario. Designing by hand leaves this empty.",
+      "required": false,
+      "sensitivity": "low",
+      "options": [
+        { "value": "first-ca", "label": "My first certificate authority", "note": "Issue certificates by hand: one standalone root CA with no Active Directory." },
+        { "value": "post-quantum", "label": "Explore post-quantum PKI", "note": "Post-quantum (ML-DSA) and Server TLS: an ML-DSA hierarchy beside an ECDSA one." },
+        { "value": "enterprise-pki", "label": "Build an enterprise PKI", "note": "Domain controller certificates and Server TLS: RSA for the domain, ECDSA for web and Remote Desktop." },
+        { "value": "harden-a-ca", "label": "Harden a CA", "note": "CA operations and hardening: Hardened 2-tier, with the key ceremony, auditing, role separation, a backup drill and Tier 0." }
+      ]
+    },
+    {
+      "id": "lab-designer-choices",
+      "prompt": "Capabilities chosen in the lab designer",
+      "hint": "Kept so a change of architecture keeps them.",
+      "type": "text",
+      "section": "designer",
+      "details": "The capabilities you turned on or off by hand in the lab designer, such as ocsp=on. A change of architecture keeps them; Use the recommendations clears them.",
+      "required": false,
+      "sensitivity": "low"
+    },
+    {
+      "id": "ca-http-url",
+      "advanced": true,
+      "section": "ca",
+      "prompt": "CRL and CA certificate URL",
+      "hint": "Follows the forest root: http://pki.<root>/pki. Change it to use your own.",
+      "details": "The CAs stamp this HTTP location into every certificate they issue, as the CRL distribution point and the CA certificate location (CDP and AIA). The PKI web server answers it, and a DNS alias in the forest root's zone points the host at it, so one name serves every domain in the forest. Clients fetch CRLs over plain HTTP, so keep http. Changing it after the CAs issue certificates leaves those certificates pointing at the old URL.",
+      "type": "text",
+      "required": false,
+      "sensitivity": "low",
+      "when": {
+        "question": "lab-revocation",
+        "in": [
+          "crl",
+          "crl-ocsp"
+        ]
+      }
+    },
+    {
+      "id": "ca-ocsp-url",
+      "advanced": true,
+      "section": "ca",
+      "prompt": "OCSP URL",
+      "hint": "Follows the forest root: http://ocsp.<root>/ocsp. Change it to use your own.",
+      "details": "The CAs stamp this into the AIA of the certificates they issue, so clients know where to ask. The Online Responder answers at /ocsp, and a DNS alias in the forest root's zone points the host at it.",
+      "type": "text",
+      "required": false,
+      "sensitivity": "low",
+      "when": {
+        "question": "lab-revocation",
+        "equals": "crl-ocsp"
+      }
+    },
+    {
+      "id": "ca-offline-transfer",
+      "advanced": true,
+      "section": "ca",
+      "prompt": "How will files reach the offline root CA?",
+      "hint": "The lab starts with a transfer disk the Hyper-V host moves between VMs.",
+      "details": "The offline root has no network. Its scripts go in, the issuing CA's request goes in, and the issued certificate, the root certificate and its CRL come out. With ML-DSA on an unpatched template, the 2.4 GB 2026-05 update (KB5087539) goes in too. A transfer disk is a small VHDX, labeled P0TRANSFER, that the host formats once, fills, and attaches to one VM at a time; the guides give the lines to attach, open, take offline, and detach it. A USB drive works the same way by its label; in Hyper-V the host passes it through to the VM. Copy and paste through the console needs Enhanced session or RDP, which a hardened offline root often turns off, and is slow for large files.",
+      "type": "single",
+      "required": true,
+      "sensitivity": "low",
+      "when": {
+        "question": "hierarchy-intent",
+        "in": [
+          "ad-2",
+          "ad-3",
+          "standalone-2"
+        ]
+      },
+      "options": [
+        {
+          "value": "vhd",
+          "label": "Transfer disk: a small VHDX the Hyper-V host attaches and detaches",
+          "unavailableWhen": {
+            "question": "lab-vm-build",
+            "in": [
+              "manual",
+              "bare-metal",
+              "azure-cli",
+              "azure-iac"
+            ],
+            "reason": "the VMs are not built on Hyper-V"
+          }
+        },
+        {
+          "value": "usb",
+          "label": "USB drive",
+          "note": "Label the drive P0TRANSFER once. In Hyper-V the host passes it through to the VM, which needs the drive offline on the host while the VM has it."
+        },
+        {
+          "value": "clipboard",
+          "label": "Copy and paste through the console (Enhanced session or RDP)",
+          "note": "No disk to move, but the offline root then needs Enhanced session or RDP, and large files such as the 2.4 GB update copy slowly."
+        }
+      ],
+      "default": "vhd"
+    },
+    {
+      "id": "lab-vm-build",
+      "section": "machines",
+      "prompt": "Hosting environment: how will the lab machines be built?",
+      "hint": "Hyper-V, Bare Metal, and Manual / Other are available now.",
+      "details": "Hyper-V adds the Prepare Lab Environment workflow and VM provisioning scripts using reusable sysprepped template VHDXs and differencing disks. Bare Metal tailors preparation and transfer guidance for dedicated physical servers with UEFI Secure Boot and USB transfer media. Manually covers other hypervisors (VMware, Proxmox, KVM) or existing lab machines. Changing hosting does not change your PKI architecture.",
+      "type": "single",
+      "required": true,
+      "sensitivity": "low",
+      "options": [
+        {
+          "value": "hyperv",
+          "label": "Hyper-V script (from a sysprepped VHDX)",
+          "note": "Run on a Hyper-V host. Includes reusable template VHDX preparation, differencing disks, and internal switch setup."
+        },
+        {
+          "value": "bare-metal",
+          "label": "Bare metal (physical servers)",
+          "note": "Install on dedicated physical lab hardware using clean installation media, a dedicated lab switch/VLAN, and USB P0TRANSFER media."
+        },
+        {
+          "value": "manual",
+          "label": "Manually",
+          "note": "Other hypervisor (VMware, Proxmox, KVM) or pre-built machines. Skips Hyper-V scripts while keeping platform-neutral preparation guidance."
+        },
+        {
+          "value": "azure-cli",
+          "label": "Azure CLI (coming soon)",
+          "note": "Not available yet. Choose Hyper-V, Bare Metal, or Manually to record this design."
+        },
+        {
+          "value": "azure-iac",
+          "label": "Azure Bicep or Terraform (coming soon)",
+          "note": "Not available yet. Choose Hyper-V, Bare Metal, or Manually to record this design."
+        }
+      ],
+      "default": "hyperv"
+    },
+    {
+      "id": "lab-data-disk",
+      "advanced": true,
+      "section": "machines",
+      "prompt": "Attach a dedicated D:\\ data disk to each Hyper-V VM?",
+      "hint": "Keeps scripts, updates, transcripts, and backups off C:\\ (20 GB dynamic VHDX).",
+      "details": "Attaches a second dynamic VHDX (default 20 GB) to each Hyper-V VM so scripts, .msu updates, ceremony transcripts, CAPolicy.inf copies, and CA backups live on D:\\ instead of the OS volume C:\\. The first-boot setup snippet initializes the RAW disk as GPT NTFS (labeled PKIDATA) on D:\\. Transfer media (P0TRANSFER) is matched by label, so drive letters do not conflict.",
+      "type": "single",
+      "required": false,
+      "sensitivity": "low",
+      "when": {
+        "question": "lab-vm-build",
+        "equals": "hyperv"
+      },
+      "options": [
+        {
+          "value": "yes",
+          "label": "Yes, attach a 20 GB D:\\ data disk (recommended)"
+        },
+        {
+          "value": "no",
+          "label": "No, single C:\\ OS disk only"
+        }
+      ],
+      "default": "yes"
+    },
+    {
+      "id": "lab-work-dir",
+      "advanced": true,
+      "section": "machines",
+      "prompt": "Default script working directory",
+      "hint": "Where scripts, updates, transcripts, and staging files live on lab servers.",
+      "details": "Configures the working directory used across generated commands, transfer staging, offline updates, ceremony transcripts, and CA backups. Defaults to D:\\PkiFoundry when Hyper-V VMs include a D:\\ data disk, or C:\\PkiFoundry on single-disk, Bare Metal, or Manual machines. Older saved labs without this setting keep C:\\Temp\\P0.PKI.",
+      "type": "text",
+      "required": false,
+      "sensitivity": "low",
+      "defaults": [
+        {
+          "when": {
+            "question": "lab-data-disk",
+            "equals": "yes"
+          },
+          "value": "D:\\PkiFoundry"
+        }
+      ],
+      "default": "C:\\PkiFoundry"
+    },
+    {
+      "id": "lab-host-prefix",
+      "advanced": true,
+      "section": "machines",
+      "prompt": "Machine name prefix",
+      "hint": "Defaults to LAB (LAB-ROOTCA01). Type a short prefix or 'none' for ROOTCA01.",
+      "details": "Sets the prefix used for every suggested machine name in the inventory (up to 6 letters or digits, so names stay within the 15-character NetBIOS limit). For example, CORP produces CORP-DC01, CORP-ROOTCA01, and CORP-ISSCA01; 'none' produces DC01, ROOTCA01, and ISSCA01. Individual machine names can still be overridden in the inventory. Custom prefixes also replace 'lab-' in subordinate request filenames.",
+      "type": "text",
+      "required": false,
+      "sensitivity": "low",
+      "default": "LAB"
+    },
+    {
+      "id": "lab-connectivity",
+      "section": "network",
+      "prompt": "Connectivity and security posture",
+      "hint": "Controls media prep and isolation guidance. Offline Root CAs stay air-gapped.",
+      "details": "Fully air-gapped applies clean-source/clean-keyboard media acquisition, SHA-256 verification, controlled transfers, and offline DISM patching with no Internet access. Isolated lab with controlled Internet during prep allows temporary Internet access only while obtaining ISOs and patching reusable templates, keeping operational lab machines isolated. Connected allows controlled outbound access on online lab servers for updates or testing. Temporary connectivity during preparation never changes the operational isolation of an offline Root CA.",
+      "type": "single",
+      "required": false,
+      "sensitivity": "low",
+      "options": [
+        {
+          "value": "air-gapped",
+          "label": "Fully air-gapped / offline",
+          "note": "No Internet during preparation or operation. Acquire verified ISOs and Checkpoint + LCU updates on a separate clean workstation and transfer via controlled media."
+        },
+        {
+          "value": "isolated-prep",
+          "label": "Isolated lab (controlled Internet during prep)",
+          "note": "Controlled Internet only to acquire media and patch reusable templates. Operational lab machines stay isolated with no uplink."
+        },
+        {
+          "value": "connected",
+          "label": "Connected environment",
+          "note": "Online lab servers may use controlled outbound access for updates or testing. Offline Root CAs still stay strictly disconnected."
+        }
+      ],
+      "default": "isolated-prep"
+    },
+    {
+      "id": "lab-uplink",
+      "section": "network",
+      "prompt": "Do the servers need a second network adapter?",
+      "hint": "The lab starts with none. Servers always reach each other on the internal network.",
+      "details": "A second adapter gives servers a way out, for example to download updates. The domain controller and a DNS server never get one: a DNS server with two adapters registers both addresses, and clients can get the one they cannot reach. Offline CAs never get one.",
+      "type": "single",
+      "required": false,
+      "sensitivity": "low",
+      "when": {
+        "question": "lab-vm-build",
+        "equals": "hyperv"
+      },
+      "options": [
+        {
+          "value": "none",
+          "label": "No, internal network only"
+        },
+        {
+          "value": "default-switch",
+          "label": "Yes, on the Hyper-V Default Switch (NAT)",
+          "note": "The Default Switch gives the VMs outbound internet access through the host. Its addresses change when the host restarts, so the second adapter keeps DHCP."
+        },
+        {
+          "value": "external",
+          "label": "Yes, on an external switch",
+          "note": "An external switch connects the VMs to your network, so the lab is no longer isolated from it. Replace ExternalSwitch with your switch's name."
+        }
+      ],
+      "default": "none"
+    },
+    {
+      "id": "lab-firewall",
+      "section": "network",
+      "prompt": "What inbound firewall posture should this lab record?",
+      "hint": "Deny inbound adds allow rules when you run the network step. Foundry does not run it.",
+      "details": "Role defaults leaves the firewall as each role's installation does. Deny inbound means the lab is closed except for the ports its roles need: Active Directory, certificate enrollment, CRL and AIA over HTTP, and OCSP, plus remote sign-in. The network step writes those allow rules. It does not turn the firewall off.",
+      "type": "single",
+      "required": false,
+      "sensitivity": "low",
+      "when": {
+        "question": "lab-address-mode",
+        "equals": "auto"
+      },
+      "options": [
+        {
+          "value": "role-defaults",
+          "label": "Role defaults"
+        },
+        {
+          "value": "deny-inbound",
+          "label": "Deny inbound, allow only what this lab needs"
+        }
+      ],
+      "default": "role-defaults"
+    },
+    {
+      "id": "lab-rpc-ca",
+      "advanced": true,
+      "section": "network",
+      "prompt": "How should CA enrollment RPC be planned?",
+      "hint": "Advanced. Dynamic is the Windows default. Static is one TCP port.",
+      "details": "Certificate enrollment uses the RPC endpoint mapper on TCP 135 and then CertSrv Request. Dynamic leaves CertSrv Request on the Windows dynamic range. Static pins that one endpoint to the port below. The network step writes it and restarts Certificate Services. It does not reboot the computer.",
+      "type": "single",
+      "required": false,
+      "sensitivity": "low",
+      "when": {
+        "question": "lab-address-mode",
+        "equals": "auto"
+      },
+      "options": [
+        {
+          "value": "dynamic",
+          "label": "Dynamic RPC (Windows default)"
+        },
+        {
+          "value": "static",
+          "label": "Pin CertSrv Request to one TCP port"
+        }
+      ],
+      "default": "dynamic"
+    },
+    {
+      "id": "lab-rpc-dc",
+      "advanced": true,
+      "section": "network",
+      "prompt": "How should domain controller RPC be planned?",
+      "hint": "Advanced. Dynamic is the Windows default.",
+      "details": "Domain controllers keep DNS, Kerberos, LDAP, the RPC mapper and SMB, and they also use a dynamic RPC range. Static restricts that range. The network step writes it. Windows applies the range after you reboot the domain controller. The script does not reboot it.",
+      "type": "single",
+      "required": false,
+      "sensitivity": "low",
+      "when": {
+        "question": "lab-address-mode",
+        "equals": "auto"
+      },
+      "options": [
+        {
+          "value": "dynamic",
+          "label": "Dynamic RPC (Windows default)"
+        },
+        {
+          "value": "static",
+          "label": "Plan a static RPC range for the domain controllers"
+        }
+      ],
+      "default": "dynamic"
+    },
+    {
+      "id": "lab-rpc-dc-range",
+      "advanced": true,
+      "section": "network",
+      "prompt": "Domain controller RPC range",
+      "hint": "Two ports, low first, from 1024 to 65535. The proposal is 40000-42000.",
+      "details": "The network step writes this range on each domain controller. Windows applies it after you reboot. The CA port must sit outside this range.",
+      "type": "text",
+      "required": false,
+      "sensitivity": "low",
+      "when": {
+        "question": "lab-rpc-dc",
+        "equals": "static"
+      },
+      "default": "40000-42000"
+    },
+    {
+      "id": "lab-rpc-ca-port",
+      "advanced": true,
+      "section": "network",
+      "prompt": "CA RPC port",
+      "hint": "One TCP port from 1024 to 65535. The proposal is 42001.",
+      "details": "The network step pins CertSrv Request to this port and restarts Certificate Services. The RPC endpoint mapper stays on TCP 135. The port must not sit inside the domain controller range.",
+      "type": "text",
+      "required": false,
+      "sensitivity": "low",
+      "when": {
+        "question": "lab-rpc-ca",
+        "equals": "static"
+      },
+      "default": "42001"
+    },
+    {
+      "id": "lab-test-machines",
+      "section": "machines",
+      "prompt": "Do you need test machines?",
+      "hint": "The lab starts with a Windows 11 client, for smart card and client auth tests.",
+      "details": "A Windows 11 client is for testing smart card logon and user or machine client authentication. A member server is for testing certificate enrollment on a server, such as an IIS TLS certificate. Both join the lab domain when the design uses AD.",
+      "type": "single",
+      "required": false,
+      "sensitivity": "low",
+      "options": [
+        {
+          "value": "none",
+          "label": "None"
+        },
+        {
+          "value": "client",
+          "label": "A Windows 11 client"
+        },
+        {
+          "value": "member",
+          "label": "A member server"
+        },
+        {
+          "value": "both",
+          "label": "A Windows 11 client and a member server"
+        }
+      ],
+      "default": "client"
+    }
+  ]
+}

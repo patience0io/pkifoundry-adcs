@@ -1,0 +1,19 @@
+{
+  "id": "lab-ca-backup",
+  "version": "1",
+  "title": "CA backup and restore drill",
+  "purpose": "Back up a lab CA and restore that same backup on that CA. The app does not run this script.",
+  "audience": "lab",
+  "readOnly": false,
+  "installsRoles": false,
+  "createsForest": false,
+  "installsAdcs": false,
+  "runOn": "Each CA this lab installs, elevated, including the offline root. Copy the root's backup onto the transfer disk afterwards.",
+  "doesNot": [
+    "Copy the backup to a network share",
+    "Rebuild a CA on a different server",
+    "Treat the restore as a production disaster-recovery procedure",
+    "Store the backup password in a file",
+    "Restart the computer"
+  ]
+}

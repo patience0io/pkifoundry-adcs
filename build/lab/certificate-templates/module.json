@@ -1,0 +1,17 @@
+{
+  "id": "lab-certificate-templates",
+  "version": "1",
+  "title": "Lab certificate templates",
+  "purpose": "Duplicate the lab certificate templates under the organization name, publish those duplicates, and enable certificate auto-enrollment. The app does not run it.",
+  "audience": "lab",
+  "readOnly": false,
+  "installsRoles": false,
+  "createsForest": false,
+  "installsAdcs": false,
+  "runOn": "The enterprise CA, elevated, as an Enterprise Admin, after the CA is installed.",
+  "doesNot": [
+    "Run unless the engineer passes -Lab",
+    "Publish the default certificate templates",
+    "Restart the computer"
+  ]
+}

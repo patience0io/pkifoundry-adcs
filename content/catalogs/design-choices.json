@@ -1,0 +1,247 @@
+{
+  "id": "design-choices",
+  "version": "3",
+  "questions": [
+    {
+      "id": "hierarchy-intent",
+      "section": "ca",
+      "prompt": "What hierarchy are you designing?",
+      "hint": "A Custom lab chooses its hierarchy here. Changing it later reopens the CA steps.",
+      "details": "The lab designer sets the hierarchy for Single-tier, Standard 2-tier and Hardened 2-tier. A Custom lab chooses it here: an AD-integrated design puts the CAs in a domain, and a standalone design keeps them off it. The three-tier and standalone two-tier designs are planned; this version does not generate their scripts, so a lab design cannot use them yet.",
+      "type": "single",
+      "required": false,
+      "sensitivity": "low",
+      "options": [
+        {
+          "value": "choose",
+          "label": "Choose for me — AD integrated 2-tier",
+          "retired": true
+        },
+        {
+          "value": "ad-1",
+          "label": "AD integrated | 1 tier — online enterprise root CA"
+        },
+        {
+          "value": "ad-2",
+          "label": "AD integrated | 2 tiers — offline root, one online enterprise issuing CA"
+        },
+        {
+          "value": "ad-3",
+          "label": "AD integrated | 3 tiers — offline root, offline policy CA, one online enterprise issuing CA (planned: not generated yet)",
+          "note": "This version does not generate the scripts for this hierarchy, so a lab design cannot use it yet."
+        },
+        {
+          "value": "standalone-1",
+          "label": "Standalone | 1 tier — online standalone root CA"
+        },
+        {
+          "value": "standalone-2",
+          "label": "Standalone | 2 tiers — offline root, one online standalone issuing CA (planned: not generated yet)",
+          "note": "This version does not generate the scripts for this hierarchy, so a lab design cannot use it yet."
+        }
+      ],
+      "default": "ad-2"
+    },
+    {
+      "id": "algorithm-intent",
+      "section": "designer",
+      "prompt": "Which key family should the CAs use?",
+      "hint": "The lab starts with ML-DSA, for post-quantum CAs on 2025. Choose the size next.",
+      "details": "Each lab CA script takes the algorithm and size as -KeyAlgorithm. The CA steps build that argument from this answer and the size below, so every CA in the lab uses the same key.",
+      "type": "single",
+      "required": false,
+      "sensitivity": "low",
+      "options": [
+        {
+          "value": "undecided",
+          "label": "Not decided",
+          "retired": true
+        },
+        {
+          "value": "rsa",
+          "label": "RSA"
+        },
+        {
+          "value": "ecc",
+          "label": "ECDSA / ECC"
+        },
+        {
+          "value": "pqc",
+          "label": "ML-DSA (post-quantum)",
+          "note": "ML-DSA needs Windows Server 2025 with the 2026-05 cumulative update (KB5087539) or later on every CA. The VM guide patches the template before the first VM.",
+          "unavailableWhen": {
+            "question": "lab-os-version",
+            "equals": "2022",
+            "reason": "needs Windows Server 2025; the lab design says 2022"
+          }
+        },
+        {
+          "value": "other",
+          "label": "Something else",
+          "retired": true
+        }
+      ],
+      "default": "pqc"
+    },
+    {
+      "id": "ca-key-size-rsa",
+      "section": "ca",
+      "prompt": "RSA key size",
+      "hint": "The lab starts with 4096 bits. SHA-256 signs.",
+      "details": "The CA scripts pass this as -KeyAlgorithm (RSA-2048, RSA-3072, or RSA-4096) with SHA-256. Each hierarchy uses this size. Another hierarchy can use a different family.",
+      "type": "single",
+      "required": false,
+      "sensitivity": "low",
+      "when": {
+        "question": "algorithm-intent",
+        "equals": "rsa"
+      },
+      "options": [
+        {
+          "value": "RSA-2048",
+          "label": "2048 bits",
+          "note": "NIST IR 8547 deprecates RSA-2048 after 2030 and disallows all RSA after 2035. Use 3072 or 4096 bits for classical CAs, and plan a parallel ML-DSA migration."
+        },
+        {
+          "value": "RSA-3072",
+          "label": "3072 bits"
+        },
+        {
+          "value": "RSA-4096",
+          "label": "4096 bits"
+        }
+      ],
+      "default": "RSA-4096"
+    },
+    {
+      "id": "ca-key-size-ecc",
+      "section": "ca",
+      "prompt": "ECDSA curve",
+      "hint": "The lab starts with P-384. SHA-384 signs.",
+      "details": "The CA scripts pass this as -KeyAlgorithm (ECDSA-P256, ECDSA-P384, or ECDSA-P521), signing with SHA-256, SHA-384, or SHA-512 to match. Each hierarchy uses this curve. Another hierarchy can use a different family.",
+      "type": "single",
+      "required": false,
+      "sensitivity": "low",
+      "when": {
+        "question": "algorithm-intent",
+        "equals": "ecc"
+      },
+      "options": [
+        {
+          "value": "ECDSA-P256",
+          "label": "P-256"
+        },
+        {
+          "value": "ECDSA-P384",
+          "label": "P-384"
+        },
+        {
+          "value": "ECDSA-P521",
+          "label": "P-521",
+          "note": "Some clients and smart cards do not support P-521."
+        }
+      ],
+      "default": "ECDSA-P384"
+    },
+    {
+      "id": "ca-key-size-pqc",
+      "section": "ca",
+      "prompt": "ML-DSA parameter set",
+      "hint": "The lab starts with ML-DSA-65.",
+      "details": "The CA scripts pass this as -KeyAlgorithm (ML-DSA-44, ML-DSA-65, or ML-DSA-87). ML-DSA signs without a separate hash. Each hierarchy uses this parameter set. Another hierarchy can use a different family.",
+      "type": "single",
+      "required": false,
+      "sensitivity": "low",
+      "when": {
+        "question": "algorithm-intent",
+        "equals": "pqc"
+      },
+      "options": [
+        {
+          "value": "ML-DSA-44",
+          "label": "ML-DSA-44"
+        },
+        {
+          "value": "ML-DSA-65",
+          "label": "ML-DSA-65"
+        },
+        {
+          "value": "ML-DSA-87",
+          "label": "ML-DSA-87"
+        }
+      ],
+      "default": "ML-DSA-65"
+    },
+    {
+      "id": "ca-root-validity-years",
+      "section": "ca",
+      "prompt": "Root CA certificate validity (years)",
+      "hint": "Defaults to 10 years. NIST deprecates RSA-2048 after 2030 and disallows RSA after 2035.",
+      "details": "Sets -ValidityYears on the Root CA certificate. Typical enterprise offline roots use 10 to 20 years (renewed at half-life). When choosing RSA or ECDSA, check the projected expiry year against NIST IR 8547: RSA-2048 is deprecated after 2030 and all classical RSA/ECDSA algorithms are disallowed after 2035 — long-lived classical roots created today will cross both milestones before expiry.",
+      "type": "single",
+      "required": false,
+      "sensitivity": "low",
+      "options": [
+        {
+          "value": "5",
+          "label": "5 years",
+          "note": "Short lifecycle; suited to temporary pilot CAs or pre-2035 classical transition roots."
+        },
+        {
+          "value": "10",
+          "label": "10 years (recommended default)",
+          "note": "Standard offline root CA lifetime (renew at year 5). Note: an RSA root created today with a 10-year lifetime expires past NIST's 2035 RSA disallowance milestone."
+        },
+        {
+          "value": "15",
+          "label": "15 years",
+          "note": "Extended offline root lifetime; best paired with post-quantum ML-DSA or a planned parallel PQC migration before 2035."
+        },
+        {
+          "value": "20",
+          "label": "20 years",
+          "note": "Long-lived trust anchor; for classical RSA/ECDSA this extends well past NIST IR 8547's 2030/2035 transition deadlines."
+        }
+      ],
+      "default": "10"
+    },
+    {
+      "id": "ca-issuing-validity-years",
+      "section": "ca",
+      "prompt": "Issuing CA certificate validity (years)",
+      "hint": "Defaults to 5 years (must be shorter than Root CA validity).",
+      "details": "Sets -IssuedValidityYears when the Root CA signs subordinate Issuing CA certificates. Best practice is half of the Root CA lifetime (for example, 5 years under a 10-year Root). Under NIST IR 8547, RSA-2048 is deprecated after 2030 and all classical RSA/ECDSA algorithms are disallowed after 2035.",
+      "type": "single",
+      "required": false,
+      "sensitivity": "low",
+      "options": [
+        {
+          "value": "2",
+          "label": "2 years",
+          "note": "High-agility issuing CA lifetime; requires frequent CA certificate renewal."
+        },
+        {
+          "value": "3",
+          "label": "3 years",
+          "note": "Tight lifecycle; keeps RSA-2048 issuing CAs close to or before the 2030 deprecation cutoff."
+        },
+        {
+          "value": "5",
+          "label": "5 years (recommended default)",
+          "note": "Standard enterprise issuing CA lifetime under a 10-year Root CA (supports 1–2 year end-entity certificates cleanly)."
+        },
+        {
+          "value": "8",
+          "label": "8 years",
+          "note": "Longer issuing CA window; ensure Root CA validity is at least 15–20 years."
+        },
+        {
+          "value": "10",
+          "label": "10 years",
+          "note": "Requires a 15- or 20-year Root CA; extends classical RSA/ECDSA past NIST's 2035 disallowance milestone."
+        }
+      ],
+      "default": "5"
+    }
+  ]
+}

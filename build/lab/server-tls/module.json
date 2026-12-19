@@ -1,0 +1,19 @@
+{
+  "id": "lab-server-tls",
+  "version": "1",
+  "title": "IIS site and Remote Desktop certificates",
+  "purpose": "Point Remote Desktop on every domain computer at the lab Remote Desktop template, and give the member server an IIS site with a certificate for a lab name that a CA manager approves. The app does not run this script.",
+  "audience": "lab",
+  "readOnly": false,
+  "installsRoles": true,
+  "createsForest": false,
+  "installsAdcs": false,
+  "runOn": "-Policy on a lab domain controller; -Request and -Bind on LAB-MEM01; -Approve on the issuing CA as a CA manager; -CheckRdp on any domain computer. Elevated.",
+  "doesNot": [
+    "Run unless the engineer passes -Lab",
+    "Approve a request unless the engineer types its ID",
+    "Export a private key",
+    "Change the CA's settings or the templates",
+    "Restart a service or the computer"
+  ]
+}

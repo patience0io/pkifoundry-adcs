@@ -1,0 +1,20 @@
+{
+  "id": "lab-tier0-hardening",
+  "version": "1",
+  "title": "Tier 0 hardening Group Policy",
+  "purpose": "Create one Group Policy for the lab domain controllers after the Tier 0 baseline. The app does not run this script.",
+  "audience": "lab",
+  "readOnly": false,
+  "installsRoles": false,
+  "createsForest": false,
+  "installsAdcs": false,
+  "runOn": "The new lab domain controller, elevated, after the Tier 0 baseline and a reboot.",
+  "doesNot": [
+    "Import a Microsoft GPO backup or call the Active Directory Tier Model module",
+    "Create Tier 1 or Tier 2, authentication policy silos, or LAPS",
+    "Remove the Tier 0 admin from Domain Admins or Enterprise Admins",
+    "Deny interactive logon to Domain Users by name",
+    "Store a password in a file",
+    "Restart the computer"
+  ]
+}

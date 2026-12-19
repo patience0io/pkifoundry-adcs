@@ -1,0 +1,29 @@
+[
+  {
+    "id": "rsa-ca-key-size",
+    "guideId": "microsoft-enterprise-pki-rsa",
+    "guideVersion": "0.6.0",
+    "chapter": "02-pki-design-decisions.md",
+    "anchor": "algorithms-and-lifetimes",
+    "statementKind": "guide-choice",
+    "title": "CA key size"
+  },
+  {
+    "id": "http-cdp-for-non-domain",
+    "guideId": "microsoft-enterprise-pki-rsa",
+    "guideVersion": "0.6.0",
+    "chapter": "08-revocation-and-publication.md",
+    "anchor": "revocation-and-publication",
+    "statementKind": "guide-choice",
+    "title": "HTTP CDP"
+  },
+  {
+    "id": "offline-root-hierarchy",
+    "guideId": "microsoft-enterprise-pki-rsa",
+    "guideVersion": "0.6.0",
+    "chapter": "02-pki-design-decisions.md",
+    "anchor": "hierarchy",
+    "statementKind": "guide-choice",
+    "title": "Offline root and one issuing CA"
+  }
+]

@@ -1,0 +1,18 @@
+{
+  "id": "lab-child-domain",
+  "version": "1",
+  "title": "Lab child domain",
+  "purpose": "Create a child domain with DNS under the lab forest root, after a Test-ADDSDomainInstallation preflight, so the lab shows a forest root and the domain the servers join.",
+  "audience": "lab",
+  "readOnly": false,
+  "installsRoles": true,
+  "createsForest": false,
+  "installsAdcs": false,
+  "runOn": "A second workgroup lab virtual machine, elevated, whose DNS server is the forest root domain controller. Not a production server.",
+  "doesNot": [
+    "Install Active Directory Certificate Services",
+    "Store a password in this file",
+    "Restart the computer",
+    "Create OUs or admin accounts"
+  ]
+}

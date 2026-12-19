@@ -1,0 +1,17 @@
+{
+  "id": "lab-directory-check",
+  "version": "1",
+  "title": "Lab directory check",
+  "purpose": "Compare the live lab forest with the directory target and write a versioned JSON file. The app does not run this script.",
+  "audience": "lab",
+  "readOnly": true,
+  "installsRoles": false,
+  "createsForest": false,
+  "installsAdcs": false,
+  "runOn": "The new lab domain controller, after promotion and reboot.",
+  "doesNot": [
+    "Create or change a user, group, OU, or GPO",
+    "Install a role",
+    "Restart the computer"
+  ]
+}

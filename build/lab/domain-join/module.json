@@ -1,0 +1,19 @@
+{
+  "id": "lab-domain-join",
+  "version": "1",
+  "title": "Join a lab server to the domain",
+  "purpose": "Join one lab member server or client to the lab domain after the forest exists, once its name and DNS server are checked and a domain controller is found in DNS.",
+  "audience": "lab",
+  "readOnly": false,
+  "installsRoles": false,
+  "createsForest": false,
+  "installsAdcs": false,
+  "runOn": "A workgroup lab server or client, elevated, after its name and address are set. Not the domain controller, not an offline CA, and not a production computer.",
+  "doesNot": [
+    "Run unless the engineer passes -Lab",
+    "Keep, print, or store the join account's password",
+    "Change the computer's name, address, or DNS settings",
+    "Move the computer to an OU or install roles",
+    "Restart the computer"
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "id": "lab-ad-cs",
+  "version": "2",
+  "title": "Lab Enterprise Root CA",
+  "purpose": "Install one lab Enterprise Root CA with an explicit key algorithm when the design is AD-integrated with one tier. The app does not run it.",
+  "audience": "lab",
+  "readOnly": false,
+  "installsRoles": true,
+  "createsForest": false,
+  "installsAdcs": true,
+  "runOn": "A domain-joined lab virtual machine, elevated, as an Enterprise Admin. Not a production server.",
+  "doesNot": [
+    "Run unless the engineer passes -Lab and -KeyAlgorithm",
+    "Install a CA on a workgroup computer",
+    "Change a certification authority that is already configured",
+    "Install web enrollment, Network Device Enrollment, or Online Responder",
+    "Install a subordinate CA",
+    "Restart the computer"
+  ]
+}

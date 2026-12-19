@@ -1,0 +1,30 @@
+{
+  "schemaVersion": "discovery.lab-directory-check.v1",
+  "synthetic": true,
+  "moduleId": "lab-directory-check",
+  "moduleVersion": "1",
+  "collectionMode": "offline",
+  "sourceKind": "discovery",
+  "observedAt": "2026-12-13T18:30:00Z",
+  "sensitivity": "low",
+  "status": "ok",
+  "errors": [],
+  "collector": {
+    "computerName": "LABDC",
+    "dnsHostName": "LABDC.lab.example",
+    "script": "Get-LabDirectoryCheck.ps1",
+    "scriptVersion": "1"
+  },
+  "target": {
+    "domainFqdn": "lab.example",
+    "netbiosName": "LAB",
+    "options": []
+  },
+  "checks": {
+    "domainNameMatches": true,
+    "dnsInstalled": true,
+    "isDomainController": true,
+    "tier0OuPresent": null,
+    "tier0AdminPresent": null
+  }
+}

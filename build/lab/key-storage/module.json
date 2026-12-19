@@ -1,0 +1,17 @@
+{
+  "id": "lab-ksp",
+  "version": "1",
+  "title": "Key storage provider",
+  "purpose": "Confirm a custom key storage provider is installed before a CA key is created. The app does not download or install the provider.",
+  "audience": "lab",
+  "readOnly": true,
+  "installsRoles": false,
+  "createsForest": false,
+  "installsAdcs": false,
+  "runOn": "Each CA, elevated, before the CA install.",
+  "doesNot": [
+    "Run unless the engineer passes -Lab",
+    "Download or install a provider",
+    "Restart the computer"
+  ]
+}

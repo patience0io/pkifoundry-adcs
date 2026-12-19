@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "discovery.server-readiness.v1",
+  "title": "Server readiness observation",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "synthetic",
+    "moduleId",
+    "moduleVersion",
+    "collectionMode",
+    "sourceKind",
+    "observedAt",
+    "sensitivity",
+    "status",
+    "errors",
+    "collector",
+    "intendedRole",
+    "server"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "discovery.server-readiness.v1" },
+    "synthetic": { "type": "boolean" },
+    "moduleId": { "const": "lab-server-readiness" },
+    "moduleVersion": { "type": "string" },
+    "collectionMode": { "enum": ["offline", "connected", "hybrid", "manual"] },
+    "sourceKind": { "enum": ["discovery", "human", "default"] },
+    "observedAt": { "type": "string", "format": "date-time" },
+    "sensitivity": { "enum": ["low", "moderate", "high"] },
+    "status": { "enum": ["ok", "partial", "failed"] },
+    "errors": { "type": "array", "items": { "type": "string" } },
+    "collector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["computerName", "dnsHostName", "script", "scriptVersion"],
+      "properties": {
+        "computerName": { "type": "string" },
+        "dnsHostName": { "type": "string" },
+        "script": { "type": "string" },
+        "scriptVersion": { "type": "string" }
+      }
+    },
+    "intendedRole": {
+      "enum": ["domain-controller", "child-domain-controller", "root-ca", "enterprise-ca", "publication", "policy-ca", "standalone-ca", "dns", "ocsp", "ndes", "enrollment", "nps", "jump-server", "member", "client"]
+    },
+    "server": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/server" }
+      ]
+    }
+  },
+  "$defs": {
+    "server": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "computerName",
+        "dnsHostName",
+        "windowsVersion",
+        "partOfDomain",
+        "domain",
+        "workgroup",
+        "ipv4",
+        "dnsServers",
+        "roles",
+        "systemDriveFreeBytes",
+        "timeZone",
+        "timeService"
+      ],
+      "properties": {
+        "computerName": { "type": "string" },
+        "dnsHostName": { "type": "string" },
+        "windowsVersion": { "type": "string" },
+        "partOfDomain": { "type": "boolean" },
+        "domain": { "type": "string" },
+        "workgroup": { "type": "string" },
+        "ipv4": { "type": "array", "items": { "type": "string" } },
+        "dnsServers": { "type": "array", "items": { "type": "string" } },
+        "roles": { "type": "array", "items": { "type": "string" } },
+        "systemDriveFreeBytes": { "type": "integer", "minimum": 0 },
+        "timeZone": { "type": "string" },
+        "timeService": { "type": "string" },
+        "installationType": { "type": "string", "description": "Server (Desktop Experience) or Server Core. Script version 3 and later." },
+        "pqcAlgorithms": { "type": "array", "items": { "type": "string" }, "description": "CNG post-quantum algorithms detected in Microsoft Software Key Storage Provider (such as ML-DSA, Composite-ML-DSA, ML-KEM). Script version 4 and later." }
+      }
+    }
+  }
+}

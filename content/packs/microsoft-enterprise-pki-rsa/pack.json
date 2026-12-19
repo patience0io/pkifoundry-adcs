@@ -1,0 +1,8 @@
+{
+  "id": "microsoft-enterprise-pki-rsa",
+  "guideVersion": "0.6.0",
+  "guideUpdated": "2026-12-12",
+  "status": "draft",
+  "title": "Building and Operating a Microsoft Enterprise PKI with RSA",
+  "notes": "Citation pack only. Guide prose is not embedded. The application does not read the patience0-guides repository."
+}

@@ -1,0 +1,16 @@
+# ADR 027: Public release
+
+Status: Accepted. Revises the independence notice and the repository model in [ADR 026](026-pki-foundry-for-ad-cs.md).
+
+The project is released publicly for PKI engineers to download, read, and recommend. A reader should find the facts quickly: what the app does, that it runs nothing and contacts nothing, that the license is the Ms-PL as-is, and who stands behind the signed binaries. Long legal text and repeated disclaimers got in the way of those facts.
+
+Decisions:
+
+- **A welcome, not a legal page.** The first start shows five titled points with one sentence each: scripts built for test labs, you stay in control, free and as-is under the Ms-PL, community support on a best-effort basis, and independence from Microsoft. Continue accepts the license. The full license is one click away in the dialog and from the main window's footer. The acknowledgment version moves to 3, so a person who accepted the earlier wording sees the new welcome once.
+- **Say it once.** The independence notice is in the welcome, the README, the notice, and the trademark page. Home no longer repeats it. The notice, contributing guide, and trademark page no longer paraphrase the license, because a paraphrase can drift from the license and read as an extra condition.
+- **Claims match what the app does.** The PKI Security Posture score is a projection or a questionnaire summary. Scenario text cites standards, not unannounced vendor plans. Answer counts are not called telemetry, because the app sends nothing anywhere.
+- **PKI Security Posture.** The score is named PKI Security Posture, not Secure Score, so it cannot be mistaken for a Microsoft product name. Only the displayed name changed. The scorecard model, saved labs, and assessment files are as before.
+- **Public snapshots from private development.** Development stays in a private repository. The public repository, `patience0io/pkifoundry-adcs`, receives reviewed source snapshots: files only, exported with `git archive`, scanned for secrets and unpublished files, committed once by Patience0 with a `Promoted-From` trailer naming the private commit, and merged through a pull request that runs CI. Contributions merged publicly are carried into private development, and each promotion checks that none would be undone. Releases are built and signed from the public repository, so the provenance attestation ties a signed zip to public source.
+- **A content check on every change.** CI runs `.github/scripts/Test-PublicContent.ps1` on every push and pull request. It rejects private keys, tokens, credentials in source, key and binary files, assistant and build folders, personal profile paths, and email addresses outside the reserved lab domains.
+- **Releases are signed in CI, started by hand.** A maintainer runs the Release workflow with the version. Merging to `main` never releases. The run checks the version, builds, tests, publishes, signs the exe, the DLLs, and every `.ps1` with Azure Artifact Signing, verifies each signature with Windows PowerShell, and creates a draft release with checksums and a build-provenance attestation. Publishing the draft creates the version tag. See [releasing.md](../releasing.md).
+- **A short public changelog.** The public changelog starts at 0.27.0 and summarizes earlier versions. The ADRs keep the reasoning behind them.

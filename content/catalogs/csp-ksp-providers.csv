@@ -1,0 +1,131 @@
+providerName,vendor,type,category,status,verification,sourceUrl,updatedIn
+SimplySign KSP,Asseco Data Systems (Certum),KSP,HSM,Current,Third-party documented,https://stackoverflow.com/questions/39999664/windows-how-to-sign-exe-using-certificate-issued-by-certum,0.25.0
+Crypto-Pro GOST R 34.10-2012 HSM Svc CSP,Crypto-Pro LLC,CSP,HSM,Current,Vendor documented,https://support.cryptopro.ru/index.php?/Knowledgebase/Article/View/448/0/kriptoprovjjdery,0.25.0
+CyberArk Key Storage Provider,CyberArk (Venafi),KSP,HSM,Current,Vendor documented,https://docs.venafi.com/Docs/currentSDK/TopNav/Content/CodeSigning/t-codesigning-working-with-net.php,0.25.0
+Venafi Key Storage Provider,CyberArk (Venafi),KSP,HSM,Legacy,Vendor documented,https://docs.venafi.com/Docs/25.1PDF/Code_Signing_Guide.pdf,0.25.0
+DigiCert Signing Manager KSP,DigiCert,KSP,HSM,Legacy,Vendor documented,https://docs.digicert.com/en/software-trust-manager/get-started/ksp-library.html,0.25.0
+DigiCert Software Trust Manager KSP,DigiCert,KSP,HSM,Current,Vendor documented,https://docs.digicert.com/en/digicert-keylocker/client-tools/cryptographic-libraries-and-frameworks/ksp-library.html,0.25.0
+Encryption Consulting CNG-SigningKSP,Encryption Consulting,KSP,HSM,Current,Vendor documented,https://www.encryptionconsulting.com/wp-content/downloads/integration-guides/Jenkins_Integration_Guide.pdf,0.25.0
+nCipher Security World Key Storage Provider,Entrust (nShield / nCipher),KSP,HSM,Current,Vendor documented,https://nshielddocs.entrust.com/security-world-docs/nshield-ug/win/application-interfaces.html,0.25.0
+nCipher DSS Signature Cryptographic Provider,Entrust (nShield / nCipher),CSP,HSM,Legacy,Vendor documented,https://www.entrust.com/sites/default/files/documentation/integration-guides/microsoft-iis-windows-server-nshield-v12-60-11_ig.pdf,0.25.0
+nCipher Enhanced Cryptographic Provider,Entrust (nShield / nCipher),CSP,HSM,Legacy,Vendor documented,https://nshielddocs.entrust.com/security-world-docs/nshield-ug/win/application-interfaces.html,0.25.0
+nCipher Enhanced DSS and Diffie-Hellman Cryptographic Provider,Entrust (nShield / nCipher),CSP,HSM,Legacy,Vendor documented,https://www.entrust.com/sites/default/files/documentation/integration-guides/microsoft-iis-windows-server-nshield-v12-60-11_ig.pdf,0.25.0
+nCipher Enhanced DSS and Diffie-Hellman SChannel Cryptographic Provider,Entrust (nShield / nCipher),CSP,HSM,Legacy,Vendor documented,https://www.entrust.com/sites/default/files/documentation/integration-guides/microsoft-iis-windows-server-nshield-v12-60-11_ig.pdf,0.25.0
+nCipher Enhanced RSA and AES Cryptographic Provider,Entrust (nShield / nCipher),CSP,HSM,Legacy,Vendor documented,https://www.entrust.com/sites/default/files/documentation/integration-guides/microsoft-iis-windows-server-nshield-v12-60-11_ig.pdf,0.25.0
+nCipher Enhanced SChannel Cryptographic Provider,Entrust (nShield / nCipher),CSP,HSM,Legacy,Vendor documented,https://www.entrust.com/sites/default/files/documentation/integration-guides/microsoft-iis-windows-server-nshield-v12-60-11_ig.pdf,0.25.0
+nCipher Signature Cryptographic Provider,Entrust (nShield / nCipher),CSP,HSM,Legacy,Vendor documented,https://www.entrust.com/sites/default/files/documentation/integration-guides/microsoft-iis-windows-server-nshield-v12-60-11_ig.pdf,0.25.0
+Eviden KMS Key Storage Provider,Eviden (Atos / Bull / Cosmian),KSP,HSM,Current,Vendor documented,https://docs.cosmian.com/key_management_system/integrations/cloud_providers/microsoft/windows_cng_ksp.html,0.25.0
+Fortanix KMS CNG Provider,Fortanix,KSP,HSM,Current,Vendor documented,https://support.fortanix.com/hc/en-us/articles/360043343511-Microsoft-CNG-Key-Storage-Provider,0.25.0
+Futurex CNG,Futurex,KSP,HSM,Current,Vendor documented,https://www.futurex.com/hubfs/Web%20Resources%20(PDFs)/Uploads_05-28-24/FX_IG-Win_Cert_Store-Vectera_Plus.pdf?hsLang=en,0.25.0
+Futurex FXCL KMES CNG,Futurex,KSP,HSM,Current,Vendor documented,https://www.futurex.com/hubfs/Web%20Resources%20(PDFs)/Uploads_05-28-24/FX_IG-Microsoft_ADCS-KMES_Series_3.pdf?hsLang=en,0.25.0
+Futurex Cryptographic Service Provider,Futurex,CSP,HSM,Legacy,Vendor documented,https://www.futurex.com/hubfs/Web%20Resources%20(PDFs)/Uploads_05-28-24/FX_IG-Win_Cert_Store-Vectera_Plus.pdf?hsLang=en,0.25.0
+Futurex RSA CSP,Futurex,CSP,HSM,Legacy,Vendor documented,https://docs.futurex.com/Integrations/KMES_Series_3/Privileged_access_management/Microsoft_AD_RMS/Install_and_configure_Active_Directory_Rights_Management_Services,0.25.0
+GaraSign KSP,Garantir,KSP,HSM,Current,Third-party documented,https://stackoverflow.com/questions/54752638/mage-exe-manifest-signing-with-certificate-stored-in-aws-cloudhsm,0.25.0
+Google Cloud KMS Provider,Google Cloud,KSP,HSM,Current,Vendor documented,https://cloud.google.com/kms/docs/use-cng-signtool,0.25.0
+kNET Key Storage Provider,Kryptus,KSP,HSM,Current,Vendor documented,https://kryptus.com/wp-content/uploads/2026/06/appnote-adcs-ml-dsa-knet-en.pdf,0.25.0
+Cavium Key Storage Provider,Marvell (Cavium / AWS CloudHSM / Azure Cloud HSM / OCI Vault),KSP,HSM,Current,Vendor documented,https://docs.aws.amazon.com/cloudhsm/latest/userguide/cng-ksp-functions.html,0.25.0
+Securosys Primus HSM Key Storage Provider,Securosys,KSP,HSM,Current,Vendor documented,https://docs.securosys.com/primus/api/cng-ksp,0.25.0
+SignPathKSP,SignPath,KSP,HSM,Current,Vendor documented,https://docs.signpath.io/crypto-providers/windows,0.25.0
+eSigner KSP,SSL.com,KSP,HSM,Current,Vendor documented,https://www.ssl.com/how-to/how-to-install-ssl-com-esigner-cloud-key-adapter-cka/,0.25.0
+Safenet RSA Full Cryptographic Provider,Thales (SafeNet / Eracom),CSP,HSM,Legacy,Vendor documented,https://thalesdocs.com/gphsm/ptk/5.9/docs/Content/PTK-M/Registry_Config/SN_RSA_full.htm,0.25.0
+Safenet RSA SChannel Cryptographic Provider,Thales (SafeNet / Eracom),CSP,HSM,Legacy,Vendor documented,https://thalesdocs.com/gphsm/ptk/5.9/docs/Content/PTK-M/Overview.htm,0.25.0
+Luna Cryptographic Services for Microsoft Windows,Thales (SafeNet / Gemalto / Chrysalis-ITS),CSP,HSM,Legacy,Vendor documented,https://thalesdocs.com/gphsm/sdk/latest/sdk/microsoft/csp_utilities.htm,0.25.0
+SafeNet Key Storage Provider,Thales (SafeNet / Gemalto),KSP,HSM,Current,Vendor documented,https://thalesdocs.com/cloudhsm/service/latest/admin/ch_content/c_c_safenet_ksp.htm,0.25.0
+Luna enhanced RSA and AES provider for Microsoft Windows,Thales (SafeNet / Gemalto),CSP,HSM,Legacy,Vendor documented,https://thalesdocs.com/gphsm/sdk/latest/sdk/microsoft/csp_utilities.htm,0.25.0
+Luna SChannel Cryptography Services for Microsoft Windows,Thales (SafeNet / Gemalto),CSP,HSM,Legacy,Vendor documented,https://thalesdocs.com/gphsm/sdk/latest/sdk/microsoft/csp_utilities.htm,0.25.0
+Utimaco CryptoServer Key Storage Provider,Utimaco,KSP,HSM,Current,Vendor documented,https://integration-guides.utimaco.com/__attachments/a_81c78ff416e3097b3bb979925a70a9119336e2f91380dc0dae28790246d047fb/Microsoft_CSP_CNG_IntegrationGuide_CryptoServer%20HSM_Docv1.0.0_2026-05-29.pdf?cb=f153007de8bfaba454c3d5f386d8ef57,0.25.0
+CryptoServer CSP,Utimaco,CSP,HSM,Legacy,Vendor documented,https://integration-guides.utimaco.com/__attachments/a_afd96f2a11f55b2254ff9a3abd30d0bac8231571670a3d9894005202b01d155f/Microsoft_Windows%20Hardware%20Lab%20Kit_IntegrationGuide_CryptoServer%20HSM_Docv1.0.0_2026-05-20.pdf?cb=63c9e13fa2464e0d4d77cb2d29628e02,0.25.0
+Utimaco CryptoServer CSP,Utimaco,CSP,HSM,Legacy,Vendor documented,https://integration-guides.utimaco.com/__attachments/a_afd96f2a11f55b2254ff9a3abd30d0bac8231571670a3d9894005202b01d155f/Microsoft_Windows%20Hardware%20Lab%20Kit_IntegrationGuide_CryptoServer%20HSM_Docv1.0.0_2026-05-20.pdf?cb=63c9e13fa2464e0d4d77cb2d29628e02,0.25.0
+Xorble Key Vault Key Storage Provider,Xorble (Azure Key Vault / Managed HSM),KSP,HSM,Current,Vendor documented,https://0xorbleukwstg01kvksp0.blob.core.windows.net/xorblekvksp/XorbleKeyVaultKSPUserGuide_0.2.pdf,0.25.0
+YubiHSM Key Storage Provider,Yubico,KSP,HSM,Current,Vendor documented,https://docs.yubico.com/hardware/yubihsm-2/hsm-2-user-guide/ksp.html,0.25.0
+SafeSign IC Key Storage Provider,A.E.T. Europe,KSP,Smart Card,Current,Third-party documented,https://certificaat.kpn.com/files/drivers/SafeSign/SafeSign%20IC%20Standard%20Version%203.5%20for%20Windows%20Release%20Document.pdf,0.25.0
+SafeSign Standard Key Storage Provider,A.E.T. Europe,KSP,Smart Card,Current,Third-party documented,https://certificaat.kpn.com/files/drivers/SafeSign/SafeSign%20IC%20Standard%20Version%203.5%20for%20Windows%20Release%20Document.pdf,0.25.0
+SafeSign CSP Version 1.0,A.E.T. Europe,CSP,Smart Card,Legacy,Third-party documented,https://certificaat.kpn.com/files/drivers/SafeSign/SafeSign%20IC%20Standard%20Version%203.5%20for%20Windows%20Release%20Document.pdf,0.25.0
+SafeSign IC Standard Windows Cryptographic Service Provider,A.E.T. Europe,CSP,Smart Card,Legacy,Third-party documented,https://atendimento.qualiserve.com.br/kb/pt-br/article/605869/registrar-certificado-digital-a3-do-token-no-windows,0.25.0
+SafeSign Standard Cryptographic Service Provider,A.E.T. Europe,CSP,Smart Card,Current,Third-party documented,https://www.example-code.com/csharp/csp_load_cert_from_smartcard.asp,0.25.0
+SafeSign Standard RSA and AES Cryptographic Service Provider,A.E.T. Europe,CSP,Smart Card,Current,Third-party documented,https://www.example-code.com/csharp/csp_load_cert_from_smartcard.asp,0.25.0
+Advanced Card Systems CSP,Advanced Card Systems (ACS),CSP,Smart Card,Current,Vendor documented,https://www.acs.com.hk/en/search/0/700/,0.25.0
+Advanced Card Systems CSP v1.5,Advanced Card Systems (ACS),CSP,Smart Card,Legacy,Third-party documented,https://pheox.com/products,0.25.0
+Aktiv ruToken CSP v1.0,Aktiv Co. (Rutoken),CSP,Smart Card,Current,Vendor documented,https://forum.rutoken.ru/topic/2081/,0.25.0
+GOST R 34.10-2001 Rutoken CSP,Aktiv Co. (Rutoken),CSP,Smart Card,Legacy,Third-party documented,https://cryptopro.ru/forum2/default.aspx?g=posts&t=25134,0.25.0
+GOST R 34.10-2012 Rutoken CSP,Aktiv Co. (Rutoken),CSP,Smart Card,Current,Third-party documented,https://wiki.astralinux.ru/plugins/viewsource/viewpagesrc.action?pageId=137568325,0.25.0
+JaCarta Cryptographic Service Provider,Aladdin R.D.,CSP,Smart Card,Current,Third-party documented,https://www.dell.com/support/manuals/en-us/wyse-3040-thin-client/thinos9.0_rn/tested-smart-cards?guid=guid-26022893-6acd-4fff-b8c7-25e1a32d8ebb&lang=en-us,0.25.0
+crypto3 CSP,Asseco Data Systems (Certum),CSP,Smart Card,Current,Third-party documented,https://orzeczenia.uzp.gov.pl/Home/Details/953?Phrase=art%2022d%20ust%201&CountStats=False&Pg=1&total=37&ind=3,0.25.0
+cryptoCertum3 CSP,Asseco Data Systems (Certum),CSP,Smart Card,Current,Third-party documented,https://www.reddit.com/r/sysadmin/comments/1oiyu54/windows_update_kb5066835_broke_certum_smartcard/,0.25.0
+Avest CSP,Avest,CSP,Smart Card,Current,Third-party documented,https://thesai.org/Downloads/Volume12No7/Paper_65-Applying_Custom_Algorithms_in_Windows_Active_Directory.pdf,0.25.0
+Belgium Identity Card CSP,Belgian Federal Public Service (BOSA / Fedict),CSP,Smart Card,Legacy,Third-party documented,https://github.com/delphiunderground/eid-mw-sdk-delphi/blob/master/cert_registration.pas,0.25.0
+Bit4id Universal Middleware Provider,Bit4id,CSP,Smart Card,Current,Third-party documented,http://www.chilkatsoft.com/refDoc/vbnetCertRef.html,0.25.0
+Buypass Smart Card CSP,Buypass AS,CSP,Smart Card,Legacy,Third-party documented,https://buypass-smart-card-csp.updatestar.com/,0.25.0
+Longmai mToken GM3000 CSP V1.1,Century Longmai Technology,CSP,Smart Card,Current,Third-party documented,https://www.cnblogs.com/acacacaac/p/17277759.html,0.25.0
+mToken CryptoID CSP,Century Longmai Technology,CSP,Smart Card,Current,Vendor documented,https://longmai.net/products/mtoken/cryptoid/,0.25.0
+Charismathics Smart Security Interface KSP,Charismathics,KSP,Smart Card,Legacy,Third-party documented,https://www.scribd.com/document/845195648/CSSI-5-User-Manual-for-Windows,0.25.0
+Charismathics Smart Security Interface CSP,Charismathics,CSP,Smart Card,Legacy,Third-party documented,https://manuals.plus/m/1a6f247436906c1aeb7fc04a27795478c4517f5468210d388accd71f814b2133.pdf,0.25.0
+HiCOS PKI Smart Card Cryptographic Service Provider,Chunghwa Telecom (MOICA),CSP,Smart Card,Current,Third-party documented,https://www.bin17.cc.cd/2015/01/?m=1,0.25.0
+Crypto-Pro Cryptographic Service Provider,Crypto-Pro LLC,CSP,Smart Card,Legacy,Third-party documented,https://github.com/vanger-cat/eds-cryptopro-basics/blob/master/CPROCSP.framework/Headers/WinCryptEx.h,0.25.0
+Crypto-Pro GOST R 34.10-2001 Cryptographic Service Provider,Crypto-Pro LLC,CSP,Smart Card,Legacy,Vendor documented,https://cryptopro.ru/forum2/default.aspx?g=posts&t=11041,0.25.0
+Crypto-Pro GOST R 34.10-2012 Cryptographic Service Provider,Crypto-Pro LLC,CSP,Smart Card,Current,Vendor documented,https://cryptopro.ru/forum2/default.aspx?g=posts&t=11041,0.25.0
+Crypto-Pro GOST R 34.10-2012 Strong Cryptographic Service Provider,Crypto-Pro LLC,CSP,Smart Card,Current,Vendor documented,https://cryptopro.ru/forum2/default.aspx?g=posts&t=11041,0.25.0
+Crypto-Pro GOST R 34.10-94 Cryptographic Service Provider,Crypto-Pro LLC,CSP,Smart Card,Legacy,Third-party documented,https://github.com/vanger-cat/eds-cryptopro-basics/blob/master/CPROCSP.framework/Headers/WinCryptEx.h,0.25.0
+TCOS Base CSP,Deutsche Telekom Security (T-Systems),CSP,Smart Card,Legacy,Vendor documented,https://www.telesec.de/en/service/downloads/products-and-solutions,0.25.0
+TeleSec Netkey CSP,Deutsche Telekom Security (T-Systems),CSP,Smart Card,Legacy,Third-party documented,http://www.infinitec.de/post/2010/11/14/Accessing-Certificates-on-NetKey-30-Smartcards-with-Windows.aspx,0.25.0
+TeleSec TCOS CSP,Deutsche Telekom Security (T-Systems),CSP,Smart Card,Legacy,Vendor documented,https://www.telesec.de/de/branchen-and-eco-systeme/fiskalisierung-kassengesetz/ueberblick,0.25.0
+Kaztoken CSP,Digiflow (Kaztoken),CSP,Smart Card,Current,Third-party documented,https://ib.bcc.kz/uploads/Kaztoken_eng.pdf,0.25.0
+eMudhra CSP V1.0,eMudhra,CSP,Smart Card,Legacy,Third-party documented,https://nsdl.com/nsdl/circulars/2014-0082-Manual_for_download_e-Mudhra_DSC.pdf,0.25.0
+SI_CSP,Eutron,CSP,Smart Card,Legacy,Third-party documented,https://pheox.com/products,0.25.0
+AR Base Cryptographic Provider,Eutron / AppliCrypt,CSP,Smart Card,Legacy,Third-party documented,https://pheox.com/products,0.25.0
+Siemens Card API CSP,Eviden (Atos / Siemens CardOS),CSP,Smart Card,Legacy,Third-party documented,https://stackoverflow.com/questions/1234938/ssl-with-private-key-on-an-hsm,0.25.0
+cv act sc/interface CSP,Eviden (cv cryptovision),CSP,Smart Card,Current,Third-party documented,https://manualzz.com/doc/53676298/dell-wyse-7010-thin-client---z90d7-owner-s-manual,0.25.0
+FTSafe ePass1000 RSA Cryptographic Service Provider,Feitian Technologies,CSP,Smart Card,Legacy,Third-party documented,https://www.example-code.com/phpAx/csp_load_cert_from_smartcard.asp,0.25.0
+EnterSafe ePass2003 CSP v1.0,Feitian Technologies (EnterSafe),CSP,Smart Card,Current,Third-party documented,https://www.example-code.com/csharp/csp_load_cert_from_smartcard.asp,0.25.0
+EnterSafe ePass2003 CSP v2.0,Feitian Technologies (EnterSafe),CSP,Smart Card,Current,Third-party documented,https://www.example-code.com/phpAx/csp_load_cert_from_smartcard.asp,0.25.0
+Fujitsu mPollux DigiSign CSP,Fujitsu Finland (FineID / DVV),CSP,Smart Card,Legacy,Vendor documented,https://files.fineid.fi/download/digisign/4.4.0c/documents/Fujitsu%20mPollux%20DigiSign%20Technical%20References.pdf,0.25.0
+Tumar CSP,Gamma Technologies,CSP,Smart Card,Current,Third-party documented,https://thesai.org/Downloads/Volume12No7/Paper_65-Applying_Custom_Algorithms_in_Windows_Active_Directory.pdf,0.25.0
+ActivCard Gold Cryptographic Service Provider,HID Global (ActivIdentity / ActivCard),CSP,Smart Card,Legacy,Third-party documented,https://h10032.www1.hp.com/ctg/Manual/c02623120.pdf,0.25.0
+ActivClient Cryptographic Service Provider,HID Global (ActivIdentity),CSP,Smart Card,Legacy,Vendor documented,https://docs.hidglobal.com/activid-activclient-v7.4.1/activid-activclient/about-activclient/introduction.htm,0.25.0
+EnterSafe HYP2003 CSP v2.0,Hypersecu / Feitian Technologies,CSP,Smart Card,Current,Third-party documented,https://www.ncodesolutions.com/images/pdf/HyperPKI-HYP2003-User-Guide.pdf,0.25.0
+SecureStoreCSP,I.CA (Prvn? certifika?n? autorita),CSP,Smart Card,Current,Vendor documented,http://ca.ica.cz/pub/ICAPKIService/ICAPKI2/20201228/TestReqRenew.htm,0.25.0
+Oberthur Card Systems Cryptographic Provider,IDEMIA (Oberthur Technologies),CSP,Smart Card,Legacy,Third-party documented,https://nortemedico.pt/middleware/AWP_5.2_FAQ.pdf,0.25.0
+Infineon SICRYPT Base Smart Card CSP,Infineon Technologies,CSP,Smart Card,Legacy,Third-party documented,https://learn.microsoft.com/en-us/answers/questions/2455534/need-to-reinstall-windows-smart-card-service,0.25.0
+Infotecs Cryptographic Service Provider,Infotecs (ViPNet),CSP,Smart Card,Current,Third-party documented,https://cryptopro.ru/forum2/default.aspx?g=posts&t=16564,0.25.0
+Infotecs GOST 2012/1024 Cryptographic Service Provider,Infotecs (ViPNet),CSP,Smart Card,Current,Third-party documented,https://support.kontur.ru/extern-1s/52442-trebovaniya_k_rabochemu_mestu,0.25.0
+Infotecs GOST 2012/512 Cryptographic Service Provider,Infotecs (ViPNet),CSP,Smart Card,Current,Third-party documented,https://www.1cbit.ru/blog/kakoy-kriptoprovayder-ispolzovat-dlya-1c-edo/,0.25.0
+JPKI Crypto Service Provider for Auth,J-LIS (Japan My Number Card),CSP,Smart Card,Current,Vendor documented,https://www.e-tax.nta.go.jp/shiyo/etax/143_rireki.pdf,0.25.0
+JPKI Crypto Service Provider for Sign,J-LIS (Japan My Number Card),CSP,Smart Card,Current,Third-party documented,https://www.langedge.jp/biz/LeSIGN/LePKI-manual.pdf,0.25.0
+LISSI-CSP,LISSI-Soft,CSP,Smart Card,Current,Third-party documented,https://www.cryptopro.ru/forum2/default.aspx?g=posts&m=84008,0.25.0
+Litronic Argus/300 Cryptographic Service Provider,Litronic,CSP,Smart Card,Legacy,Third-party documented,https://csrc.nist.rip/groups/STM/cmvp/documents/140-1/1401vend.htm,0.25.0
+Microsoft Smart Card Key Storage Provider,Microsoft,KSP,Smart Card,Current,Vendor documented,https://learn.microsoft.com/en-us/windows/win32/seccng/cng-key-storage-providers,0.25.0
+Microsoft Base Smart Card Crypto Provider,Microsoft,CSP,Smart Card,Legacy,Vendor documented,https://learn.microsoft.com/en-us/windows/win32/seccrypto/cryptographic-provider-names,0.25.0
+Personal CSP,Nexus (IN Groupe),CSP,Smart Card,Current,Vendor documented,https://doc.nexusgroup.com/pub/personal-csp,0.25.0
+Athena Key Storage Provider,NXP (Athena Smartcard Solutions),KSP,Smart Card,Legacy,Third-party documented,https://kbcrtu.kh.hu/useful/Flexims/Token%20Manager/ASECard%20Crypto%20for%20Windows%20Manual_4-9.pdf,0.25.0
+Athena ASECard Crypto CSP,NXP (Athena Smartcard Solutions),CSP,Smart Card,Legacy,Third-party documented,https://kbcrtu.kh.hu/useful/Flexims/Token%20Manager/ASECard%20Crypto%20for%20Windows%20Manual_4-9.pdf,0.25.0
+VASCO CertiID Smart Card Crypto Provider V1.0,OneSpan (VASCO),CSP,Smart Card,Legacy,Third-party documented,https://www.casi.com.ar/TOKEN1,0.25.0
+OpenSC CSP,OpenSC Project,CSP,Smart Card,Legacy,Vendor documented,https://github.com/OpenSC/OpenSC/issues/3341,0.25.0
+Net iD - CSP,Pointsharp (SecMaker),CSP,Smart Card,Current,Third-party documented,https://dl.dell.com/topicspdf/wyse-thinos-maintenance_Release-Notes24_en-us.pdf,0.25.0
+EstEID Card CSP,RIA / SK ID Solutions (Estonia),CSP,Smart Card,Legacy,Third-party documented,https://diagnoosiga.wordpress.com/,0.25.0
+SetCSP,Setec (Gemalto / Thales),CSP,Smart Card,Legacy,Third-party documented,https://interoperable-europe.ec.europa.eu/sites/default/files/document/2014-12/media2064.pdf,0.25.0
+Signal-COM CPGOST Cryptographic Provider,Signal-COM,CSP,Smart Card,Legacy,Third-party documented,https://cryptopro.ru/forum2/default.aspx?g=posts&t=16564,0.25.0
+Signal-COM GOST R 34.10-2012 (256) Cryptographic Provider,Signal-COM,CSP,Smart Card,Current,Third-party documented,https://cryptopro.ru/forum2/default.aspx?g=posts&t=25134,0.25.0
+Signal-COM GOST R 34.10-2012 (512) Cryptographic Provider,Signal-COM,CSP,Smart Card,Current,Third-party documented,https://cryptopro.ru/forum2/default.aspx?g=posts&t=18673,0.25.0
+SPYRUS Cryptographic Service Provider,SPYRUS,CSP,Smart Card,Legacy,Third-party documented,https://www.globalforte.com/partners/spyrus.html,0.25.0
+Schlumberger Cryptographic Service Provider,Thales (Gemalto / Axalto / Schlumberger),CSP,Smart Card,Legacy,Third-party documented,https://learn.microsoft.com/en-us/answers/questions/2410460/error-blocking-hp-printer-driver-installation-slbc,0.25.0
+Axalto Cryptographic Service Provider,Thales (Gemalto / Axalto),CSP,Smart Card,Legacy,Third-party documented,https://cryptopro.ru/forum2/default.aspx?g=posts&t=859,0.25.0
+Gemplus GemSAFE Card CSP v1.0,Thales (Gemalto / Gemplus),CSP,Smart Card,Legacy,Third-party documented,https://learn.microsoft.com/en-us/answers/questions/2449198/errors-installing-hp-photosmart-software-for-hp-sc,0.25.0
+Gemalto Classic Card CSP,Thales (Gemalto),CSP,Smart Card,Legacy,Third-party documented,https://www.example-code.com/foxpro/csp_load_cert_from_smartcard.asp,0.25.0
+eToken Base Cryptographic Provider,Thales (SafeNet / Aladdin),CSP,Smart Card,Current,Third-party documented,https://learn.microsoft.com/en-us/answers/questions/1884488/sign-vsix-with-usb-etoken-file-with-no-password-pro,0.25.0
+SafeNet Smart Card Key Storage Provider,Thales (SafeNet / Gemalto),KSP,Smart Card,Current,Third-party documented,https://learn.microsoft.com/en-us/answers/questions/6083669/issue-with-safenet-etoken-authentication-after-nov,0.25.0
+Datakey RSA CSP,Thales (SafeNet / Rainbow / Datakey),CSP,Smart Card,Legacy,Third-party documented,https://pheox.com/products,0.25.0
+SafeNet RSA CSP,Thales (SafeNet / Rainbow),CSP,Smart Card,Legacy,Third-party documented,https://pheox.com/products,0.25.0
+TRUST KEY CSP V1.0,Trust Key (eMudhra),CSP,Smart Card,Current,Third-party documented,https://www.chilkatsoft.com/refdoc/vcCkCertRef.html,0.25.0
+PROXKey KSP India V3.0,Watchdata Technologies,KSP,Smart Card,Current,Third-party documented,https://any.run/report/e8f6c95f31e532e28f6aa4f42393d0a66991688f7a76febf0bf855343709b3a3/5be44b0e-c0cf-44fa-933d-722d39c0bb01,0.25.0
+PROXKey CSP India V1.0,Watchdata Technologies,CSP,Smart Card,Legacy,Third-party documented,https://www.safescrypt.com/drupal/?q=Token%20Drivers,0.25.0
+PROXKey CSP India V2.0,Watchdata Technologies,CSP,Smart Card,Legacy,Third-party documented,https://www.safescrypt.com/drupal/?q=Token%20Drivers,0.25.0
+PROXKey CSP India V3.0,Watchdata Technologies,CSP,Smart Card,Current,Third-party documented,https://cknotes.com/proxkey-token/,0.25.0
+Watchdata Brazil CSP v1.0,Watchdata Technologies,CSP,Smart Card,Legacy,Third-party documented,https://pjeoffice.trf3.jus.br/,0.25.0
+Watchdata CCB CSP v3.2,Watchdata Technologies,CSP,Smart Card,Legacy,Third-party documented,https://vms.drweb.com/virus/?i=26310764,0.25.0
+Watchdata ICP CSP v1.0,Watchdata Technologies,CSP,Smart Card,Legacy,Third-party documented,https://stackoverflow.com/questions/36996292/how-to-suppress-pin-error-dialog-from-keystore-load-when-keystore-is-a-usb-crypt,0.25.0
+Infineon TPM Cryptographic Provider,Infineon Technologies,CSP,TPM,Legacy,Third-party documented,https://documentation.help/Infineon-Security-Platform-it/documentation.pdf,0.25.0
+Microsoft Passport Key Storage Provider,Microsoft,KSP,TPM,Current,Vendor documented,https://learn.microsoft.com/en-us/windows/win32/seccng/cng-key-storage-providers,0.25.0
+Microsoft Platform Crypto Provider,Microsoft,KSP,TPM,Current,Vendor documented,https://learn.microsoft.com/en-us/windows/win32/seccng/cng-key-storage-providers,0.25.0
+Microsoft Pluton Cryptographic Provider,Microsoft,KSP,TPM,Current,Vendor documented,https://learn.microsoft.com/en-us/windows/win32/seccng/using-microsoft-pluton-key-storage-provider,0.25.0
+Microsoft Pluton Key Storage Provider,Microsoft,KSP,TPM,Current,Vendor documented,https://learn.microsoft.com/en-us/windows/win32/seccng/using-microsoft-pluton-key-storage-provider,0.25.0
+Wave TCG-Enabled Cryptographic Service Provider,Wave Systems,CSP,TPM,Legacy,Vendor documented,https://www.sec.gov/Archives/edgar/data/919013/000110465910027331/a10-5857_110q.htm,0.25.0

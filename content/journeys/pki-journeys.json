@@ -1,0 +1,616 @@
+{
+  "id": "pki-journeys",
+  "version": "3",
+  "modules": [
+    {
+      "id": "design-choices",
+      "phase": "design",
+      "title": "Record design choices",
+      "summary": "Hierarchy and algorithm choices are your decisions. This step cannot be recorded until both are answered. Recording it changes nothing on a CA.",
+      "concept": "A PKI design is a few decisions that are expensive to change later: how many CA tiers, which key, how revocation is published. The lab designer makes them; change what you want here, and every later step reads your answers.",
+      "requires": [],
+      "work": "record"
+    },
+    {
+      "id": "lab-boundary",
+      "phase": "design",
+      "title": "Keep this lab separate from production",
+      "summary": "Confirm this is an isolated lab. Every script Foundry writes is meant for a lab, never for production.",
+      "concept": "A lab is where things are allowed to break. Keeping it apart from production means a test CA can never issue a certificate a real system trusts.",
+      "requires": [],
+      "work": "record"
+    },
+    {
+      "id": "lab-vms",
+      "phase": "build",
+      "title": "Create the lab VMs",
+      "summary": "Shown when the design builds VMs with the Hyper-V script. Run it on the Hyper-V host. It creates one VM per machine in the design inventory from a sysprepped template VHDX. It does not install Windows roles, join a domain, or start a VM unless you pass -Start.",
+      "concept": "Every lab server starts from one sysprepped template disk, so each VM is a clean, identical Windows install. The offline root gets no network adapter at all: that is what makes it offline.",
+      "requires": [
+        "lab-boundary",
+        "design-choices"
+      ],
+      "work": "script",
+      "script": "build/lab/hyperv-vms/New-LabHyperVVms.ps1",
+      "vmBuild": "hyperv"
+    },
+    {
+      "id": "lab-server-readiness",
+      "phase": "build",
+      "title": "Read the lab server",
+      "summary": "A read-only look at each computer before a forest or a CA is installed. Recording this step needs at least one imported observation with no blocker, or an explicit skip when you cannot get a file back yet. A skip assumes the servers match the design and observes nothing.",
+      "concept": "Look before you change. A read-only script records a server's name, network, domain membership and roles, and Foundry compares them with the design. What it observed stays apart from what you answered, so a mismatch shows up before a script refuses.",
+      "requires": [
+        "lab-boundary",
+        "design-choices",
+        "lab-vms"
+      ],
+      "work": "script",
+      "script": "discovery/lab-server-readiness/Get-LabServerReadiness.ps1"
+    },
+    {
+      "id": "lab-ad-ds-dns",
+      "phase": "build",
+      "title": "New forest",
+      "summary": "Shown when the lab builds its own forest. The script creates the forest root on LAB-DC01 from the directory in the design, which Foundry writes to a target file when you record the design. Foundry does not run it.",
+      "concept": "An enterprise CA lives in Active Directory: it publishes its certificate and templates in the forest's configuration partition, and domain computers trust it from there. The forest root domain controller is where that partition starts.",
+      "requires": [
+        "lab-server-readiness",
+        "design-choices"
+      ],
+      "work": "script",
+      "script": "build/lab/ad-ds-dns/New-LabDirectory.ps1",
+      "forest": "new"
+    },
+    {
+      "id": "lab-child-domain",
+      "phase": "build",
+      "title": "Child domain",
+      "summary": "Shown when the design has a forest root and a child domain. On LAB-DC02, the script creates the child domain the servers join, under the forest root, with DNS. It asks for a forest root Enterprise Admin. Foundry does not run it.",
+      "concept": "A child domain shares the forest's configuration partition, so an enterprise CA in it is trusted across the forest. The servers join the child; the forest root holds the Enterprise Admins who may install a CA.",
+      "requires": [
+        "lab-ad-ds-dns"
+      ],
+      "work": "script",
+      "script": "build/lab/ad-ds-child/New-LabChildDomain.ps1",
+      "forest": "new",
+      "layout": "child"
+    },
+    {
+      "id": "lab-directory-check",
+      "phase": "build",
+      "title": "Check the new forest",
+      "summary": "A read-only comparison of the live domain with the directory target, run on the domain controller of the domain the servers join (LAB-DC02 with a child domain). Recording this step needs an imported check for the current target with every check passing, or an explicit skip when you cannot get a file back yet. A skip assumes the domain matches the target and observes nothing. It does not wait on an optional build-out.",
+      "concept": "A build script says what it tried; a check says what is there. This read-only check compares the live domain with your target before any CA depends on it.",
+      "requires": [
+        "lab-ad-ds-dns",
+        "lab-child-domain"
+      ],
+      "work": "script",
+      "script": "discovery/lab-directory-check/Get-LabDirectoryCheck.ps1",
+      "forest": "new"
+    },
+    {
+      "id": "lab-ad-baseline",
+      "phase": "build",
+      "title": "Tier 0 admin baseline",
+      "summary": "Optional. Creates OU=Admin, OU=Tier0, and one separate admin account after the forest exists. The directory check and the CA steps do not wait on it.",
+      "concept": "Tier 0 is everything that controls the domain: the domain controllers, the CAs, and the accounts that manage them. A separate Tier 0 admin keeps that power out of the account used every day.",
+      "requires": [
+        "lab-ad-ds-dns"
+      ],
+      "work": "script",
+      "script": "build/lab/ad-baseline/New-LabTier0Baseline.ps1",
+      "option": "tier0-baseline",
+      "forest": "new"
+    },
+    {
+      "id": "lab-domain-join",
+      "phase": "build",
+      "title": "Join the lab servers to the domain",
+      "summary": "Shown when the lab has a domain. After the forest exists, run the script on each member server and the test client: it checks the computer's name and DNS server, finds a domain controller in DNS, asks for a domain account, and joins the domain. It does not restart the computer. The domain controller and an offline CA do not join. Foundry does not run it.",
+      "concept": "A server joins the domain before it hosts an enterprise CA or publishes into the forest. The offline root never joins: it stays in a workgroup.",
+      "requires": [
+        "lab-server-readiness",
+        "lab-directory-check"
+      ],
+      "work": "script",
+      "script": "build/lab/domain-join/Join-LabDomain.ps1",
+      "forest": "integrated"
+    },
+    {
+      "id": "lab-ad-cs",
+      "phase": "build",
+      "title": "AD CS in the lab",
+      "summary": "Shown for an AD-integrated one-tier design. One script installs a lab Enterprise Root CA with the key algorithm you pass. Foundry does not run it.",
+      "concept": "A one-tier PKI has a single online enterprise root that issues certificates itself. It is simple, but the root key sits on a networked server, and losing it means rebuilding every trust.",
+      "requires": [
+        "lab-server-readiness",
+        "lab-directory-check",
+        "design-choices",
+        "lab-domain-join",
+        "lab-ksp"
+      ],
+      "work": "script",
+      "script": "build/lab/enterprise-root-ca/New-LabEnterpriseRootCa.ps1",
+      "shape": "ad-1",
+      "forest": "integrated"
+    },
+    {
+      "id": "lab-root-ca",
+      "phase": "build",
+      "title": "Lab root CA",
+      "summary": "Shown when the design has a separate root. One script installs a standalone root on a workgroup lab machine and configures its CRL and AIA locations. A second script issues the enterprise CA request on that root. Foundry does not run them.",
+      "concept": "The root CA is the trust anchor: every certificate chains to it. It signs rarely, only CA certificates and CRLs, so it can stay offline, and its key never touches a network.",
+      "requires": [
+        "lab-boundary",
+        "design-choices",
+        "lab-server-readiness",
+        "lab-ksp"
+      ],
+      "work": "script",
+      "script": "build/lab/root-ca/New-LabRootCa.ps1",
+      "shape": "ad-2,ad-3,standalone-1,standalone-2"
+    },
+    {
+      "id": "lab-policy-ca",
+      "phase": "build",
+      "title": "Lab policy CA",
+      "summary": "Shown for an AD-integrated three-tier design. This version does not generate a policy CA install script. The root and the enterprise issuing CA are the scripts this lab can copy.",
+      "concept": "A policy CA sits between the root and the issuing CAs and states the rules they issue under. It is offline too, so a third tier adds control at the cost of another ceremony.",
+      "requires": [
+        "lab-root-ca"
+      ],
+      "work": "later",
+      "shape": "ad-3"
+    },
+    {
+      "id": "lab-enterprise-ca",
+      "phase": "build",
+      "title": "Lab enterprise CA",
+      "summary": "Shown for an AD-integrated two-tier or three-tier design. The first run writes an Enterprise Subordinate CA request and does not publish the default certificate templates. After the root issues it, the second run publishes the root to the forest, installs the certificate, and starts the CA. Foundry does not run it.",
+      "concept": "The issuing CA does the daily work and starts with no default certificate templates published. Its own certificate comes from the root as a request file carried across and back, which is how trust flows down the chain.",
+      "requires": [
+        "lab-root-ca",
+        "lab-directory-check",
+        "lab-domain-join",
+        "lab-ksp"
+      ],
+      "work": "script",
+      "script": "build/lab/enterprise-subordinate-ca/New-LabEnterpriseSubordinateCa.ps1",
+      "shape": "ad-2,ad-3",
+      "forest": "integrated"
+    },
+    {
+      "id": "lab-standalone-issuing",
+      "phase": "build",
+      "title": "Lab standalone issuing CA",
+      "summary": "Shown for a standalone two-tier design. This version does not generate a standalone issuing CA install script. The root script is the one this lab can copy.",
+      "concept": "A standalone issuing CA works without Active Directory: requests come as files and an operator approves them. It suits devices and partners outside the domain.",
+      "requires": [
+        "lab-root-ca"
+      ],
+      "work": "later",
+      "shape": "standalone-2"
+    },
+    {
+      "id": "lab-pki-web",
+      "phase": "build",
+      "title": "PKI web server",
+      "summary": "Shown when the design publishes CRLs. Run it on the PKI web server. It installs IIS and serves a folder where the CAs publish their CRLs and certificates over HTTP, with a share the online CAs write into. Foundry does not run it.",
+      "concept": "Clients fetch CA certificates and CRLs over HTTP, from any network. A plain web server publishes them, so no CA has to face clients directly.",
+      "requires": [
+        "lab-server-readiness",
+        "lab-directory-check",
+        "lab-domain-join"
+      ],
+      "work": "script",
+      "script": "build/lab/pki-web/New-LabPkiWebServer.ps1",
+      "revocation": "crl,crl-ocsp"
+    },
+    {
+      "id": "lab-ca-publishing",
+      "phase": "build",
+      "title": "Publish CRLs and CA certificates",
+      "summary": "Run it on each online CA right after it is installed, before it issues certificates. It points the CA's CDP and AIA at the PKI web server, adds the OCSP location when the design has one, and publishes a new CRL. Foundry does not run it.",
+      "concept": "A CRL lists what a CA revoked, and it expires. Each CA publishes a new one on a schedule to the URL in every certificate it issued; a client that cannot fetch a current CRL cannot check revocation.",
+      "requires": [
+        "lab-pki-web",
+        "lab-ad-cs",
+        "lab-enterprise-ca",
+        "lab-root-ca"
+      ],
+      "work": "script",
+      "script": "build/lab/ca-publishing/Set-LabCaPublishing.ps1",
+      "revocation": "crl,crl-ocsp"
+    },
+    {
+      "id": "lab-root-ca-2",
+      "phase": "build",
+      "title": "Extra root CA",
+      "summary": "Shown when the design adds a second CA hierarchy. The same root script installs an offline root, with its own name and its own CRL and AIA files on the PKI web server. Foundry does not run it.",
+      "concept": "Another root is another trust anchor. Clients trust each root on its own, so the lab can try one algorithm while Windows sign-in and TLS keep chaining to another.",
+      "requires": ["lab-boundary", "design-choices", "lab-server-readiness", "lab-ksp"],
+      "work": "script",
+      "script": "build/lab/root-ca/New-LabRootCa.ps1",
+      "shape": "ad-2"
+    },
+    {
+      "id": "lab-enterprise-ca-2",
+      "phase": "build",
+      "title": "Extra enterprise CA",
+      "summary": "Shown when the design adds a second CA hierarchy. The enterprise subordinate script runs on that hierarchy's issuing CA: a request carried to its root and back, then the install. Foundry does not run it.",
+      "concept": "The extra issuing CA is an enterprise CA in the same forest. It starts with no templates published, so nothing in the domain enrolls from it until you publish a template on it.",
+      "requires": ["lab-root-ca-2", "lab-domain-join"],
+      "work": "script",
+      "script": "build/lab/enterprise-subordinate-ca/New-LabEnterpriseSubordinateCa.ps1",
+      "shape": "ad-2",
+      "forest": "integrated"
+    },
+    {
+      "id": "lab-ca-publishing-2",
+      "phase": "build",
+      "title": "Publish the extra hierarchy's CRLs",
+      "summary": "Shown when the design adds a second CA hierarchy. Run the publishing script on that issuing CA and copy its root's CRL and certificate to the PKI web server. Foundry does not run it.",
+      "concept": "Each CA names its own CRL and certificate files, so every hierarchy publishes to the same PKI web server without overwriting the others.",
+      "requires": ["lab-enterprise-ca-2", "lab-pki-web"],
+      "work": "script",
+      "script": "build/lab/ca-publishing/Set-LabCaPublishing.ps1",
+      "shape": "ad-2"
+    },
+    {
+      "id": "lab-templates-2",
+      "phase": "build",
+      "title": "Extra hierarchy templates",
+      "summary": "Shown when the design adds a second CA hierarchy. Publish that hierarchy's own templates on its issuing CA only. An ML-DSA CA publishes chain templates. A classical CA publishes copies named with its algorithm, without auto-enrollment. Foundry does not run it.",
+      "concept": "Which CA issues a certificate depends on which CAs publish its template. Publishing only its own templates on an extra CA keeps domain controllers enrolling from the first classical CA.",
+      "requires": ["lab-ca-publishing-2", "lab-certificate-templates"],
+      "work": "script",
+      "script": "build/lab/second-hierarchy/New-LabMlDsaTemplates.ps1",
+      "shape": "ad-2",
+      "forest": "integrated"
+    },
+    {
+      "id": "lab-root-ca-3",
+      "phase": "build",
+      "title": "Third root CA",
+      "summary": "Shown when the design adds a third CA hierarchy. The same root script installs an offline root, with its own name and its own CRL and AIA files on the PKI web server. Foundry does not run it.",
+      "concept": "A third root is a third trust anchor. Clients trust each root on its own.",
+      "requires": ["lab-boundary", "design-choices", "lab-server-readiness", "lab-ksp"],
+      "work": "script",
+      "script": "build/lab/root-ca/New-LabRootCa.ps1",
+      "shape": "ad-2"
+    },
+    {
+      "id": "lab-enterprise-ca-3",
+      "phase": "build",
+      "title": "Third enterprise CA",
+      "summary": "Shown when the design adds a third CA hierarchy. The enterprise subordinate script runs on that hierarchy's issuing CA. Foundry does not run it.",
+      "concept": "The third issuing CA is an enterprise CA in the same forest. It starts with no templates published.",
+      "requires": ["lab-root-ca-3", "lab-domain-join"],
+      "work": "script",
+      "script": "build/lab/enterprise-subordinate-ca/New-LabEnterpriseSubordinateCa.ps1",
+      "shape": "ad-2",
+      "forest": "integrated"
+    },
+    {
+      "id": "lab-ca-publishing-3",
+      "phase": "build",
+      "title": "Publish the third hierarchy's CRLs",
+      "summary": "Shown when the design adds a third CA hierarchy. Run the publishing script on that issuing CA and copy its root's CRL and certificate to the PKI web server. Foundry does not run it.",
+      "concept": "Each CA names its own CRL and certificate files, so every hierarchy publishes to the same PKI web server.",
+      "requires": ["lab-enterprise-ca-3", "lab-pki-web"],
+      "work": "script",
+      "script": "build/lab/ca-publishing/Set-LabCaPublishing.ps1",
+      "shape": "ad-2"
+    },
+    {
+      "id": "lab-templates-3",
+      "phase": "build",
+      "title": "Third hierarchy templates",
+      "summary": "Shown when the design adds a third CA hierarchy. Publish that hierarchy's own templates on its issuing CA only. Foundry does not run it.",
+      "concept": "Publishing only its own templates on this CA keeps sign-in on the first classical issuing CA.",
+      "requires": ["lab-ca-publishing-3", "lab-certificate-templates"],
+      "work": "script",
+      "script": "build/lab/second-hierarchy/New-LabMlDsaTemplates.ps1",
+      "shape": "ad-2",
+      "forest": "integrated"
+    },
+    {
+      "id": "lab-pqc-test",
+      "phase": "test",
+      "title": "ML-DSA chain test",
+      "summary": "Shown when an extra hierarchy is ML-DSA. On a test computer, enroll a code signing certificate from that issuing CA, read the chain and its algorithms, check its CRLs, and sign a test script. Foundry does not run it.",
+      "concept": "A client has to understand ML-DSA to build the chain at all. The test shows which Windows pieces do: the chain build, certutil and Authenticode, each reported on its own line.",
+      "requires": ["lab-templates-2"],
+      "work": "script",
+      "script": "build/lab/second-hierarchy/Test-LabMlDsaChain.ps1",
+      "shape": "ad-2",
+      "forest": "integrated"
+    },
+    {
+      "id": "lab-online-responder",
+      "phase": "build",
+      "title": "Online Responder",
+      "summary": "Shown when the design adds OCSP to an enterprise CA. One run on the CA lets the responder enroll for an OCSP signing certificate. A second run on the responder installs the Online Responder and adds a revocation configuration. Foundry does not run it.",
+      "concept": "OCSP answers one question, whether this certificate is revoked, with a small signed reply instead of a whole CRL. The responder signs with its own certificate from the issuing CA.",
+      "requires": [
+        "lab-ca-publishing",
+        "lab-domain-join",
+        "lab-certificate-templates"
+      ],
+      "work": "script",
+      "script": "build/lab/online-responder/New-LabOnlineResponder.ps1",
+      "shape": "ad-1,ad-2,ad-3",
+      "forest": "integrated",
+      "revocation": "crl-ocsp"
+    },
+    {
+      "id": "lab-online-responder-pqc",
+      "phase": "build",
+      "title": "PQC Online Responder (ML-DSA OCSP)",
+      "summary": "Shown when the design pairs OCSP with an ML-DSA hierarchy beside a classical hierarchy. Configures the dedicated PQC Online Responder (OCSP02) with the ML-DSA OCSP Response Signing template and -HashAlgorithm NoHash. Foundry does not run it.",
+      "concept": "Classical (SHA-256) and post-quantum ML-DSA (NoHash) OCSP responders cannot share one signing configuration. A dedicated PQC Online Responder enrolls its own ML-DSA-65 signing certificate from the ML-DSA issuing CA and serves its own /ocsp URL.",
+      "requires": [
+        "lab-domain-join",
+        "lab-ca-publishing",
+        "lab-certificate-templates",
+        "lab-ca-publishing-2",
+        "lab-templates-2"
+      ],
+      "work": "script",
+      "script": "build/lab/online-responder/New-LabOnlineResponder.ps1",
+      "shape": "ad-2",
+      "forest": "integrated",
+      "revocation": "crl-ocsp"
+    },
+    {
+      "id": "lab-tier0-hardening",
+      "phase": "build",
+      "title": "Tier 0 hardening",
+      "summary": "Shown when the design adds Tier 0 hardening. Run it on the domain controller after the Tier 0 baseline. It creates one Group Policy for the domain controllers. Foundry does not run it, and it does not import a Microsoft GPO backup.",
+      "concept": "A domain controller is Tier 0: whoever can sign in there can change the domain. This step adds one Group Policy that audits directory changes and limits interactive logon on the domain controllers to Administrators and the Tier 0 group.",
+      "requires": ["lab-ad-baseline"],
+      "work": "script",
+      "script": "build/lab/tier0-hardening/New-LabTier0Hardening.ps1",
+      "forest": "new",
+      "capability": "tier0-hardening"
+    },
+    {
+      "id": "lab-pki-jump",
+      "phase": "build",
+      "title": "Tier 0 PKI jump server",
+      "summary": "Shown when the design includes a dedicated Tier 0 PKI management jump server. Run it on PKIJMP01 (Desktop Experience) after joining the domain to install AD CS and AD GUI/RSAT tools (certsrv.msc, certtmpl.msc, pkiview.msc, dsa.msc, gpmc.msc). Foundry does not run it.",
+      "concept": "Hardened Tier 0 PKI servers run Server Core and restrict remote administration. A dedicated Desktop Experience jump server gives administrators certsrv.msc, pkiview.msc, and RSAT from one hardened host while firewall policy limits RDP and WinRM on Tier 0 servers to its IP.",
+      "requires": ["lab-domain-join"],
+      "work": "script",
+      "script": "build/lab/pki-jump/New-LabPkiJumpServer.ps1",
+      "shape": "ad-1,ad-2,ad-3",
+      "forest": "integrated",
+      "capability": "tier0-jump"
+    },
+    {
+      "id": "lab-adcs-roles",
+      "phase": "build",
+      "title": "AD CS role separation",
+      "summary": "Shown when the design separates AD CS roles. Run it on the enterprise CA after it is installed. If a later step still issues certificates as Domain Admin, run that step first. Foundry does not run it.",
+      "concept": "The account that manages a CA should not also be the account that approves every request. Role separation splits those jobs, and the lab templates stop letting Domain Admins and Enterprise Admins enroll.",
+      "requires": ["lab-ad-cs", "lab-enterprise-ca", "lab-domain-join", "lab-certificate-templates"],
+      "work": "script",
+      "script": "build/lab/adcs-roles/Set-LabAdcsRoleSeparation.ps1",
+      "shape": "ad-1,ad-2,ad-3",
+      "forest": "integrated",
+      "capability": "adcs-roles"
+    },
+    {
+      "id": "lab-ca-backup",
+      "phase": "test",
+      "title": "CA backup and recovery",
+      "summary": "Shown when the design includes a CA backup drill. Run it on each CA this lab installs, including the offline root. Back up first, then restore that same backup on that lab CA. This is a lab drill, not a production disaster-recovery procedure. Foundry does not run it.",
+      "concept": "A CA's key and database are the part you cannot rebuild from the design. This drill backs them up, then restores that same backup on this lab CA, so the restore has been practiced before it is needed.",
+      "requires": ["lab-root-ca", "lab-ad-cs", "lab-enterprise-ca"],
+      "work": "script",
+      "script": "build/lab/ca-backup/Backup-LabCa.ps1",
+      "capability": "ca-backup"
+    },
+    {
+      "id": "lab-auto-backup",
+      "phase": "build",
+      "title": "Automated CA DB backups (gMSA)",
+      "summary": "Shown when automated daily CA database backups are enabled. Creates a gMSA on the domain controller scoped to your Issuing CA(s) and registers a nightly Scheduled Task running certutil -backupDB and registry export without storing private key passwords.",
+      "concept": "Unattended daily CA database and registry backups under a gMSA protect issued certificate history and revocation tables continuously while keeping CA private key passwords strictly under manual ceremony or HSM custody.",
+      "requires": ["lab-ad-cs", "lab-enterprise-ca", "lab-domain-join"],
+      "work": "script",
+      "script": "build/lab/ca-backup/New-LabAutomatedCaBackup.ps1",
+      "shape": "ad-1,ad-2,ad-3",
+      "forest": "integrated",
+      "capability": "auto-backup"
+    },
+    {
+      "id": "lab-crl-automation",
+      "phase": "build",
+      "title": "Resilient CRL schedule & Robocopy sync",
+      "summary": "Shown when resilient CRL publishing automation is enabled. Applies enterprise Base/Delta CRL intervals (Practical PKI Part 2), documents the Offline Root CRL ceremony calendar, and registers an Event-driven + hourly Robocopy task to mirror CertEnroll to all PKI web shares.",
+      "concept": "Direct SMB publishing from CertSvc fails silently when a web server is rebooting. Pairing explicit Base/Delta CRL overlap schedules with an event-triggered and hourly Robocopy mirror prevents stale CRLs across one or multiple PKI web servers.",
+      "requires": ["lab-ca-publishing"],
+      "work": "script",
+      "script": "build/lab/ca-publishing/New-LabCrlPublishingTask.ps1",
+      "shape": "ad-1,ad-2,ad-3",
+      "forest": "integrated",
+      "revocation": "crl,crl-ocsp",
+      "capability": "crl-automation"
+    },
+    {
+      "id": "lab-pki-alerts",
+      "phase": "build",
+      "title": "PKI email alerts & private SMTP relay",
+      "summary": "Shown when PKI operational alerting is enabled. Deploys an IP-restricted private lab SMTP capture relay on SMTP01 and registers hourly Issuing CA alerts for pending approval requests and upcoming Issuing/Root CRL expirations.",
+      "concept": "Pending certificate approvals stall deployments and expiring CRLs break trust silently. A private IP-allowlisted SMTP relay lets you test real CA alerting end to end inside an isolated lab without Internet mail exposure.",
+      "requires": ["lab-ca-publishing", "lab-domain-join"],
+      "work": "script",
+      "script": "build/lab/pki-alerts/New-LabPkiAlerting.ps1",
+      "shape": "ad-1,ad-2,ad-3",
+      "forest": "integrated",
+      "capability": "pki-alerts"
+    },
+    {
+      "id": "lab-disaster-resiliency",
+      "phase": "test",
+      "title": "Site B Disaster Resiliency & A/B test",
+      "summary": "Shown when Disaster Resiliency (Site A / Site B) is enabled. Guides standing up the secondary Site B PKI servers (ISSCA-B01, PKIWEB-B01, OCSP-B01) under the same Offline Root CA and verifies A/B common-template issuance and HTTP revocation survivability.",
+      "concept": "Surviving a datacenter or region outage separates two risks: losing a single Issuing CA pauses new issuance (often tolerable briefly), whereas losing HTTP CRL/OCSP breaks existing certificates immediately. Mirroring PKI web/OCSP and adding a Site B Issuing CA protects both.",
+      "requires": ["lab-ca-publishing", "lab-certificate-templates"],
+      "work": "script",
+      "script": "build/lab/disaster-resiliency/Test-LabDisasterResiliency.ps1",
+      "shape": "ad-2",
+      "forest": "integrated",
+      "revocation": "crl,crl-ocsp",
+      "capability": "disaster-resiliency"
+    },
+    {
+      "id": "lab-ndes",
+      "phase": "build",
+      "title": "NDES",
+      "summary": "Shown when the design adds NDES. Run it on LAB-NDES01 after the enterprise CA is installed and the server is joined. It installs the Network Device Enrollment Service and publishes one SCEP template. Foundry does not run it.",
+      "concept": "Network devices ask for a certificate with SCEP, a simple protocol that has no person to click a prompt. NDES is the Windows service that receives that request and enrolls it from the enterprise CA.",
+      "requires": ["lab-domain-join", "lab-ad-cs", "lab-enterprise-ca", "lab-certificate-templates"],
+      "work": "script",
+      "script": "build/lab/ndes/New-LabNdes.ps1",
+      "shape": "ad-1,ad-2,ad-3",
+      "forest": "integrated",
+      "capability": "ndes"
+    },
+    {
+      "id": "lab-cep-ces",
+      "phase": "build",
+      "title": "CEP and CES",
+      "summary": "Shown when the design adds enrollment web services. Run it on LAB-CES01, which is separate from the PKI web server and from NDES. It installs the policy service and the enrollment service for computers in this forest. Foundry does not run it.",
+      "concept": "Enrollment web services let a domain computer request a certificate over HTTPS instead of RPC to the CA. This lab installs the policy service and the enrollment service for computers in the forest.",
+      "requires": ["lab-domain-join", "lab-ad-cs", "lab-enterprise-ca", "lab-certificate-templates"],
+      "work": "script",
+      "script": "build/lab/enrollment-web/New-LabEnrollmentWeb.ps1",
+      "shape": "ad-1,ad-2,ad-3",
+      "forest": "integrated",
+      "capability": "cep-ces"
+    },
+    {
+      "id": "lab-virtual-smart-card",
+      "phase": "test",
+      "title": "Virtual smart card logon",
+      "summary": "Shown when the design tests smart card logon. On each test computer with a virtual TPM, create a TPM virtual smart card, enroll a test user for the lab Smartcard Logon template, and sign in with it. Foundry does not run it.",
+      "concept": "Smart card logon is Kerberos with a certificate (PKINIT). The domain controller checks that the user's certificate chains to a CA in NTAuth and is not revoked, and the client checks the domain controller's certificate the same way. A virtual smart card keeps the key in the TPM behind a PIN, so the lab needs no reader.",
+      "requires": ["lab-domain-join", "lab-certificate-templates", "lab-ca-publishing"],
+      "work": "script",
+      "script": "build/lab/virtual-smart-card/New-LabVirtualSmartCard.ps1",
+      "shape": "ad-1,ad-2,ad-3",
+      "forest": "integrated",
+      "capability": "virtual-smart-card"
+    },
+    {
+      "id": "lab-server-tls",
+      "phase": "test",
+      "title": "IIS site and Remote Desktop certificates",
+      "summary": "Shown when the design builds the Server TLS use case. Point Remote Desktop on every domain computer at the lab Remote Desktop template, then give LAB-MEM01 an IIS site with a certificate for a lab alias that a CA manager approves. Foundry does not run it.",
+      "concept": "A server certificate names the DNS names clients connect to. Auto-enrollment suits names the CA can build from Active Directory, such as the computer's own name for Remote Desktop. A vanity name such as web.corp.local is supplied in the request, so the CA holds it for a CA manager to check before it issues.",
+      "requires": ["lab-domain-join", "lab-certificate-templates", "lab-ca-publishing"],
+      "work": "script",
+      "script": "build/lab/server-tls/New-LabServerTls.ps1",
+      "shape": "ad-1,ad-2,ad-3",
+      "forest": "integrated",
+      "capability": "tls-site"
+    },
+    {
+      "id": "lab-key-archival",
+      "phase": "test",
+      "title": "S/MIME with key archival",
+      "summary": "Shown when the design builds the S/MIME use case. Create a test user with a mail address, enroll a Key Recovery Agent, turn on key archival, enroll the user for Secure Email, and recover the key. Foundry does not run it.",
+      "concept": "An encryption key that is lost takes the mail encrypted to it with it, so the CA can keep an encrypted copy. Only a Key Recovery Agent can decrypt that copy, and only a CA manager can hand it out: recovery needs both roles. Signing keys are never archived.",
+      "requires": ["lab-domain-join", "lab-certificate-templates", "lab-ca-publishing"],
+      "work": "script",
+      "script": "build/lab/key-archival/New-LabKeyArchival.ps1",
+      "shape": "ad-1,ad-2,ad-3",
+      "forest": "integrated",
+      "capability": "key-archival"
+    },
+    {
+      "id": "lab-nps",
+      "phase": "test",
+      "title": "NPS and VPN with EAP-TLS",
+      "summary": "Shown when the design builds the 802.1X and VPN use case. Install NPS and an IKEv2 VPN on LAB-NPS01, connect LAB-CL01 with the test user's certificate over EAP-TLS, and stage the wired 802.1X policy. Foundry does not run it.",
+      "concept": "With EAP-TLS, the client and NPS each prove themselves with a certificate. NPS checks that the user's certificate chains to a trusted CA and is not revoked, and the client checks the server's certificate the same way. A VPN server, a switch and a wireless access point are all RADIUS clients of NPS.",
+      "requires": ["lab-domain-join", "lab-certificate-templates", "lab-ca-publishing"],
+      "work": "script",
+      "script": "build/lab/nps/New-LabNps.ps1",
+      "shape": "ad-1,ad-2,ad-3",
+      "forest": "integrated",
+      "capability": "nps-vpn"
+    },
+    {
+      "id": "lab-kdc-check",
+      "phase": "test",
+      "title": "Domain controller certificate check",
+      "summary": "Shown when the design checks domain controller certificates. On each domain controller, check the KDC certificate, its chain, its CRL and NTAuth. It changes nothing. Foundry does not run it.",
+      "concept": "Smart card logon and Windows Hello for Business are Kerberos with a certificate. The client trusts a domain controller whose certificate has KDC Authentication, chains to a trusted root and passes a revocation check; the domain trusts users whose issuing CA is in NTAuth.",
+      "requires": ["lab-certificate-templates", "lab-ca-publishing"],
+      "work": "script",
+      "script": "build/lab/kdc-check/Test-LabKdcCertificate.ps1",
+      "shape": "ad-1,ad-2,ad-3",
+      "forest": "integrated",
+      "capability": "kdc-check"
+    },
+    {
+      "id": "lab-ksp",
+      "phase": "build",
+      "title": "Key storage provider",
+      "summary": "Shown when a CA uses a named CSP or KSP. Install that provider yourself, then run this check on each CA before the CA install. RSA can use a CSP. ECDSA and ML-DSA use a KSP. certutil -csplist must list the name. Foundry does not download or install it.",
+      "concept": "A custom key storage provider, such as an HSM, has to be installed before the CA key is created. This step checks that certutil lists it. Foundry does not download or install the provider.",
+      "requires": ["design-choices", "lab-boundary"],
+      "work": "script",
+      "script": "build/lab/key-storage/Confirm-LabKeyStorageProvider.ps1"
+    },
+    {
+      "id": "lab-hw-key-protection",
+      "phase": "build",
+      "title": "Hardware-protect CA keys (Quasi-Hardware)",
+      "summary": "Shown when quasi-hardware is chosen for classical CAs. Archives a software key, then binds that classical key to a smart card or checks that a vTPM provider is listed. ML-DSA CAs stay on the software KSP.",
+      "concept": "Path A starts with a software key, writes a ceremony archive, and then tries to bind a classical key to a smart card. Path B only checks that a vTPM provider is listed. A vTPM key travels with the VM. ML-DSA does not inherit this step.",
+      "requires": ["lab-root-ca"],
+      "work": "script",
+      "script": "build/lab/key-storage/Protect-LabCaKeyInHardware.ps1"
+    },
+    {
+      "id": "lab-certificate-templates",
+      "phase": "build",
+      "title": "Certificate templates",
+      "summary": "Shown for an enterprise CA. After that CA is installed, duplicate the inbox templates under the organization name, publish only the duplicates, and then enable certificate auto-enrollment. Foundry does not run it.",
+      "concept": "The lab publishes its own copies of the certificate templates, named for the organization, and leaves the inbox templates unpublished. Domain controllers then auto-enroll the Kerberos copy, which keeps Smart Card Logon and KDC Authentication.",
+      "requires": ["lab-ad-cs", "lab-enterprise-ca"],
+      "work": "script",
+      "script": "build/lab/certificate-templates/New-LabCertificateTemplates.ps1",
+      "shape": "ad-1,ad-2,ad-3",
+      "forest": "integrated"
+    },
+    {
+      "id": "lab-security-baseline",
+      "phase": "build",
+      "title": "Windows security baseline",
+      "summary": "Shown when the design adds the Windows security baseline. Run it on a domain controller. It writes three Group Policies cited from the Windows Server 2025 Security Baseline v2602. It does not import those backups. Foundry does not run it.",
+      "concept": "Three Group Policies cite the Windows Server 2025 Security Baseline. Foundry writes the password, lockout, SMB signing and LDAP signing settings itself, and it does not import the toolkit backups.",
+      "requires": ["lab-directory-check"],
+      "work": "script",
+      "script": "build/lab/security-baseline/New-LabSecurityBaseline.ps1",
+      "forest": "integrated",
+      "capability": "security-baseline"
+    },
+    {
+      "id": "lab-network-ports",
+      "phase": "build",
+      "title": "Network ports",
+      "summary": "Shown when the design uses a static RPC port or denies inbound traffic. On a domain controller it can restrict the RPC range. On a CA it can pin CertSrv Request to one port. When inbound is denied it allows the lab's ports, including remote sign-in. Foundry does not run it.",
+      "concept": "Domain controllers can use a fixed RPC range, and a CA can pin certificate enrollment to one TCP port. When the lab denies other inbound traffic, this step allows the ports each role needs, including remote sign-in.",
+      "requires": ["lab-domain-join", "lab-root-ca", "lab-ad-cs", "lab-enterprise-ca"],
+      "work": "script",
+      "script": "build/lab/network-ports/Set-LabNetworkPorts.ps1"
+    }
+  ]
+}

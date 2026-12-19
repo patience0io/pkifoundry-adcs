@@ -1,0 +1,19 @@
+{
+  "id": "lab-ndes",
+  "version": "1",
+  "title": "Network Device Enrollment Service",
+  "purpose": "Install NDES on a lab server, publish one SCEP template on the enterprise CA, and require Kerberos on the administration page. The device enrollment endpoint is unchanged. The app does not run this script.",
+  "audience": "lab",
+  "readOnly": false,
+  "installsRoles": true,
+  "createsForest": false,
+  "installsAdcs": false,
+  "runOn": "LAB-NDES01, domain-joined, elevated, after the enterprise CA exists. Not on the CA.",
+  "doesNot": [
+    "Install a third-party policy module",
+    "Create or store a service-account password. NDES uses a gMSA",
+    "Add the service account to Domain Admins",
+    "Change the firewall",
+    "Restart the computer"
+  ]
+}

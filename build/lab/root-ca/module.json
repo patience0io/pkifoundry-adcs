@@ -1,0 +1,20 @@
+{
+  "id": "lab-root-ca",
+  "version": "2",
+  "title": "Lab standalone root CA",
+  "purpose": "Install and configure one lab standalone root CA with an explicit key algorithm, set its CDP, AIA, DSConfigDN, CRL period, and issued validity, publish its first CRL, and issue the subordinate request. The app does not run these scripts.",
+  "audience": "lab",
+  "readOnly": false,
+  "installsRoles": true,
+  "createsForest": false,
+  "installsAdcs": true,
+  "runOn": "A workgroup lab virtual machine, elevated. Not the domain controller, and not a production server.",
+  "doesNot": [
+    "Run unless the engineer passes -Lab",
+    "Install a root CA on a domain-joined computer",
+    "Change a certification authority that is already configured",
+    "Install web enrollment, Network Device Enrollment, or Online Responder",
+    "Install an enterprise CA",
+    "Restart the computer"
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "id": "lab-nps",
+  "version": "1",
+  "title": "NPS and VPN with EAP-TLS",
+  "purpose": "Install Network Policy Server and an IKEv2 VPN on LAB-NPS01, enroll its RAS and IAS Server certificate, connect LAB-CL01 with a user certificate over EAP-TLS, and stage a wired 802.1X Group Policy. The app does not run this script.",
+  "audience": "lab",
+  "readOnly": false,
+  "installsRoles": true,
+  "createsForest": false,
+  "installsAdcs": false,
+  "runOn": "-Server and -Check on LAB-NPS01, elevated, as a domain administrator; -Client on LAB-CL01 as the test user, not elevated; -WiredPolicy on a lab domain controller, elevated.",
+  "doesNot": [
+    "Run unless the engineer passes -Lab",
+    "Store a RADIUS shared secret",
+    "Create the network policy; the engineer makes it in the NPS console",
+    "Configure a switch or an access point",
+    "Restart the computer"
+  ]
+}

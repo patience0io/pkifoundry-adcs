@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "lab.directory-target.v1",
+  "title": "Lab directory target",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "domainFqdn",
+    "netbiosName",
+    "installDns",
+    "domainMode",
+    "options",
+    "tier0AdminSam"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "lab.directory-target.v1" },
+    "domainFqdn": { "type": "string" },
+    "netbiosName": { "type": "string" },
+    "installDns": { "const": true },
+    "domainMode": { "const": "default" },
+    "options": {
+      "type": "array",
+      "items": { "enum": ["tier0-baseline"] }
+    },
+    "tier0AdminSam": {
+      "oneOf": [
+        { "type": "null" },
+        { "type": "string" }
+      ]
+    },
+    "forestRootFqdn": {
+      "description": "With a child domain: the forest root the forest script creates. domainFqdn is then the child, created under it by the child domain script. Null or absent when domainFqdn is the forest root.",
+      "oneOf": [
+        { "type": "null" },
+        { "type": "string" }
+      ]
+    },
+    "forestRootNetbios": {
+      "oneOf": [
+        { "type": "null" },
+        { "type": "string" }
+      ]
+    }
+  }
+}

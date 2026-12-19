@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "project.v1",
+  "title": "PKI Foundry for AD CS lab",
+  "description": "A lab file saved by PKI Foundry for AD CS. Files from 0.4.0 and earlier may also carry kind, goal, environment, collectionPreference and empty evidence, analyses, decisions and prompts; the app drops those on load and refuses a file that holds assessment data.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "id",
+    "name",
+    "createdAt",
+    "updatedAt",
+    "organization",
+    "scope",
+    "answers"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "project.v1" },
+    "id": { "type": "string" },
+    "name": { "type": "string" },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "updatedAt": { "type": "string", "format": "date-time" },
+    "organization": { "type": "string" },
+    "scope": { "type": "string" },
+    "answers": { "type": "array" },
+    "moduleProgress": {
+      "type": "array",
+      "description": "Human records that a journey step is done. Importing evidence does not write this list."
+    },
+    "scriptArtifacts": {
+      "type": "array",
+      "description": "Static scripts copied into the project after the journey step became active. The app does not run them."
+    },
+    "observations": {
+      "type": "array",
+      "description": "Read-only discovery files kept with the project. Server readiness keeps one row per computer and role. Importing does not record a journey step. A readiness row copies a few facts from its file (onNetwork, domainJoined, installationType) and a directory check row tier0Present, so the preset checklist can say what was observed."
+    },
+    "savedWith": {
+      "type": ["string", "null"],
+      "description": "The Patience0 version that last saved this file, such as 0.3.0."
+    },
+    "machineNames": {
+      "type": "array",
+      "description": "The person's own host names for lab machines, each with the machine key it replaces the suggestion for. They lock once a step that builds or reads the machines is recorded."
+    },
+    "machineAddresses": {
+      "type": "array",
+      "description": "The person's own fixed IPv4 addresses for lab machines, each with the machine key it replaces the planned address for. Each is inside the design's lab network. They lock once server readiness is recorded."
+    },
+    "hyperVHost": {
+      "type": ["object", "null"],
+      "description": "The Hyper-V host's settings for building lab VMs: switch mode (create or existing) and name, server and client template VHDX paths, VM folder, memory in GB, processors, and the external uplink switch name. Patience0 writes commands from them and runs none."
+    },
+    "hostPrepared": {
+      "type": ["object", "null"],
+      "description": "The one-time Hyper-V host setup a finished guide went through: the SHA-256 of the VM script saved in the lab working directory on the host, the template VHDX paths made read-only, the template paths patched with the ML-DSA update, whether the transfer disk was created, and the time. Later VM guides fold those lines away; the host check still runs for every VM."
+    },
+    "machineBuilds": {
+      "type": "array",
+      "description": "Lab machines the person marked as built, each with its machine key, name and time. A built machine's name does not change."
+    },
+    "machineJoins": {
+      "type": "array",
+      "description": "Lab machines the person marked as joined to the lab domain, each with the machine key, name, domain and time. A mark counts only for the domain the directory target names."
+    },
+    "caInstalls": {
+      "type": "array",
+      "description": "Lab CAs the person marked installed, each with the CA step, the machine key and name, the -KeyAlgorithm the design had then, the time, and auditLines: whether the guide the person finished included the CA audit lines. A mark counts only while the design names the same key."
+    },
+    "inventoryConfirmed": {
+      "type": ["object", "null"],
+      "description": "When the person confirmed the lab inventory's names and addresses before building VMs, with a snapshot of them. A change to a name or address asks again."
+    },
+    "activity": {
+      "type": "array",
+      "description": "What the person did in the guides: each entry has a time, the activity (build, collect, inventory), the machine, the guide page, and the outcome (opened, done, skipped, stopped, cancelled, built, already-built, imported, confirmed, not-built). Patience0 records what the person told it; it runs nothing."
+    },
+    "ceremonies": {
+      "type": "array",
+      "description": "Optional ceremony sheets the operator typed: root key generation, issuing CA signing, offline CRL signing, or CA key backup. Each may record an optional protection mode (single-operator, witnessed, dual-control, split-knowledge, or quorum), enforcement mechanism, M-of-N quorum counts, participants with roles and attestations, a checklist, sealed envelope and seal identifiers with distinct storage locations, chain-of-custody transfers, recovery procedures and exercise outcomes, exceptions, and a transcript hash the operator copied. Never holds passwords, secret components, shares, or private keys. An ordinary lab has none. Foundry does not fetch the transcript from the CA."
+    },
+    "environmentPrep": {
+      "type": ["object", "null"],
+      "description": "Optional operator-recorded environment preparation plan and media provenance: mediaStrategy (existing-vhdx or build-from-iso), deliveryMode (copy-paste or offline-transfer), completedChecks, and documented source ISOs, offline update packages, and reusable template VHDXs with verified SHA-256 hashes. Null until recorded."
+    },
+    "stepRatifications": {
+      "type": "array",
+      "description": "Operator and independent witness ratifications for build and test steps. Required before recording each build/test step when witnessed build-step ratification is enabled. Never stores passwords, secret components, or private keys."
+    },
+    "participants": {
+      "type": "array",
+      "description": "Reusable roster of build and ceremony participants (name, role, optional affiliation) shared across step ratification cards and key ceremony sheets. Never stores passwords or secrets."
+    },
+    "allowSoloRatificationDrill": {
+      "type": "boolean",
+      "description": "Optional lab-only flag allowing one operator to practice the witnessed build-step ratification workflow solo. Solo ratifications are explicitly labeled in the journal, Markdown report, and HTML lab record."
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "id": "lab-enterprise-ca",
+  "version": "2",
+  "title": "Lab enterprise subordinate CA",
+  "purpose": "Request, then complete, one lab Enterprise Subordinate CA under the lab standalone root: publish the root certificate and CRL to the forest, trust them locally, install the issued certificate, and start Certificate Services. The app does not run it.",
+  "audience": "lab",
+  "readOnly": false,
+  "installsRoles": true,
+  "createsForest": false,
+  "installsAdcs": true,
+  "runOn": "A domain-joined lab virtual machine, elevated, as an Enterprise Admin. The root is a different machine. Not a production server.",
+  "doesNot": [
+    "Run unless the engineer passes -Lab",
+    "Install an enterprise CA on a workgroup computer",
+    "Install an enterprise root",
+    "Install a certificate that the given root did not issue",
+    "Publish the default certificate templates on this CA",
+    "Install web enrollment, Network Device Enrollment, or Online Responder",
+    "Issue the request on the root by itself",
+    "Restart the computer"
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "id": "lab-adcs-roles",
+  "version": "1",
+  "title": "AD CS role separation",
+  "purpose": "Split CA administrator from certificate manager on a lab enterprise CA, and take Domain Admins and Enterprise Admins off Enroll on the lab templates. The app does not run this script.",
+  "audience": "lab",
+  "readOnly": false,
+  "installsRoles": false,
+  "createsForest": false,
+  "installsAdcs": false,
+  "runOn": "The enterprise CA, elevated, after it is installed. Run publishing and the Online Responder prepare step first if they still issue as Domain Admin.",
+  "doesNot": [
+    "Remove Domain Admins or Enterprise Admins from the CA administrator right",
+    "Remove the installing account from Domain Admins or Enterprise Admins",
+    "Put one account in both T0-PKI-Admins and T0-PKI-Managers",
+    "Change inbox User, Machine, or WebServer templates. Pass the lab duplicate names",
+    "Store a password in a file",
+    "Restart the computer"
+  ]
+}

@@ -1,0 +1,21 @@
+bin/
+obj/
+.vs/
+*.user
+*.suo
+TestResults/
+.local/
+
+_genAI/
+.cursor/
+
+# Build and release output
+out/
+publish/
+artifacts/
+*.zip
+
+# Never commit signing keys
+*.pfx
+*.p12
+*.snk

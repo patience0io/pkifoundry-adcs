@@ -1,0 +1,139 @@
+{
+  "id": "lab-directory",
+  "version": "1",
+  "questions": [
+    {
+      "id": "directory-layout",
+      "section": "designer",
+      "prompt": "How is the new forest laid out?",
+      "hint": "The lab starts with a forest root and a child domain, to show how PKI spans a forest.",
+      "details": "The forest root holds Enterprise Admins and the forest-wide Public Key Services container (CN=Public Key Services,CN=Services,CN=Configuration) that every domain reads. The servers join the child domain, so installing an enterprise CA there needs an Enterprise Admin from the root. One domain is simpler: the forest root is the domain the servers join.",
+      "type": "single",
+      "required": false,
+      "sensitivity": "low",
+      "when": {
+        "question": "lab-directory-mode",
+        "equals": "new"
+      },
+      "default": "single",
+      "options": [
+        {
+          "value": "root-child",
+          "label": "A forest root and a child domain (two domain controllers)",
+          "note": "LAB-DC01 creates the forest root. LAB-DC02 creates the child domain, which the servers and the client join."
+        },
+        {
+          "value": "single",
+          "label": "One domain (one domain controller)"
+        }
+      ]
+    },
+    {
+      "id": "directory-forest-root",
+      "section": "directory",
+      "prompt": "Forest root domain",
+      "hint": "The lab starts with corp.local, the forest root. The PKI and OCSP names live here.",
+      "details": "LAB-DC01 creates this domain as the forest root. A .local name never resolves on the internet, which suits an isolated lab. Outside a lab, Microsoft advises a subdomain of a name you own, because multicast DNS also uses .local, which can trouble macOS and Linux clients.",
+      "type": "text",
+      "required": true,
+      "sensitivity": "low",
+      "when": {
+        "question": "directory-layout",
+        "equals": "root-child"
+      },
+      "default": "corp.local"
+    },
+    {
+      "id": "directory-forest-netbios",
+      "advanced": true,
+      "section": "directory",
+      "prompt": "Forest root NetBIOS name",
+      "hint": "The lab starts with CORP. Its Administrator is an Enterprise Admin.",
+      "details": "1 to 15 letters, digits, or hyphens. The enterprise CA steps sign in as this domain's Administrator, because installing an enterprise CA writes to the forest's configuration partition.",
+      "type": "text",
+      "required": true,
+      "sensitivity": "low",
+      "when": {
+        "question": "directory-layout",
+        "equals": "root-child"
+      },
+      "default": "CORP"
+    },
+    {
+      "id": "directory-domain",
+      "section": "directory",
+      "prompt": "Domain the servers join",
+      "hint": "The lab starts with corp.local, or hq.corp.local under it with a child domain. For an existing forest, type its domain.",
+      "details": "With a forest root and a child domain, this is the child: one label under the forest root, created by LAB-DC02. With one domain, it is the forest root itself. The CAs, the PKI web server, the responder, and the client join it.",
+      "type": "text",
+      "required": true,
+      "sensitivity": "low",
+      "default": "corp.local",
+      "defaults": [
+        {
+          "when": {
+            "question": "directory-layout",
+            "equals": "root-child"
+          },
+          "value": "hq.corp.local"
+        }
+      ]
+    },
+    {
+      "id": "directory-netbios",
+      "advanced": true,
+      "section": "directory",
+      "prompt": "Its NetBIOS name",
+      "hint": "The lab starts with CORP, or HQ for a child domain. 1 to 15 letters, digits, or hyphens.",
+      "details": "The join step suggests this domain's Administrator, and the PKI web server grants each CA's computer account, such as HQ\\LAB-ISSCA01$, write access to its share.",
+      "type": "text",
+      "required": true,
+      "sensitivity": "low",
+      "default": "CORP",
+      "defaults": [
+        {
+          "when": {
+            "question": "directory-layout",
+            "equals": "root-child"
+          },
+          "value": "HQ"
+        }
+      ]
+    },
+    {
+      "id": "directory-option-tier0",
+      "section": "designer",
+      "prompt": "Optional AD build-out",
+      "hint": "None leaves the forest, the check, and the CA steps as they are.",
+      "details": "Tier 0 is the first optional build-out: OUs, a group, and one admin account, created on the domain controller of the domain the servers join.",
+      "type": "single",
+      "required": false,
+      "sensitivity": "low",
+      "default": "no",
+      "options": [
+        {
+          "value": "no",
+          "label": "None"
+        },
+        {
+          "value": "tier0-baseline",
+          "label": "Tier 0 admin baseline"
+        }
+      ]
+    },
+    {
+      "id": "directory-tier0-admin",
+      "section": "directory",
+      "prompt": "Tier 0 admin account",
+      "hint": "A new account, not Administrator. Its password is typed at the console later.",
+      "details": "The password is not stored in the lab file.",
+      "type": "text",
+      "required": true,
+      "sensitivity": "low",
+      "when": {
+        "question": "directory-option-tier0",
+        "equals": "tier0-baseline"
+      }
+    }
+  ]
+}

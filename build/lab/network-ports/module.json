@@ -1,0 +1,18 @@
+{
+  "id": "lab-network-ports",
+  "version": "1",
+  "title": "Lab network ports",
+  "purpose": "Restrict domain controller RPC to a range, pin the CA RPC endpoint to one port, and open the lab's inbound ports. A domain lab writes those ports as Group Policies. A computer that is not in the domain gets local rules. The app does not run it.",
+  "audience": "lab",
+  "readOnly": false,
+  "installsRoles": false,
+  "createsForest": false,
+  "installsAdcs": false,
+  "runOn": "Each domain controller, CA, or other lab server the command names. Elevated. Not a production server.",
+  "doesNot": [
+    "Run unless the engineer passes -Lab",
+    "Restart the computer",
+    "Turn the firewall off",
+    "Download anything"
+  ]
+}

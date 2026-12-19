@@ -1,0 +1,20 @@
+{
+  "id": "lab-ad-baseline",
+  "version": "2",
+  "title": "Optional Tier 0 admin baseline",
+  "purpose": "Create a Tier 0 admin OU and one separate admin account after the lab forest exists. The app does not run this script.",
+  "audience": "lab",
+  "readOnly": false,
+  "installsRoles": false,
+  "createsForest": false,
+  "installsAdcs": false,
+  "runOn": "The new lab domain controller, elevated, after you reboot and sign in. Only when the directory target selected tier0-baseline.",
+  "doesNot": [
+    "Run unless the target selected tier0-baseline and the computer is in the target domain",
+    "Rename or disable the built-in Administrator",
+    "Create Tier 1 or Tier 2 OUs",
+    "Create a Group Policy, a site, or extra user accounts",
+    "Store a password in a file",
+    "Restart the computer"
+  ]
+}

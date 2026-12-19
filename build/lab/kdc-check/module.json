@@ -1,0 +1,18 @@
+{
+  "id": "lab-kdc-check",
+  "version": "1",
+  "title": "Domain controller certificate check",
+  "purpose": "Read-only check that a lab domain controller has a current certificate with KDC Authentication and its DNS name, that its chain and CRL check, and that the issuing CA is in NTAuth. Smart card logon and Windows Hello for Business key trust or certificate trust rely on it. The app does not run this script.",
+  "audience": "lab",
+  "readOnly": true,
+  "installsRoles": false,
+  "createsForest": false,
+  "installsAdcs": false,
+  "runOn": "Each lab domain controller, elevated.",
+  "doesNot": [
+    "Run unless the engineer passes -Lab",
+    "Enroll, delete or publish a certificate",
+    "Change NTAuth, the CA or Active Directory",
+    "Restart a service or the computer"
+  ]
+}

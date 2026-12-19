@@ -1,0 +1,19 @@
+{
+  "id": "lab-key-archival",
+  "version": "1",
+  "title": "S/MIME with key archival",
+  "purpose": "Create a lab test user with a mail address, enroll a Key Recovery Agent, turn on key archival on the issuing CA, enroll the user for a Secure Email certificate whose key the CA archives, and recover that key. The lab has no mail server. The app does not run this script.",
+  "audience": "lab",
+  "readOnly": false,
+  "installsRoles": false,
+  "createsForest": false,
+  "installsAdcs": false,
+  "runOn": "-User on a lab domain controller; -RequestKra, -Approve, -InstallKra, -CheckArchival and -Recover on the issuing CA, elevated, as the administrator who holds the KRA key; -Enroll on LAB-CL01 as the test user, not elevated.",
+  "doesNot": [
+    "Run unless the engineer passes -Lab",
+    "Store the test user's password or the PFX password",
+    "Change the CA's Recovery Agents settings; the engineer adds the KRA certificate in the console",
+    "Send or sign mail",
+    "Restart the computer"
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "id": "lab-vms",
+  "version": "2",
+  "title": "Lab VMs on Hyper-V",
+  "purpose": "Create the lab VMs named in the design inventory on a Hyper-V host, as differencing disks from a sysprepped template VHDX, on the lab's internal switch.",
+  "audience": "lab",
+  "readOnly": false,
+  "installsRoles": false,
+  "createsForest": false,
+  "installsAdcs": false,
+  "runOn": "The Hyper-V host, elevated. Not inside a lab VM and not on a production server.",
+  "doesNot": [
+    "Install Windows, roles, or features inside the VMs",
+    "Join a domain, set an address inside a VM, or name the guest computer",
+    "Change or delete an existing VM, disk, or switch",
+    "Download anything",
+    "Store a password in this file"
+  ]
+}

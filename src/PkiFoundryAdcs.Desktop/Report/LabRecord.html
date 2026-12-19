@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>{Title} — PKI Foundry for AD CS Report</title>
+<style>
+:root {
+  --teal: #0F5C5A;
+  --teal-mid: #1F7A77;
+  --teal-soft: #E6F1F0;
+  --teal-border: #99C5C3;
+  --ink: #1B1F24;
+  --muted: #5C6570;
+  --line: #D8DEE6;
+  --bg: #F3F5F8;
+  --card: #FFFFFF;
+  --ok-bg: #ECFDF5;
+  --ok-ink: #065F46;
+  --ok-border: #A7F3D0;
+  --warn-bg: #FFFBEB;
+  --warn-ink: #92400E;
+  --warn-border: #FDE68A;
+  --gap-bg: #FEF2F2;
+  --gap-ink: #991B1B;
+  --gap-border: #FECACA;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font-family: "Segoe UI", system-ui, -apple-system, Arial, sans-serif; color: var(--ink); background: var(--bg); line-height: 1.48; }
+.lab-header { background: linear-gradient(135deg, #0B4645 0%, #0F5C5A 60%, #196F6C 100%); color: #ffffff; padding: 24px 32px 20px; }
+.lab-header-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 16px; max-width: 1120px; }
+.lab-header h1 { margin: 0 0 4px; font-size: 24px; font-weight: 600; letter-spacing: -0.01em; }
+.lab-header p { margin: 0; font-size: 13px; opacity: 0.9; }
+.lab-header-badge { background: rgba(255,255,255,0.14); border: 1px solid rgba(255,255,255,0.28); border-radius: 10px; padding: 8px 14px; text-align: right; }
+.lab-header-badge .big { font-size: 22px; font-weight: 700; line-height: 1.1; }
+.lab-header-badge .sub { font-size: 11px; opacity: 0.9; text-transform: uppercase; letter-spacing: 0.04em; }
+.lab-nav { display: none; position: sticky; top: 0; z-index: 10; gap: 8px; flex-wrap: wrap; background: #ffffff; border-bottom: 1px solid var(--line); padding: 10px 28px; box-shadow: 0 1px 4px rgba(0,0,0,0.04); }
+body.lab-js .lab-nav { display: flex; }
+.lab-nav button { border: 1px solid var(--line); background: #F8FAFC; color: var(--ink); border-radius: 8px; padding: 7px 14px; font-size: 13px; font-weight: 500; cursor: pointer; transition: background 0.15s, border-color 0.15s; }
+.lab-nav button:hover { background: #EEF2F6; }
+.lab-nav button.lab-on { background: var(--teal-soft); border-color: var(--teal-border); color: var(--teal); font-weight: 600; }
+.lab-wrap { padding: 24px 32px 56px; max-width: 1120px; }
+.lab-page { display: block; margin: 0 0 32px; }
+body.lab-js .lab-page { display: none; }
+body.lab-js .lab-page.lab-on { display: block; }
+.lab-banner { background: #FFF4D6; border-left: 4px solid #C98A1B; padding: 10px 14px; border-radius: 6px; margin: 0 0 16px; font-size: 13px; }
+.lab-lead { font-size: 15px; margin: 0 0 14px; color: #334155; }
+.lab-note { color: var(--muted); font-size: 13px; margin: 6px 0 12px; }
+.lab-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(165px, 1fr)); gap: 10px; margin: 0 0 18px; }
+.lab-tile { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 11px 13px; }
+.lab-k { color: var(--muted); font-size: 11.5px; }
+.lab-v { font-size: 14.5px; font-weight: 600; margin-top: 2px; word-break: break-word; }
+.lab-score-hero { display: grid; grid-template-columns: 220px 1fr; gap: 20px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; margin: 0 0 18px; align-items: center; }
+@media (max-width: 740px) { .lab-score-hero { grid-template-columns: 1fr; } }
+.lab-gauge { display: flex; flex-direction: column; align-items: center; text-align: center; }
+.lab-gauge svg { width: 154px; height: 154px; }
+.lab-band { display: inline-block; margin-top: 8px; padding: 3px 12px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--teal-soft); color: var(--teal); border: 1px solid var(--teal-border); }
+.lab-pillars { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 18px; }
+@media (max-width: 740px) { .lab-pillars { grid-template-columns: 1fr; } }
+.lab-pillar-row { display: flex; flex-direction: column; gap: 4px; }
+.lab-pillar-head { display: flex; justify-content: space-between; font-size: 12.5px; font-weight: 600; }
+.lab-bar { height: 8px; background: #E5E7EB; border-radius: 999px; overflow: hidden; }
+.lab-bar-fill { height: 100%; border-radius: 999px; background: var(--teal-mid); }
+.lab-bar-fill.strong { background: #059669; }
+.lab-bar-fill.partial { background: #D97706; }
+.lab-bar-fill.gap { background: #DC2626; }
+.lab-pill { display: inline-block; background: var(--teal-soft); color: var(--teal); border-radius: 999px; padding: 2px 9px; font-size: 11px; font-weight: 600; }
+.lab-pill-muted { display: inline-block; background: #F1F5F9; color: #334155; border-radius: 999px; padding: 2px 9px; font-size: 11px; font-weight: 600; }
+.lab-pill-ok { display: inline-block; background: var(--ok-bg); color: var(--ok-ink); border: 1px solid var(--ok-border); border-radius: 999px; padding: 2px 9px; font-size: 11px; font-weight: 600; }
+.lab-pill-warn { display: inline-block; background: var(--warn-bg); color: var(--warn-ink); border: 1px solid var(--warn-border); border-radius: 999px; padding: 2px 9px; font-size: 11px; font-weight: 600; }
+.lab-pill-gap { display: inline-block; background: var(--gap-bg); color: var(--gap-ink); border: 1px solid var(--gap-border); border-radius: 999px; padding: 2px 9px; font-size: 11px; font-weight: 600; }
+.lab-journal { padding-left: 1.2em; }
+.lab-journal li { margin: 0 0 8px; font-size: 13px; }
+.lab-card { background: var(--card); border: 1px solid var(--line); border-left: 3px solid var(--teal-mid); border-radius: 10px; padding: 14px 16px; margin: 0 0 12px; }
+.lab-card.rec-card { border-left-color: #D97706; }
+.lab-step-card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin: 0 0 12px; }
+.lab-step-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
+.lab-step-title { font-size: 15px; font-weight: 600; }
+.lab-meta { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; }
+.lab-warn { background: #FFF4D6; border-left: 3px solid #C98A1B; padding: 8px 10px; margin: 8px 0; font-size: 12.5px; border-radius: 4px; }
+.lab-boundary { background: #F8FAFC; border-left: 3px solid var(--teal-mid); padding: 8px 12px; margin: 8px 0 12px; font-size: 12.5px; border-radius: 4px; }
+.lab-table { width: 100%; border-collapse: collapse; margin: 8px 0 14px; font-size: 12.5px; background: var(--card); }
+.lab-table th, .lab-table td { border: 1px solid var(--line); padding: 7px 9px; text-align: left; vertical-align: top; }
+.lab-table th { background: #F8FAFC; font-weight: 600; color: #334155; }
+.lab-cmd { margin: 8px 0 10px; border: 1px solid #CBD5E1; border-radius: 8px; overflow: hidden; }
+.lab-cmd-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; background: #F1F5F9; padding: 5px 10px; font-size: 12px; font-weight: 600; color: #1E293B; border-bottom: 1px solid #E2E8F0; }
+.lab-copy-btn { border: 1px solid #CBD5E1; background: #FFFFFF; color: var(--teal); border-radius: 5px; padding: 2px 9px; font-size: 11px; font-weight: 600; cursor: pointer; }
+.lab-copy-btn:hover { background: var(--teal-soft); }
+.lab-cmd pre { margin: 0; padding: 10px 12px; background: #0F172A; color: #E2E8F0; overflow-x: auto; font-family: Consolas, "Cascadia Code", monospace; font-size: 12px; line-height: 1.45; }
+.lab-cmd-note { padding: 5px 10px; font-size: 11.5px; color: var(--muted); background: #F8FAFC; border-top: 1px solid #E2E8F0; }
+.lab-pre { white-space: pre-wrap; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 6px; padding: 8px 10px; margin: 6px 0 10px; font-size: 12.5px; }
+.lab-env-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 8px 0 12px; }
+.lab-env { border: 1.5px dashed #475569; border-radius: 8px; padding: 10px 12px; background: #ffffff; break-inside: avoid; font-size: 12px; }
+.lab-env-head { display: flex; justify-content: space-between; border-bottom: 1px solid var(--teal); padding-bottom: 4px; margin-bottom: 6px; font-weight: 600; }
+.lab-env-warn { margin-top: 6px; padding: 4px 6px; background: #FEF2F2; border: 1px solid #FCA5A5; color: #991B1B; font-size: 10.5px; font-weight: 700; text-align: center; text-transform: uppercase; }
+.lab-details { margin: 10px 0 6px; }
+.lab-details summary { cursor: pointer; font-weight: 600; color: var(--teal); font-size: 13px; }
+h2 { font-size: 19px; margin: 0 0 12px; color: #0F172A; }
+h3 { font-size: 15.5px; margin: 18px 0 8px; color: #0F172A; }
+h4 { font-size: 13.5px; margin: 12px 0 4px; color: #334155; }
+code { font-family: Consolas, "Cascadia Code", monospace; font-size: 12px; }
+ul { margin: 6px 0 12px; }
+@media print {
+  .lab-nav, .lab-copy-btn { display: none !important; }
+  .lab-page { display: block !important; page-break-before: always; }
+  .lab-page:first-of-type { page-break-before: auto; }
+  body { background: #ffffff; }
+  .lab-cmd pre { background: #F8FAFC; color: #0F172A; border: 1px solid #CBD5E1; white-space: pre-wrap; }
+  details { display: block; }
+}
+</style>
+</head>
+<body>
+<header class="lab-header">
+  <div class="lab-header-top">
+    <div>
+      <h1>{Title}</h1>
+      <p>PKI Foundry for AD CS As-Built Report &amp; Runbook · {Generated}. Foundry writes scripts and guides; it does not run them.</p>
+    </div>
+    <div class="lab-header-badge">
+      <div class="big">{ScoreHeadline}</div>
+      <div class="sub">{ScoreBand}</div>
+    </div>
+  </div>
+</header>
+<nav class="lab-nav">
+  <button type="button" class="lab-on" data-page="summary">Overview &amp; Score</button>
+  <button type="button" data-page="scorecard">Scorecard</button>
+  <button type="button" data-page="runbook">As-Built Guide</button>
+  <button type="button" data-page="design">Architecture &amp; Design</button>
+  <button type="button" data-page="scripts">Scripts &amp; Hashes</button>
+  <button type="button" data-page="journal">Journal &amp; Evidence</button>
+  {CeremonyNav}
+</nav>
+<div class="lab-wrap">
+  <section id="page-summary" class="lab-page lab-on">
+    <h2>Overview &amp; PKI Security Posture</h2>
+    {BannerHtml}
+    {SummaryHtml}
+  </section>
+  <section id="page-scorecard" class="lab-page">
+    <h2>PKI Security Scorecard &amp; Next-Time Roadmap</h2>
+    {ScorecardHtml}
+  </section>
+  <section id="page-runbook" class="lab-page">
+    <h2>Sequential As-Built Guide (Runbook)</h2>
+    <p class="lab-note">Every applicable step in execution order, with exact tailored commands for this design, bundled script paths, SHA-256 hashes, and completion status.</p>
+    {RunbookHtml}
+  </section>
+  <section id="page-design" class="lab-page">
+    <h2>Architecture, Inventory &amp; Design</h2>
+    {DesignHtml}
+  </section>
+  <section id="page-scripts" class="lab-page">
+    <h2>Complete Scripts &amp; SHA-256 Manifest</h2>
+    {ScriptsHtml}
+  </section>
+  <section id="page-journal" class="lab-page">
+    <h2>Audit Journal &amp; Imported Evidence</h2>
+    <p class="lab-note">Oldest first. Planned is the design. Generated is a script Foundry copied. Operator-attested is what someone recorded. Checked is an imported file.</p>
+    {JournalHtml}
+    <h3>Imported Evidence</h3>
+    {EvidenceHtml}
+  </section>
+  {CeremoniesHtml}
+</div>
+<script>
+document.body.className = "lab-js";
+function labShow(id) {
+  var pages = document.querySelectorAll(".lab-page");
+  for (var i = 0; i < pages.length; i++) {
+    pages[i].className = pages[i].id === ("page-" + id) ? "lab-page lab-on" : "lab-page";
+  }
+  var buttons = document.querySelectorAll(".lab-nav button");
+  for (var i = 0; i < buttons.length; i++) {
+    buttons[i].className = buttons[i].getAttribute("data-page") === id ? "lab-on" : "";
+  }
+  window.scrollTo(0, 0);
+}
+var nav = document.querySelectorAll(".lab-nav button");
+for (var n = 0; n < nav.length; n++) {
+  nav[n].onclick = function () { labShow(this.getAttribute("data-page")); };
+}
+var copies = document.querySelectorAll(".lab-copy-btn");
+for (var c = 0; c < copies.length; c++) {
+  copies[c].onclick = function () {
+    var btn = this;
+    var pre = btn.parentNode.nextElementSibling;
+    if (!pre) return;
+    var text = pre.textContent || "";
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        btn.textContent = "Copied";
+        setTimeout(function () { btn.textContent = "Copy"; }, 1600);
+      });
+    }
+  };
+}
+</script>
+</body>
+</html>

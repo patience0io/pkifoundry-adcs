@@ -1,0 +1,18 @@
+{
+  "id": "lab-ca-publishing",
+  "version": "1",
+  "title": "Lab CA publishing (CDP and AIA)",
+  "purpose": "Point a lab CA's CRL distribution points and authority information access at the PKI web server, optionally add the OCSP location, and publish a new CRL.",
+  "audience": "lab",
+  "readOnly": false,
+  "installsRoles": false,
+  "createsForest": false,
+  "installsAdcs": false,
+  "runOn": "Each online lab CA, elevated, right after the CA is installed.",
+  "doesNot": [
+    "Run unless the engineer passes -Lab",
+    "Install a CA, IIS, or an Online Responder",
+    "Change certificates that were already issued",
+    "Restart the computer"
+  ]
+}
