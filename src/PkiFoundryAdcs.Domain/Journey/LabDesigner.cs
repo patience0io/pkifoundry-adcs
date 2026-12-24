@@ -66,6 +66,7 @@ public static class LabDesigner
     public const string QuestionAutoBackup = "lab-auto-backup";
     public const string QuestionCrlAutomation = "lab-crl-automation";
     public const string QuestionPkiAlerts = "lab-pki-alerts";
+    public const string QuestionHsmSimulator = "lab-hsm-simulator";
     public const string QuestionDisasterResiliency = "lab-disaster-resiliency";
     public const string QuestionNdes = "lab-ndes";
     public const string QuestionCep = "lab-cep-ces";
@@ -95,6 +96,7 @@ public static class LabDesigner
     public const string AutoBackup = "auto-backup";
     public const string CrlAutomation = "crl-automation";
     public const string PkiAlerts = "pki-alerts";
+    public const string HsmSimulator = "hsm-simulator";
     public const string DisasterResiliency = "disaster-resiliency";
     public const string Ndes = "ndes";
     public const string Cep = "cep-ces";
@@ -127,9 +129,13 @@ public static class LabDesigner
             "How a two-tier hierarchy keeps the root offline, and how a domain enrolls for certificates.",
             [["Root CA · offline"], ["Issuing CA · enterprise"]], true),
         new(LabPresets.Hardened, "Hardened 2-tier",
-            "Standard with stronger keys, Server Core, deny-inbound rules and security controls on.",
+            "Standard with stronger keys, Server Core, a firewall that blocks both directions, and security controls on.",
             "Which controls harden a CA, what they add to the guides, and what a lab still cannot give you, such as an HSM.",
             [["Root CA · offline"], ["Issuing CA · enterprise"]], true),
+        new(LabPresets.Ceremony, "Root key ceremony",
+            "One offline root CA on one machine, from charter to closeout. No Active Directory and no issuing CA.",
+            "How people run a root key ceremony: who does what, how long it takes, and what goes wrong.",
+            [["Root CA · offline, rehearsal"]], true),
         new(PolicyThreeTier, "Policy 3-tier",
             "An offline root, an offline policy CA and an enterprise issuing CA, with certificate policies, qualified subordination and issuance restrictions.",
             "Planned. This version does not generate the policy CA.",
@@ -159,7 +165,7 @@ public static class LabDesigner
             "An OCSP responder answers revocation checks for the enterprise issuing CA."),
         new(ChildDomain, "Forest root and child domain", "Active Directory",
             "A second domain controller: the CAs join a child domain under the forest root."),
-        new(Tier0, "Tier 0 admin baseline", "Active Directory",
+        new(Tier0, "Tier 0 baseline", "Active Directory",
             "A Tier0 OU and a separate Tier 0 admin account in the new forest."),
         new(Tier0Hardening, "Tier 0 hardening", "Active Directory",
             "One Group Policy on the domain controllers: extra audit, and interactive logon limited to Administrators and the Tier 0 group."),
@@ -169,20 +175,22 @@ public static class LabDesigner
             "Each CA guide turns on every audit category and the Certification Services audit policy."),
         new(KeyCeremony, "Witnessed root key ceremony", "Security and operations",
             "The root CA guide records the install in a transcript, with witness and sign-off steps."),
-        new(StepRatification, "Witnessed build-step ratification", "Security and operations",
-            "Requires an independent witness (distinct from the operator) to ratify every build and test step before it can be recorded and unlock the next step."),
+        new(StepRatification, "Witness every step", "Security and operations",
+            "An independent witness ratifies every build and test step before it is recorded. Without it, a witnessed key ceremony covers only the steps that create, use or copy a CA key."),
         new(Roles, "AD CS role separation", "Security and operations",
             "Splits CA administrator from certificate manager, and takes Domain Admins and Enterprise Admins off Enroll on the lab templates."),
         new(Backup, "CA backup and recovery", "Security and operations",
             "Backs up each CA, then restores that backup on the same lab CA. A lab drill, not a production recovery procedure."),
-        new(AutoBackup, "Automated CA DB backups (gMSA)", "Security and operations",
+        new(AutoBackup, "Automatic CA backups", "Security and operations",
             "Creates a gMSA and nightly Scheduled Task (certutil -backupDB + registry export + retention pruning) on online Issuing CAs without storing private key passwords."),
-        new(CrlAutomation, "Resilient CRL schedule & Robocopy sync", "Security and operations",
+        new(CrlAutomation, "Automatic CRL publishing", "Security and operations",
             "Sets enterprise Base/Delta CRL cadence (Practical PKI Part 2) and installs an Event-driven + hourly Robocopy Scheduled Task to mirror CertEnroll to all PKI web shares."),
         new(PkiAlerts, "PKI email alerts & private SMTP relay", "Security and operations",
             "Adds SMTP01 (IP-restricted private lab SMTP drop relay) and hourly CA alerts for pending approval requests and upcoming CRL/CA expirations."),
         new(DisasterResiliency, "Disaster resiliency (Site A / Site B DR)", "Security and operations",
             "Adds Site B mirrored PKI servers (ISSCA-B01, PKIWEB-B01, OCSP-B01) under the shared Offline Root CA with an A/B common-template issuance and revocation failover test."),
+        new(HsmSimulator, "Enterprise HSM simulator (Utimaco)", "Security and operations",
+            "Adds LAB-HSM01 running Utimaco's SecurityServer simulator. The RSA and ECDSA CA keys are made in it through the Utimaco CryptoServer Key Storage Provider; an offline root gets its own simulator. With ML-DSA, the Quantum Protect simulator shows ML-DSA keys in an HSM over PKCS#11. You download the Utimaco software yourself."),
         new(Ndes, "NDES / SCEP", "Enrollment",
             "Adds LAB-NDES01, which enrolls network devices from the enterprise CA over SCEP."),
         new(Cep, "Enrollment web services (CEP/CES)", "Enrollment",
@@ -247,6 +255,7 @@ public static class LabDesigner
             AutoBackup => Answer(QuestionAutoBackup) == Yes,
             CrlAutomation => Answer(QuestionCrlAutomation) == Yes,
             PkiAlerts => Answer(QuestionPkiAlerts) == Yes,
+            HsmSimulator => Answer(QuestionHsmSimulator) == Yes,
             DisasterResiliency => Answer(QuestionDisasterResiliency) == Yes,
             Ndes => Answer(QuestionNdes) == Yes,
             Cep => Answer(QuestionCep) == Yes,
@@ -297,6 +306,10 @@ public static class LabDesigner
                 return singleTier
                     ? "Single-tier's root is a standalone CA. This needs an enterprise CA in Active Directory."
                     : "This needs an enterprise CA in Active Directory.";
+            case HsmSimulator when Architecture(answers) == LabPresets.Hardened:
+                return "Hardened requires generation in a real device. Simulators cannot establish custody.";
+            case HsmSimulator when LabHierarchies.All(answers) is { Count: > 0 } all && all.All(item => item.IsMlDsa):
+                return "Utimaco's key storage provider holds RSA and ECDSA keys, not ML-DSA, so no CA key in this ML-DSA design could go in the simulator. Add an RSA or ECDSA hierarchy.";
             case DisasterResiliency when effective != "ad-2":
                 return "Site A / Site B mirrored Issuing CAs require an AD-integrated two-tier hierarchy with a shared Offline Root CA.";
             case VirtualSmartCard or KeyArchival when tests == "none":
@@ -336,10 +349,6 @@ public static class LabDesigner
             return Capability(Tier0Hardening).Title;
         return null;
     }
-
-    /// <summary>What the key family needs from the platform, or null. ML-DSA needs Windows Server 2025.</summary>
-    public static string? CryptoRequires(IReadOnlyDictionary<string, string> answers) =>
-        CryptoFamilies.FirstOrDefault(item => item.Id == Crypto(answers)) is { Requires.Length: > 0 } family ? family.Requires : null;
 
     public static IReadOnlyDictionary<string, bool> Choices(IReadOnlyDictionary<string, string> answers)
     {
@@ -463,6 +472,7 @@ public static class LabDesigner
                 result[size] = fallback;
         }
 
+        LabCaChoices.StartTerms(result, DateOnly.FromDateTime(DateTime.UtcNow));
         return resolve ? Resolve(catalog, result) : result;
     }
 
@@ -477,6 +487,7 @@ public static class LabDesigner
             result[LabHierarchies.QuestionParallel] = "";
         else
             result[LabHierarchies.QuestionParallel] = LabHierarchies.Format(families ?? LabHierarchies.Extras(result), Crypto(result));
+        LabCaChoices.StartTerms(result, DateOnly.FromDateTime(DateTime.UtcNow));
         return Resolve(catalog, result);
     }
 
@@ -522,7 +533,7 @@ public static class LabDesigner
             return ChooseArchitecture(catalog, answers, value);
         if (questionId == DesignAnswers.QuestionAlgorithm)
             return ChooseCrypto(catalog, answers, value);
-        if (questionId == LabEnvironment.QuestionHosting && value is LabEnvironment.HostingHyperV or LabEnvironment.HostingBareMetal or LabEnvironment.HostingManual)
+        if (questionId == LabEnvironment.QuestionHosting && LabEnvironment.IsHosting(value))
             return LabEnvironment.ChooseHosting(catalog, answers, value);
         if (questionId == LabEnvironment.QuestionConnectivity && value is LabEnvironment.ConnectivityAirGapped or LabEnvironment.ConnectivityIsolatedPrep or LabEnvironment.ConnectivityConnected)
             return LabEnvironment.ChooseConnectivity(catalog, answers, value);
@@ -572,12 +583,23 @@ public static class LabDesigner
         result[QuestionCeremony] = on[KeyCeremony] ? Yes : No;
         result[QuestionHardening] = on[Tier0Hardening] ? Yes : No;
         result[QuestionJumpServer] = on[Tier0Jump] ? Yes : No;
-        result[QuestionStepRatification] = on[StepRatification] ? Yes : No;
+        // A ceremony covers its key steps unless every step is chosen. A lab that turned its seals off keeps them off.
+        var sealsOff = answers.GetValueOrDefault(QuestionCeremony) == Yes && answers.GetValueOrDefault(QuestionStepRatification) == No;
+        result[QuestionStepRatification] = on[StepRatification] ? Yes : on[KeyCeremony] && !sealsOff ? LabSeals.KeySteps : No;
         result[QuestionRoles] = on[Roles] ? Yes : No;
         result[QuestionBackup] = on[Backup] ? Yes : No;
         result[QuestionAutoBackup] = on[AutoBackup] ? Yes : No;
         result[QuestionCrlAutomation] = on[CrlAutomation] ? Yes : No;
         result[QuestionPkiAlerts] = on[PkiAlerts] ? Yes : No;
+        result[QuestionHsmSimulator] = on[HsmSimulator] ? Yes : No;
+        // The simulator is the lab's hardware provider: Hardware with Utimaco's KSP, which holds RSA and ECDSA keys.
+        if (on[HsmSimulator])
+        {
+            result[LabKeyStorage.Question] = LabKeyStorage.Custom;
+            result[LabKeyStorage.QuestionName] = LabHsm.ProviderName;
+            result[LabKeyStorage.QuestionApi] = LabKeyStorage.KspApi;
+            result[LabKeyStorage.QuestionMlDsa] = No;
+        }
         result[QuestionDisasterResiliency] = on[DisasterResiliency] ? Yes : No;
         result[QuestionNdes] = on[Ndes] ? Yes : No;
         result[QuestionCep] = on[Cep] ? Yes : No;
@@ -622,29 +644,36 @@ public static class LabDesigner
     /// Designs this version cannot generate. The design step lists them and cannot be recorded until they are gone,
     /// so no script is written for a combination that does not work.
     /// </summary>
-    public static IReadOnlyList<string> Problems(IReadOnlyDictionary<string, string> answers)
+    public static IReadOnlyList<string> Problems(IReadOnlyDictionary<string, string> answers) =>
+        ProblemsBySection(answers).Select(problem => problem.Text).ToList();
+
+    /// <summary>The same problems, each with the part of the guide that fixes it (<see cref="LabSetup"/>).</summary>
+    public static IReadOnlyList<(string Section, string Text)> ProblemsBySection(IReadOnlyDictionary<string, string> answers)
     {
-        var problems = new List<string>();
+        var problems = new List<(string Section, string Text)>();
         var forest = answers.TryGetValue(JourneyPlanner.QuestionForest, out var mode) ? mode : null;
         var hierarchy = answers.TryGetValue(DesignAnswers.QuestionHierarchy, out var chosen) ? chosen : null;
         switch (JourneyPlanner.EffectiveHierarchy(hierarchy, forest))
         {
             case "ad-3":
-                problems.Add("Policy 3-tier is planned: this version does not generate the policy CA. Choose another architecture, or a one- or two-tier hierarchy.");
+                problems.Add((LabSetup.Hierarchy, "Policy 3-tier is planned: this version does not generate the policy CA. Choose another architecture, or a one- or two-tier hierarchy."));
                 break;
             case "standalone-2":
-                problems.Add(forest == JourneyPlanner.ForestNone && hierarchy is not "standalone-2"
+                problems.Add((LabSetup.Hierarchy, forest == JourneyPlanner.ForestNone && hierarchy is not "standalone-2"
                     ? "Without Active Directory, a two-tier lab needs a standalone issuing CA, which this version does not generate. Use AD, or choose Single-tier."
-                    : "A standalone two-tier hierarchy is planned: this version does not generate the standalone issuing CA. Choose another hierarchy.");
+                    : "A standalone two-tier hierarchy is planned: this version does not generate the standalone issuing CA. Choose another hierarchy."));
                 break;
         }
 
         if (IsOn(Ocsp, answers) && Unavailable(Ocsp, answers) is { } why)
-            problems.Add("The Online Responder is on, but " + char.ToLowerInvariant(why[0]) + why[1..] + " Turn it off in the lab design.");
+            problems.Add((LabSetup.Extras, "The Online Responder is on, but " + char.ToLowerInvariant(why[0]) + why[1..] + " Turn it off in the lab design."));
+        if (answers.ContainsKey(LabSetup.ExistingDns))
+            problems.AddRange(LabSetup.DirectoryErrors(answers).Select(text => (LabSetup.Domain, text)));
+        problems.AddRange(LabCaChoices.Problems(answers).Select(text => (LabSetup.Protection, text)));
         if (LabKeyStorage.Problem(answers) is { } provider)
-            problems.Add(provider);
+            problems.Add((LabSetup.Protection, provider));
         if (answers.TryGetValue(DesignAnswers.QuestionOsVersion, out var server) && server == "2022" && LabHierarchies.AnyMlDsa(answers))
-            problems.Add("Windows Server 2022 cannot host an ML-DSA CA. Choose Windows Server 2025.");
+            problems.Add((LabSetup.Keys, "Windows Server 2022 cannot host an ML-DSA CA. Choose Windows Server 2025."));
         return problems;
     }
 
@@ -670,13 +699,23 @@ public static class LabDesigner
     public static bool Migrate(LabProject project, Catalog catalog, DateTimeOffset now)
     {
         var answers = DesignAnswers.Latest(project.Answers).ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
-        if (answers.Count == 0 || answers.ContainsKey(QuestionChoices))
+        if (answers.Count == 0)
             return false;
+        // The answer keeps its date: the meaning did not change, so nothing recorded since needs another look.
+        var merged = project.Answers.Where(answer => answer is { QuestionId: LabEnvironment.QuestionHosting, Value: LabEnvironment.EarlierBareMetal }).ToList();
+        foreach (var answer in merged)
+            answer.Value = LabEnvironment.HostingManual;
+        if (merged.Count > 0)
+            answers[LabEnvironment.QuestionHosting] = DesignAnswers.Value(project, LabEnvironment.QuestionHosting)!;
+        if (answers.ContainsKey(QuestionChoices))
+            return KeepEveryStep(project, answers, now) || merged.Count > 0;
 
         var architecture = Architecture(answers);
         var hardened = architecture == LabPresets.Hardened ? Yes : No;
         answers.TryAdd(QuestionAudit, hardened);
         answers.TryAdd(QuestionCeremony, hardened);
+        if (WitnessedEveryStep(answers))
+            answers[QuestionStepRatification] = Yes;
         var choices = new Dictionary<string, bool>(StringComparer.Ordinal);
         foreach (var capability in Capabilities)
         {
@@ -705,6 +744,26 @@ public static class LabDesigner
         return true;
     }
 
+    /// <summary>True for a lab whose ceremony covers every step because that was the only scope when it was designed.</summary>
+    private static bool WitnessedEveryStep(IReadOnlyDictionary<string, string> answers) =>
+        answers.GetValueOrDefault(QuestionStepRatification) == Yes
+        || (!answers.ContainsKey(QuestionStepRatification) && LabRatification.IsRequired(answers));
+
+    /// <summary>
+    /// Key steps became the scope of a new ceremony. A lab that already witnesses every step keeps doing so: its scope
+    /// becomes the person's choice, so no later design change narrows it.
+    /// </summary>
+    private static bool KeepEveryStep(LabProject project, IReadOnlyDictionary<string, string> answers, DateTimeOffset now)
+    {
+        var choices = new Dictionary<string, bool>(Choices(answers), StringComparer.Ordinal);
+        if (!WitnessedEveryStep(answers) || !choices.TryAdd(StepRatification, true))
+            return false;
+        project.Answers.Add(new Answer { QuestionId = QuestionChoices, Value = FormatChoices(choices), Provenance = Migrated, AnsweredAt = now });
+        if (!answers.ContainsKey(QuestionStepRatification))
+            project.Answers.Add(new Answer { QuestionId = QuestionStepRatification, Value = Yes, Provenance = Migrated, AnsweredAt = now });
+        return true;
+    }
+
     /// <summary>Provenance of an answer written when a lab saved before the designer is opened.</summary>
     public const string Migrated = "migrated";
 
@@ -724,6 +783,7 @@ public static class LabDesigner
         AutoBackup => QuestionAutoBackup,
         CrlAutomation => QuestionCrlAutomation,
         PkiAlerts => QuestionPkiAlerts,
+        HsmSimulator => QuestionHsmSimulator,
         DisasterResiliency => QuestionDisasterResiliency,
         Ndes => QuestionNdes,
         Cep => QuestionCep,

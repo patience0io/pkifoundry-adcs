@@ -1,0 +1,46 @@
+{
+  "schemaVersion": "discovery.ca-key-evidence.v1",
+  "moduleVersion": "1",
+  "synthetic": true,
+  "observedAt": "2026-12-20T14:00:00Z",
+  "host": "LAB-CA03",
+  "device": {
+    "machineInstance": "10000000-0000-4000-8000-000000000002",
+    "platformHint": "hyperV",
+    "tpm": "present",
+    "manufacturerId": null,
+    "manufacturerVersion": null
+  },
+  "ca": {
+    "name": "Fixture CA 3",
+    "tier": "root",
+    "thumbprint": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
+  },
+  "certificate": {
+    "lengthBits": 2048,
+    "serial": "0C",
+    "publicKeyId": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+    "publicKeyOid": "1.2.840.113549.1.1.1",
+    "curve": null,
+    "signatureOid": "1.2.840.113549.1.1.11",
+    "notBefore": "2026-12-20T12:00:00Z",
+    "notAfter": "2029-12-20T12:00:00Z"
+  },
+  "key": {
+    "association": "matched",
+    "provider": "Microsoft Software Key Storage Provider",
+    "algorithm": "RSA",
+    "lengthBits": 2048,
+    "machineKey": true,
+    "implementationFlags": 2,
+    "containerSha256": null,
+    "exportPolicy": 3
+  },
+  "export": {
+    "exportAllowed": true,
+    "plaintextExport": true,
+    "archiveAllowed": false,
+    "plaintextArchive": false,
+    "unknownBits": 0
+  }
+}

@@ -2,15 +2,15 @@
 HOW TO USE
 PKI Foundry for AD CS does not run this file. You do.
 
-1. Reboot after the forest script, sign in to the new domain, and copy this file and lab-directory.target.json into D:\PkiFoundry (or your chosen working directory) on the domain controller.
+1. Reboot after the forest script, sign in to the new domain, and copy this file and lab-directory.target.json into C:\PkiFoundry (or your chosen working directory) on the domain controller.
    With a forest root and a child domain, run it on the child domain controller, after the child domain script:
    the target's domain is the child, which the servers join.
 2. Open Windows PowerShell and run:
 
-   New-Item -ItemType Directory -Force -Path D:\PkiFoundry | Out-Null; Set-Location D:\PkiFoundry
-   .\Get-LabDirectoryCheck.ps1 -Lab -TargetPath D:\PkiFoundry\lab-directory.target.json -OutputPath D:\PkiFoundry\directory-check.json
+   New-Item -ItemType Directory -Force -Path C:\PkiFoundry | Out-Null; Set-Location C:\PkiFoundry
+   .\Get-LabDirectoryCheck.ps1 -Lab -TargetPath C:\PkiFoundry\lab-directory.target.json -OutputPath C:\PkiFoundry\directory-check.json
 
-3. Use Import observation in PKI Foundry for AD CS. Paste the JSON (over Remote Desktop, Get-Content D:\PkiFoundry\directory-check.json -Raw | Set-Clipboard) or choose the copied file. Import keeps it. It does not mark the step done.
+3. Use Import observation in PKI Foundry for AD CS. Paste the JSON (over Remote Desktop, Get-Content C:\PkiFoundry\directory-check.json -Raw | Set-Clipboard) or choose the copied file. Import keeps it. It does not mark the step done.
 4. Record step records the check when the imported file matches the current target and every check passes.
 #>
 #Requires -Version 5.1

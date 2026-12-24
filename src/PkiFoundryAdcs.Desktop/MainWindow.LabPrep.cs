@@ -11,8 +11,8 @@ namespace PkiFoundryAdcs.Desktop;
 public partial class MainWindow
 {
     /// <summary>
-    /// Prepare Lab Environment card: shown at the top of Create the lab VMs (Hyper-V) and Read the lab server
-    /// (Bare Metal / Manual / Other). Preserves "Understand first. Build second." without gating existing steps.
+    /// Prepare Lab Environment card: shown at the top of Create the VMs (Hyper-V and VMware Workstation) and Read
+    /// the lab server (your own machines). Preserves "Understand first. Build second." without gating existing steps.
     /// </summary>
     private Border EnvironmentPrepCard(bool forHyperV)
     {
@@ -24,20 +24,18 @@ public partial class MainWindow
         var connInfo = LabEnvironment.ConnectivityInfo(connectivity);
         var existing = _project.EnvironmentPrep;
         var strategy = existing?.MediaStrategy ?? LabEnvironment.StrategyExistingVhdx;
-        var hasClient = plan.ToBuild.Any(machine => machine.IsClient);
+        var templates = LabEnvironment.TemplateGroups(design, plan, _project.HyperVHost);
+        var vmware = hosting == LabEnvironment.HostingVmware;
+        var settingsReady = vmware
+            ? !_editingVmwareHost && LabVmware.Check(VmwareSettingsNow(plan), plan).Count == 0
+            : forHyperV && !_editingHost && _project.HyperVHost != null;
+        var advisories = LabEnvironment.Advisories(design, plan, _project.HyperVHost);
         var hasOfflineRoot = plan.ToBuild.Any(machine => machine.Offline);
-        var separateJump = LabHost.NeedsSeparateJumpTemplate(plan);
-        var serverOs = plan.ToBuild.FirstOrDefault(machine => !machine.IsClient && machine.Key != LabNames.JumpServer)?.Os
-            ?? plan.ToBuild.FirstOrDefault(machine => !machine.IsClient)?.Os
-            ?? "Windows Server 2025";
-        var isCore = serverOs.EndsWith(" Core", StringComparison.Ordinal);
-        var mlDsa = LabTransfer.NeedsMlDsaUpdate(_project);
-
         var stack = new StackPanel();
         var header = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
         header.Children.Add(new TextBlock
         {
-            Text = forHyperV ? "0. Prepare lab environment" : "Prepare lab environment",
+            Text = "Prepare lab environment",
             FontSize = 15,
             FontWeight = FontWeights.SemiBold,
             VerticalAlignment = VerticalAlignment.Center
@@ -48,13 +46,19 @@ public partial class MainWindow
 
         stack.Children.Add(new TextBlock
         {
-            Text = hostingInfo.PrepFocus + " " + connInfo.PrepGuidance,
+            Text = (vmware && templates.Count == 0 ? "Create a host-only VMnet with DHCP off. "
+                : forHyperV ? "Choose the media for each group in host settings. " : hostingInfo.PrepFocus + " ")
+                + (connectivity == LabEnvironment.ConnectivityAirGapped
+                    ? "Verify media on a separate trusted workstation and transfer it offline."
+                    : connectivity == LabEnvironment.ConnectivityIsolatedPrep
+                        ? "Verify media and disconnect temporary Internet access before building the lab."
+                        : "Verify media before installation."),
             TextWrapping = TextWrapping.Wrap,
             Foreground = (Brush)FindResource("Muted"),
             Margin = new Thickness(0, 4, 0, 6)
         });
 
-        if (hasOfflineRoot)
+        if (hasOfflineRoot && connectivity != LabEnvironment.ConnectivityConnected)
         {
             stack.Children.Add(new Border
             {
@@ -72,7 +76,7 @@ public partial class MainWindow
             });
         }
 
-        foreach (var advisory in LabEnvironment.Advisories(design, plan, _project.HyperVHost))
+        foreach (var advisory in advisories)
         {
             stack.Children.Add(new Border
             {
@@ -85,64 +89,58 @@ public partial class MainWindow
             });
         }
 
-        RadioButton? existingRadio = null;
-        RadioButton? buildIsoRadio = null;
-        if (forHyperV)
+        if (templates.Count > 0 && settingsReady)
         {
-            stack.Children.Add(new TextBlock
+            var actions = new WrapPanel { Margin = new Thickness(0, 2, 0, 6) };
+            void Guide(string id, string label, Action show)
             {
-                Text = "Edition & image plan: " + serverOs
-                    + (isCore
-                        ? " (Server Core lowers attack surface for hardened CAs; manage via PowerShell)."
-                        : " (Desktop Experience includes local GUI tools and is required if the lab adds NPS).")
-                    + (separateJump ? " The dedicated Tier 0 PKI jump server uses a Desktop Experience template for certsrv.msc, certtmpl.msc, and pkiview.msc." : "")
-                    + (hasClient ? " This design also builds a Windows 11 client (requires Generation 2, UEFI Secure Boot, and virtual TPM 2.0)." : ""),
-                TextWrapping = TextWrapping.Wrap,
-                FontSize = 12,
-                Foreground = (Brush)FindResource("Muted"),
-                Margin = new Thickness(0, 0, 0, 6)
-            });
-
-            var stratPanel = new StackPanel { Margin = new Thickness(0, 0, 0, 6) };
-            existingRadio = new RadioButton
+                var button = new Button { Content = label, Style = Chip("ChipButtonAccent"), Margin = new Thickness(0, 0, 8, 4) };
+                AutomationProperties.SetAutomationId(button, id);
+                button.Click += (_, _) => show();
+                actions.Children.Add(button);
+            }
+            if (vmware)
             {
-                GroupName = "PrepMediaStrategy",
-                IsChecked = strategy != LabEnvironment.StrategyBuildFromIso,
-                Content = "I already have reusable generalized (sysprepped) template VHDX file(s) — validate and proceed",
-                Margin = new Thickness(0, 2, 0, 4)
-            };
-            AutomationProperties.SetAutomationId(existingRadio, "PrepStrategyExisting");
-            buildIsoRadio = new RadioButton
+                var allowed = connectivity != LabEnvironment.ConnectivityAirGapped;
+                var offline = MediaCard(IsoGlyph, "Offline media", "VmwarePatchOffline");
+                var online = MediaCard("\uE774", "Temporary Internet", "VmwarePatchOnline");
+                online.IsEnabled = allowed;
+                ToolTipService.SetShowOnDisabled(online, true);
+                online.ToolTip = allowed ? "Use NAT only while updating the reference VM." : "The air-gapped design excludes Internet access.";
+                void RefreshMethod()
+                {
+                    var temporary = LabEnvironment.VmwareOnlineUpdates(_project);
+                    Select(offline, !temporary);
+                    Select(online, temporary);
+                }
+                void ChooseMethod(bool temporary)
+                {
+                    LabEnvironment.SetVmwareUpdates(_project, temporary, DateTimeOffset.Now);
+                    RefreshMethod();
+                    SaveProject();
+                }
+                offline.Click += (_, _) => ChooseMethod(false);
+                online.Click += (_, _) => ChooseMethod(true);
+                RefreshMethod();
+                actions.Children.Add(new TextBlock { Text = "Template updates", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });
+                actions.Children.Add(offline);
+                online.Margin = new Thickness(0, 0, 14, 0);
+                actions.Children.Add(online);
+                Guide("PrepOpenVmwareGuide", "Open VMware Workstation template preparation guide",
+                    () => OpenVmwareTemplateGuide(plan, templates, VmwareSettingsNow(plan)));
+            }
+            else
             {
-                GroupName = "PrepMediaStrategy",
-                IsChecked = strategy == LabEnvironment.StrategyBuildFromIso,
-                Content = "Build reusable template VHDX(s) from Windows ISO installation media first",
-                Margin = new Thickness(0, 0, 0, 4)
-            };
-            AutomationProperties.SetAutomationId(buildIsoRadio, "PrepStrategyIso");
-            stratPanel.Children.Add(existingRadio);
-            stratPanel.Children.Add(buildIsoRadio);
-            stack.Children.Add(stratPanel);
-
-            var guideBar = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
-            var openGuide = new Button
-            {
-                Content = "Open Hyper-V template preparation guide",
-                Style = Chip("ChipButtonAccent"),
-                Margin = new Thickness(0, 0, 8, 4),
-                ToolTip = "Step-by-step commands to build, patch (including Checkpoint + LCU updates), Sysprep, compact, lock read-only, and validate reusable template VHDXs."
-            };
-            AutomationProperties.SetAutomationId(openGuide, "PrepOpenGuide");
-            openGuide.Click += (_, _) =>
-            {
-                var chosen = buildIsoRadio.IsChecked == true ? LabEnvironment.StrategyBuildFromIso : LabEnvironment.StrategyExistingVhdx;
-                OpenTemplatePrepGuide(plan, design, chosen);
-            };
-            guideBar.Children.Add(openGuide);
-            stack.Children.Add(guideBar);
+                Guide("PrepOpenGuide", "Open Hyper-V template preparation guide",
+                    () => OpenTemplatePrepGuide(plan, design, LabEnvironment.StrategyBuildFromIso));
+                Guide("PrepValidate", "Validate existing templates",
+                    () => OpenTemplatePrepGuide(plan, design, LabEnvironment.StrategyExistingVhdx));
+            }
+            stack.Children.Add(actions);
         }
+        else if (templates.Count > 0)
+            stack.Children.Add(Muted("Save host settings to open the guide for your selected templates.", 12));
 
-        // Expandable preparation checklist + media provenance tracker (collapsed by default for quick Hyper-V existing-VHDX flow)
         var detailsWrap = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
         var checklistHost = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
         var checkBoxes = new List<(string Id, CheckBox Box)>();
@@ -160,33 +158,44 @@ public partial class MainWindow
 
             checkBoxes.Clear();
             checklistHost.Children.Clear();
-            foreach (var (id, text) in LabEnvironment.Checklist(design, plan, currentStrategy))
+            // Grouped, and folded by default, so the card stays short; a group's header counts what is checked.
+            var items = LabEnvironment.Checklist(design, plan, currentStrategy, _project.HyperVHost);
+            foreach (var group in LabEnvironment.ChecklistGroups)
             {
-                var cb = new CheckBox
+                var inGroup = items.Where(item => LabEnvironment.ChecklistGroup(item.Id) == group).ToList();
+                if (inGroup.Count == 0)
+                    continue;
+                var groupStack = new StackPanel { Margin = new Thickness(20, 4, 0, 2) };
+                var expander = new Expander { Content = groupStack, IsExpanded = false, Margin = new Thickness(0, 0, 0, 2) };
+                AutomationProperties.SetAutomationId(expander, "PrepGroup-" + group.Split(' ')[0]);
+                void Count() => expander.Header = group + " (" + inGroup.Count(item => checkedSet.Contains(item.Id)) + " of " + inGroup.Count + ")";
+                foreach (var (id, text) in inGroup)
                 {
-                    Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap },
-                    IsChecked = checkedSet.Contains(id),
-                    Margin = new Thickness(0, 0, 0, 4)
-                };
-                checkBoxes.Add((id, cb));
-                checklistHost.Children.Add(cb);
+                    var cb = new CheckBox
+                    {
+                        Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap },
+                        IsChecked = checkedSet.Contains(id),
+                        Margin = new Thickness(0, 0, 0, 4)
+                    };
+                    var itemId = id;
+                    cb.Checked += (_, _) => { checkedSet.Add(itemId); Count(); };
+                    cb.Unchecked += (_, _) => { checkedSet.Remove(itemId); Count(); };
+                    checkBoxes.Add((id, cb));
+                    groupStack.Children.Add(cb);
+                }
+
+                Count();
+                checklistHost.Children.Add(expander);
             }
         }
 
         RebuildPrepChecklist(strategy);
-        if (existingRadio is not null && buildIsoRadio is not null)
-        {
-            existingRadio.Checked += (_, _) => RebuildPrepChecklist(LabEnvironment.StrategyExistingVhdx);
-            buildIsoRadio.Checked += (_, _) => RebuildPrepChecklist(LabEnvironment.StrategyBuildFromIso);
-        }
-
-        detailsWrap.Children.Add(new TextBlock { Text = "Preparation & clean-source checklist", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
         detailsWrap.Children.Add(checklistHost);
 
         detailsWrap.Children.Add(new TextBlock { Text = "Media & template provenance (optional, operator-attested)", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 4, 0, 2) });
         detailsWrap.Children.Add(new TextBlock
         {
-            Text = "Document official ISO names, verified SHA-256 hashes, Checkpoint/LCU .msu builds, and reusable template VHDX paths. Included in the HTML lab record and Markdown report.",
+            Text = "Record source media, hashes, updates and template paths for the lab reports. For VMware, include the snapshot name in the label.",
             TextWrapping = TextWrapping.Wrap,
             Foreground = (Brush)FindResource("Muted"),
             FontSize = 12,
@@ -224,7 +233,7 @@ public partial class MainWindow
             var sourceBox = new TextBox { Text = item?.Source ?? "", Margin = new Thickness(0, 2, 8, 4) };
             var pathBox = new TextBox { Text = item?.PathOrFile ?? "", Margin = new Thickness(0, 2, 0, 4) };
             r2.Children.Add(LabeledControl("Trusted source (e.g. Microsoft Eval / Catalog)", sourceBox));
-            r2.Children.Add(LabeledControl("Filename or VHDX path", pathBox));
+            r2.Children.Add(LabeledControl("File or template path", pathBox));
 
             var r3 = new UniformGrid { Columns = 2 };
             var shaBox = new TextBox { Text = item?.Sha256 ?? "", FontFamily = new FontFamily("Consolas"), Margin = new Thickness(0, 2, 8, 4) };
@@ -291,12 +300,12 @@ public partial class MainWindow
         {
             if (_project is null)
                 return;
-            var currentStrategy = buildIsoRadio?.IsChecked == true ? LabEnvironment.StrategyBuildFromIso : LabEnvironment.StrategyExistingVhdx;
             var prep = new EnvironmentPreparation
             {
-                MediaStrategy = currentStrategy,
+                MediaStrategy = strategy,
                 DeliveryMode = _project.EnvironmentPrep?.DeliveryMode,
-                CompletedChecks = checkBoxes.Where(item => item.Box.IsChecked == true).Select(item => item.Id).ToList(),
+                CompletedChecks = checkedSet.Where(id => !vmware || !LabEnvironment.IsVmwareNetworkCheck(id)
+                    || checkBoxes.Any(item => item.Id == id)).ToList(),
                 Media = mediaReaders.Select(reader => reader()).ToList()
             };
             var errors = LabEnvironment.SavePreparation(_project, prep, DateTimeOffset.Now);
@@ -315,101 +324,27 @@ public partial class MainWindow
         prepActions.Children.Add(savePrep);
         detailsWrap.Children.Add(prepActions);
 
-        var doneCount = existing?.CompletedChecks.Count ?? 0;
+        var doneCount = checkBoxes.Count(item => item.Box.IsChecked == true);
         var mediaCount = existing?.Media.Count ?? 0;
-        var summarySuffix = (doneCount > 0 || mediaCount > 0)
-            ? " (" + doneCount + " checked, " + mediaCount + " provenance logged)"
-            : "";
+        var summary = $"{doneCount} of {checkBoxes.Count} checks · {mediaCount} media records";
         var expander = new Expander
         {
-            Header = "Preparation checklist & media provenance" + summarySuffix,
-            IsExpanded = !forHyperV
-                || connectivity == LabEnvironment.ConnectivityAirGapped
-                || strategy == LabEnvironment.StrategyBuildFromIso
-                || mediaCount > 0,
+            Header = "Preparation checklist & media provenance · " + summary,
+            IsExpanded = false,
             Content = detailsWrap
         };
         AutomationProperties.SetAutomationId(expander, "PrepExpander");
         stack.Children.Add(expander);
 
-        // Optional offline Windows activation guidance for air-gapped Root/Policy CAs + member server/client note
-        var actStack = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
-        actStack.Children.Add(new TextBlock
-        {
-            Text = "Run these commands on the built offline Root / Policy CA VM after creating it — never on a pre-Sysprep template VHDX. " + LabEnvironment.OfflineActivationSummary,
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = 12,
-            Margin = new Thickness(0, 0, 0, 6)
-        });
-        actStack.Children.Add(new TextBlock
-        {
-            Text = LabEnvironment.MemberActivationNote,
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = 12,
-            Foreground = (Brush)FindResource("Muted"),
-            Margin = new Thickness(0, 0, 0, 6)
-        });
-        var actCmdText = LabEnvironment.OfflineActivationCommands();
-        var actBox = new TextBox
-        {
-            Text = actCmdText,
-            IsReadOnly = true,
-            FontFamily = new FontFamily("Consolas"),
-            FontSize = 11.5,
-            TextWrapping = TextWrapping.Wrap,
-            Background = new SolidColorBrush(Color.FromRgb(0xF8, 0xFA, 0xFC)),
-            BorderBrush = (Brush)FindResource("Line"),
-            Padding = new Thickness(8, 6, 8, 6),
-            Margin = new Thickness(0, 0, 0, 6)
-        };
-        actStack.Children.Add(actBox);
-        var copyAct = new Button
-        {
-            Content = "Copy offline activation commands",
-            Style = Chip("ChipButtonMuted"),
-            HorizontalAlignment = HorizontalAlignment.Left
-        };
-        AutomationProperties.SetAutomationId(copyAct, "PrepCopyOfflineActivation");
-        copyAct.Click += (_, _) =>
-        {
-            Clipboard.SetText(actCmdText);
-            StatusText.Text = "Copied offline activation commands (slmgr.vbs /ipk, /dti, /atp, /dlv) to clipboard.";
-        };
-        actStack.Children.Add(copyAct);
-        var actExpander = new Expander
-        {
-            Header = hasOfflineRoot
-                ? "Optional: Offline activation for air-gapped Root / Policy CAs (slmgr.vbs /dti -> visualsupport.microsoft.com)"
-                : "Optional: Offline activation note (air-gapped servers & member/client licensing)",
-            IsExpanded = false,
-            Margin = new Thickness(0, 6, 0, 0),
-            Content = actStack
-        };
-        AutomationProperties.SetAutomationId(actExpander, "PrepOfflineActivation");
-        stack.Children.Add(actExpander);
-
-        if (mlDsa && forHyperV)
-        {
-            stack.Children.Add(new TextBlock
-            {
-                Text = "Reusable template tip: patch the Windows Server 2025 template offline once with Update-LabTemplate.ps1 (Checkpoint + " + LabTransfer.MlDsaUpdate + ") before locking it read-only, so every differencing VM in this and future labs starts ML-DSA ready.",
-                TextWrapping = TextWrapping.Wrap,
-                Foreground = (Brush)FindResource("Muted"),
-                FontSize = 11.5,
-                Margin = new Thickness(0, 6, 0, 0)
-            });
-        }
-
-        // Collapse Step 0 cleanly once the operator has saved host settings + confirmed inventory (or already logged prep checks while on Step 1/2).
-        var collapsePrep = forHyperV && _project.HyperVHost is not null
-            && (LabActivity.Confirmed(_project, plan) || doneCount > 0);
+        // Folding is a navigation aid. Confirmation of the inventory says nothing about template readiness.
+        var collapsePrep = settingsReady && LabActivity.Confirmed(_project, plan) && advisories.Count == 0;
         if (collapsePrep)
         {
             stack.Children.Remove(header);
             var collapsedHeader = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
             collapsedHeader.Children.Add(new TextBlock
             {
-                Text = "\u2713 0. Prepare lab environment",
+                Text = "Prepare lab environment",
                 FontSize = 14,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = TealInk,
@@ -417,16 +352,7 @@ public partial class MainWindow
             });
             collapsedHeader.Children.Add(Pill(hostingInfo.ShortTitle, StepBadge, TealInk));
             collapsedHeader.Children.Add(Pill(connInfo.ShortTitle, StepBadge, TealInk));
-            if (doneCount > 0 || mediaCount > 0)
-            {
-                collapsedHeader.Children.Add(new TextBlock
-                {
-                    Text = " · " + doneCount + " checked, " + mediaCount + " provenance",
-                    FontSize = 12,
-                    Foreground = (Brush)FindResource("Muted"),
-                    VerticalAlignment = VerticalAlignment.Center
-                });
-            }
+            collapsedHeader.Children.Add(Muted(" · " + summary, 12));
             stack.Margin = new Thickness(0, 10, 0, 0);
             var collapsed = new Expander
             {
@@ -447,13 +373,15 @@ public partial class MainWindow
             return;
         var host = _project.HyperVHost ?? LabHost.Suggested(plan);
         var connectivity = LabEnvironment.Connectivity(design);
-        var hasClient = plan.ToBuild.Any(machine => machine.IsClient);
-        var separateJump = LabHost.NeedsSeparateJumpTemplate(plan);
+        var templates = LabEnvironment.TemplateGroups(design, plan, host);
+        var hasServer = templates.Any(g => g.Id == LabMedia.GroupServers);
+        var hasClient = templates.Any(g => g.IsClient);
+        var separateJump = templates.Any(g => g.Id == LabMedia.GroupDesktop);
         var jumpMachine = plan.ToBuild.FirstOrDefault(machine => machine.Key == LabNames.JumpServer);
         var serverOs = plan.ToBuild.FirstOrDefault(machine => !machine.IsClient && machine.Key != LabNames.JumpServer)?.Os
             ?? plan.ToBuild.FirstOrDefault(machine => !machine.IsClient)?.Os
             ?? "Windows Server 2025";
-        var mlDsa = LabTransfer.NeedsMlDsaUpdate(_project);
+        var mlDsa = hasServer && LabTransfer.NeedsMlDsaUpdate(_project);
         var folder = LabWorkspace.Folder(_project);
         var updateFolder = LabWorkspace.UpdatesFolder(_project);
         var templateScriptPath = Path.Combine(_workspace.ContentRoot, LabEnvironment.TemplateScriptRelative.Replace('/', Path.DirectorySeparatorChar));
@@ -472,14 +400,14 @@ public partial class MainWindow
         {
             var mediaStepCommands = new List<GuideCommand>
             {
-                new("Verify ISO and .msu SHA-256 hashes (reads only)",
+                new(new GuideAction("SOURCE", "Test-InstallationMedia", GuideKind.Check), "Verify ISO and .msu SHA-256 hashes (reads only)",
                     "Get-FileHash -Path 'D:\\ISOs\\*.iso' -Algorithm SHA256 | Format-Table Path, Hash -AutoSize",
                     "Get-FileHash -Path 'D:\\ISOs\\*.iso' -Algorithm SHA256 | Format-Table Path, Hash -AutoSize",
                     "Compare each hash with Microsoft's published checksum before using the ISO. Record verified hashes in the Preparation & media provenance card.")
             };
             if (mlDsa)
             {
-                mediaStepCommands.Add(new GuideCommand(
+                mediaStepCommands.Add(new GuideCommand(new GuideAction("SOURCE", "Test-UpdateHashes", GuideKind.Check),
                     "Stage Checkpoint + " + LabTransfer.MlDsaUpdate + " (.msu) in " + updateFolder,
                     "Get-ChildItem -LiteralPath '" + updateFolder + "' -Filter '*.msu' | Get-FileHash -Algorithm SHA256 | Format-Table Path, Hash -AutoSize",
                     "Get-ChildItem -LiteralPath '" + updateFolder + "' -Filter '*.msu' | Get-FileHash -Algorithm SHA256 | Format-Table Path, Hash -AutoSize",
@@ -489,12 +417,12 @@ public partial class MainWindow
             var mediaIntro = connectivity == LabEnvironment.ConnectivityAirGapped
                 ? "Fully air-gapped posture: download official Microsoft ISOs and standalone .msu updates on a separate clean workstation, verify SHA-256 hashes, move them via controlled media, and keep clean source ISOs untouched."
                 : "Controlled preparation posture: obtain official Microsoft ISOs and updates, verify their SHA-256 hashes, and keep the original clean ISO files untouched. Temporary prep connectivity never changes an offline Root CA's isolation.";
-            steps.Add(new GuideStep("1. Acquire & verify clean source media", mediaIntro, mediaStepCommands));
+            steps.Add(new GuideStep("1. Get and check the source media", mediaIntro, mediaStepCommands));
 
             var buildCmds = new List<GuideCommand>();
             if (File.Exists(templateScriptPath))
-                buildCmds.Add(SaveScriptCommand(templateScriptPath, folder, "Creates a Generation 2 reference builder VM with Secure Boot enabled and Automatic Checkpoints disabled. Computes the ISO SHA-256 before creating anything."));
-            var serverBuildLine = "Set-Location " + folder + "; " + LabEnvironment.TemplateBuilderLine(
+                buildCmds.Add(SaveScriptCommand(["HOST"], templateScriptPath, folder, "Creates a Generation 2 reference builder VM with Secure Boot enabled and Automatic Checkpoints disabled. Computes the ISO SHA-256 before creating anything."));
+            var serverBuildLine = LabHost.Location(folder) + "; " + LabEnvironment.TemplateBuilderLine(
                 serverTemplate,
                 "D:\\ISOs\\" + LabCommands.TemplateName(serverOs) + ".iso",
                 serverBuilderVm,
@@ -502,14 +430,14 @@ public partial class MainWindow
                 prepSwitchName: null,
                 memoryGb: host.MemoryGb,
                 processors: host.Processors);
-            buildCmds.Add(new GuideCommand(
+            if (hasServer) buildCmds.Add(new GuideCommand(GuideActions.Host("New-ServerBuilder", GuideKind.Input),
                 "Create " + serverOs + " reference builder VM (disconnected by default)",
                 serverBuildLine,
                 serverBuildLine,
                 "Replace D:\\ISOs\\... with your verified ISO path. Leaves the VM disconnected from networks; pass -SwitchName " + (prepSwitch is not null ? "'" + prepSwitch + "'" : "'<PrepSwitch>'") + " only if your posture allows temporary prep Internet."));
             if (separateJump)
             {
-                var jumpBuildLine = "Set-Location " + folder + "; " + LabEnvironment.TemplateBuilderLine(
+                var jumpBuildLine = LabHost.Location(folder) + "; " + LabEnvironment.TemplateBuilderLine(
                     jumpTemplate,
                     "D:\\ISOs\\" + LabCommands.TemplateName(jumpMachine?.Os) + ".iso",
                     jumpBuilderVm,
@@ -517,7 +445,7 @@ public partial class MainWindow
                     prepSwitchName: null,
                     memoryGb: host.MemoryGb,
                     processors: host.Processors);
-                buildCmds.Add(new GuideCommand(
+                buildCmds.Add(new GuideCommand(GuideActions.Host("New-DesktopBuilder", GuideKind.Input),
                     "Create Desktop Experience reference builder VM for Tier 0 PKI jump server",
                     jumpBuildLine,
                     jumpBuildLine,
@@ -525,22 +453,22 @@ public partial class MainWindow
             }
             if (hasClient)
             {
-                var clientBuildLine = "Set-Location " + folder + "; " + LabEnvironment.TemplateBuilderLine(
+                var clientBuildLine = LabHost.Location(folder) + "; " + LabEnvironment.TemplateBuilderLine(
                     clientTemplate,
                     "D:\\ISOs\\Win11.iso",
                     "TMP-WIN11",
                     isClient: true,
                     prepSwitchName: null,
-                    memoryGb: host.MemoryGb,
-                    processors: host.Processors);
-                buildCmds.Add(new GuideCommand(
+                    memoryGb: Math.Max(4, host.MemoryGb),
+                    processors: Math.Max(2, host.Processors));
+                buildCmds.Add(new GuideCommand(GuideActions.Host("New-ClientBuilder", GuideKind.Input),
                     "Create Windows 11 reference builder VM (Gen 2 + Secure Boot + vTPM)",
                     clientBuildLine,
                     clientBuildLine,
-                    "Windows 11 requires Generation 2 UEFI, Secure Boot, and virtual TPM (-EnableTpm). IMPORTANT for the template VM: at the very first OOBE screen (region/country), press Ctrl+Shift+F3 to enter Audit Mode so no user account is baked into the template VHDX (and disconnect the NIC after patching). " + LabEnvironment.Win11LocalAccountNote));
+                    "Windows 11 requires Generation 2 UEFI, Secure Boot, and virtual TPM (-EnableTpm). IMPORTANT for the template VM: at the very first OOBE screen (region/country), press Ctrl+Shift+F3 to enter Audit Mode so no user account is baked into the template VHDX (and disconnect the NIC after patching)."));
             }
 
-            steps.Add(new GuideStep("2. Create Generation 2 reference builder VM(s)",
+            steps.Add(new GuideStep("2. " + LabEnvironment.StepReference,
                 "On the Hyper-V host (elevated Windows PowerShell), create a clean reference VM for each template you need, then install Windows from the ISO.",
                 buildCmds));
 
@@ -548,60 +476,59 @@ public partial class MainWindow
             var serverPatch = LabEnvironment.GuestPatchCommands(updateFolder, preferOffline: preferOfflinePatch, isClient: false);
             var serverPatchCheck = LabEnvironment.GuestPatchCheckCommand(isClient: false, needsMlDsa: mlDsa);
             var serverGen = LabEnvironment.GuestGeneralizeCommands(isClient: false, offlineUpdates: false);
-            var guestCmds = new List<GuideCommand>
+            var guestCmds = new List<GuideCommand>();
+            if (hasServer || separateJump) guestCmds.AddRange(new GuideCommand[]
             {
-                new("Patch the Server builder VM (Windows Update or offline .msu folder)",
+                new(new GuideAction("BUILDER-Server", "Update-ServerBuilder"), preferOfflinePatch ? "Patch the Server builder from offline media" : "Patch the Server builder VM (Windows Update or offline .msu folder)",
                     serverPatch,
                     serverPatch,
-                    "Prompts you to choose [A] online Windows Update (sconfig on Server Core; Settings -> Windows Update on Desktop) or [B] offline .msu folder via Add-WindowsPackage (defaults to " + (preferOfflinePatch ? "B for air-gapped" : "A") + ", folder " + updateFolder + "). Reboot the builder VM after patching, then run the N-1 check below."),
-                new("Check Server builder VM patch level (N-1 check, reads only)",
+                    (preferOfflinePatch ? "Keep the builder disconnected. Use verified offline updates in " + updateFolder + "." : "Choose Windows Update or a verified offline .msu folder.") + " Reboot and check the patch level."),
+                new(new GuideAction("BUILDER-Server", "Test-ServerUpdates", GuideKind.Check), "Check Server builder VM patch level (N-1 check, reads only)",
                     serverPatchCheck,
                     serverPatchCheck,
                     "Run inside the Server reference VM after patching and rebooting. Checks that the OS is patched within the current or previous calendar month (N / N-1, e.g. on 2026-12-17 either December or November 2026 is OK), has no pending reboot" + (mlDsa ? ", and lists ML-DSA in Microsoft Software Key Storage Provider" : "") + ". Prints a table with OK or STOP and a verdict."),
-                new("Clean up & generalize Server builder VM with Sysprep",
+                new(new GuideAction("BUILDER-Server", "Start-ServerSysprep"), "Clean up & generalize Server builder VM with Sysprep",
                     serverGen,
                     serverGen,
                     "Run only after the N-1 patch check ends with OK. Runs DISM /StartComponentCleanup /ResetBase and Sysprep /generalize /oobe /shutdown. Wait until the VM powers off completely, do NOT boot it again, and proceed straight to Step 4 on the Hyper-V host to remove the builder VM, compact the VHDX, and lock it read-only.")
-            };
+            });
             if (hasClient)
             {
                 var clientPatch = LabEnvironment.GuestPatchCommands(updateFolder, preferOffline: preferOfflinePatch, isClient: true);
                 var clientPatchCheck = LabEnvironment.GuestPatchCheckCommand(isClient: true, needsMlDsa: false);
                 var clientGen = LabEnvironment.GuestGeneralizeCommands(isClient: true, offlineUpdates: false);
-                guestCmds.Add(new GuideCommand(
-                    "Patch the Windows 11 builder VM (Audit Mode: Windows Update or offline .msu folder)",
+                guestCmds.Add(new GuideCommand(new GuideAction("BUILDER-Win11", "Update-ClientBuilder"),
+                    preferOfflinePatch ? "Patch the Windows 11 builder in Audit Mode from offline media" : "Patch the Windows 11 builder VM (Audit Mode: Windows Update or offline .msu folder)",
                     clientPatch,
                     clientPatch,
-                    "Enter Audit Mode at OOBE with Ctrl+Shift+F3 (or disconnect the NIC and press Shift+F10 -> OOBE\\BYPASSNRO if completing OOBE with a local account). Choose [A] Windows Update or [B] offline .msu folder, avoid updating Microsoft Store apps, and reboot before running the N-1 check."));
-                guestCmds.Add(new GuideCommand(
+                    "Enter Audit Mode at OOBE with Ctrl+Shift+F3, so the template holds no user account. " + (preferOfflinePatch ? "Keep it disconnected and use verified offline media." : "Choose Windows Update or offline media.") + " Avoid updating Microsoft Store apps, and reboot before running the N-1 check."));
+                guestCmds.Add(new GuideCommand(new GuideAction("BUILDER-Win11", "Test-ClientUpdates", GuideKind.Check),
                     "Check Windows 11 builder VM patch level & pre-Sysprep checks (N-1, BitLocker, Reserved Storage, Audit Mode)",
                     clientPatchCheck,
                     clientPatchCheck,
-                    "Confirms the Windows 11 reference VM is patched within the N / N-1 month window, has no pending reboot, has Reserved Storage clear (0x800F0975), has BitLocker / Device Encryption turned off on C: (0x80310039 — Win11 auto-enables Device Encryption when vTPM is present; run manage-bde -off C: if STOP), and is in Audit Mode."));
-                guestCmds.Add(new GuideCommand(
+                    "Confirms the Windows 11 reference VM is patched within the N / N-1 month window, has no pending reboot, has Reserved Storage clear (0x800F0975), has BitLocker / Device Encryption turned off on C: (0x80310039, because Win11 auto-enables Device Encryption when vTPM is present; run manage-bde -off C: if STOP), and is in Audit Mode."));
+                guestCmds.Add(new GuideCommand(new GuideAction("BUILDER-Win11", "Start-ClientSysprep"),
                     "Clean up & generalize Windows 11 builder VM with Sysprep",
                     clientGen,
                     clientGen,
                     "Run only after the pre-Sysprep check returns OK. Verifies C: is Fully Decrypted, disables Reserved Storage, runs DISM cleanup and Sysprep /generalize /oobe /shutdown. Wait until it powers off, never boot it again, and proceed straight to Step 4 on the Hyper-V host to remove the builder VM, compact, and lock it read-only."));
             }
 
-            steps.Add(new GuideStep("3. Patch, clean up & generalize with Sysprep",
-                "1) Patch the builder VM (Windows Update or offline .msu folder) and reboot, 2) verify the read-only N-1 patch check prints OK, then 3) run DISM component cleanup and Sysprep /generalize /oobe /shutdown so every lab VM gets a unique SID.",
+            steps.Add(new GuideStep("3. " + LabEnvironment.StepSysprep,
+                "Repeat inside each selected builder, including any separate jump server. 1) Patch the builder VM using " + (preferOfflinePatch ? "offline media" : "Windows Update or offline media") + " and reboot, 2) verify the read-only N-1 patch check prints OK, then 3) run DISM component cleanup and Sysprep /generalize /oobe /shutdown so every lab VM gets a unique SID.",
                 guestCmds,
                 new GuideStop(
                     "Did the patch check say STOP? Install the current or previous month's cumulative update (N or N-1)" + (mlDsa ? " including " + LabTransfer.MlDsaUpdate : "") + ", reboot the reference VM, and re-run the check until it says OK before running DISM cleanup and Sysprep."),
-                "I verified the N-1 cumulative update check returned OK (no pending reboot), ran DISM component cleanup, and Sysprep powered off the reference builder VM(s)."));
+                "I verified the N-1 cumulative update check returned OK (no pending reboot), ran DISM component cleanup, and Sysprep powered off each reference VM."));
 
-            var finalizeCmds = new List<GuideCommand>
-            {
-                new("Finalize, compact & lock Server template read-only",
+            var finalizeCmds = new List<GuideCommand>();
+            if (hasServer) finalizeCmds.Add(new(GuideActions.Host("Complete-ServerTemplate", GuideKind.Run), "Finalize, compact & lock Server template read-only",
                     LabEnvironment.FinalizeTemplateCommands(serverTemplate, serverBuilderVm),
                     LabEnvironment.FinalizeTemplateCommands(serverTemplate, serverBuilderVm),
-                    "Removes the powered-off builder VM while keeping the generalized VHDX, compacts it with Optimize-VHD, locks IsReadOnly = $true for differencing disks, and prints its SHA-256.")
-            };
+                    "Removes the powered-off builder VM while keeping the generalized VHDX, compacts it with Optimize-VHD, locks IsReadOnly = $true so nothing changes it, and prints its SHA-256."));
             if (separateJump)
             {
-                finalizeCmds.Add(new GuideCommand(
+                finalizeCmds.Add(new GuideCommand(GuideActions.Host("Complete-DesktopTemplate", GuideKind.Run),
                     "Finalize, compact & lock Desktop Experience jump server template read-only",
                     LabEnvironment.FinalizeTemplateCommands(jumpTemplate, jumpBuilderVm),
                     LabEnvironment.FinalizeTemplateCommands(jumpTemplate, jumpBuilderVm),
@@ -609,57 +536,51 @@ public partial class MainWindow
             }
             if (hasClient)
             {
-                finalizeCmds.Add(new GuideCommand(
+                finalizeCmds.Add(new GuideCommand(GuideActions.Host("Complete-ClientTemplate", GuideKind.Run),
                     "Finalize, compact & lock Windows 11 template read-only",
                     LabEnvironment.FinalizeTemplateCommands(clientTemplate, "TMP-WIN11"),
                     LabEnvironment.FinalizeTemplateCommands(clientTemplate, "TMP-WIN11"),
                     "Removes TMP-WIN11 (keeping Win11.vhdx), compacts, locks read-only, and prints its SHA-256."));
             }
 
-            steps.Add(new GuideStep("4. Finalize & preserve reusable template(s)",
-                "Once Sysprep powers each builder VM off, remove the builder VM without booting it again, compact the VHDX, and mark it read-only so future lab builds can safely share it via differencing disks.",
+            steps.Add(new GuideStep("4. " + LabEnvironment.StepKeep,
+                "Once Sysprep powers each builder VM off, remove the builder VM without booting it again, compact the VHDX, and mark it read-only so every lab build starts from the same image.",
                 finalizeCmds));
         }
 
         // Validation step (shown for both existing-vhdx and build-from-iso)
-        var validateCmds = new List<GuideCommand>
+        var validateCmds = new List<GuideCommand>();
+        GuideCommand? patch = null;
+        if (mlDsa && strategy == LabEnvironment.StrategyExistingVhdx && File.Exists(updateScriptPath)
+            && !LabDisks.TemplateInUse(_project) && !LabHost.TemplatePatched(_project, serverTemplate))
         {
-            new("Validate Server template VHDX (reads only)",
-                LabEnvironment.ValidateTemplateCommand(serverTemplate, isClient: false, needsMlDsa: mlDsa),
-                LabEnvironment.ValidateTemplateCommand(serverTemplate, isClient: false, needsMlDsa: mlDsa),
-                "Confirms the file is a base VHDX (not differencing), unmounted, not attached directly as a VM OS disk, checks IsReadOnly, and prints its SHA-256 provenance hash.")
-        };
-        if (separateJump)
-        {
-            validateCmds.Add(new GuideCommand(
-                "Validate Desktop Experience jump server template VHDX (reads only)",
-                LabEnvironment.ValidateTemplateCommand(jumpTemplate, isClient: false, needsMlDsa: false),
-                LabEnvironment.ValidateTemplateCommand(jumpTemplate, isClient: false, needsMlDsa: false),
-                "Confirms the Desktop Experience VHDX for " + (jumpMachine?.Name ?? "PKIJMP01") + " is a read-only base VHDX and prints its SHA-256."));
-        }
-        if (hasClient)
-        {
-            validateCmds.Add(new GuideCommand(
-                "Validate Windows 11 template VHDX (reads only)",
-                LabEnvironment.ValidateTemplateCommand(clientTemplate, isClient: true, needsMlDsa: false),
-                LabEnvironment.ValidateTemplateCommand(clientTemplate, isClient: true, needsMlDsa: false),
-                "Confirms the Windows 11 VHDX is ready for Generation 2 + Secure Boot + vTPM differencing VMs and prints its SHA-256."));
+            validateCmds.Add(SaveScriptCommand(["HOST"], updateScriptPath, folder, "Patches an existing Server 2025 template offline with DISM before any VM is built on it."));
+            var patchLine = LabHost.Location(folder) + "; .\\Update-LabTemplate.ps1 -Lab -TemplateVhdx " + LabHost.Quote(serverTemplate) + " -UpdateFolder " + LabHost.Quote(updateFolder);
+            patch = new GuideCommand(GuideActions.Host("Update-HyperVTemplate", optional: true),
+                "Optional offline update for an unused Server 2025 template",
+                patchLine, patchLine,
+                "Only while no VM shares this template. Stage the prerequisites and " + LabTransfer.MlDsaUpdate + " or later in " + updateFolder + ". Patch only a writable parent, then restore read-only protection and verify the final hash below.",
+                Confirmation: "I confirmed the ML-DSA update on this server template.");
+            validateCmds.Add(patch);
         }
 
-        if (mlDsa && strategy == LabEnvironment.StrategyExistingVhdx && File.Exists(updateScriptPath))
+        var checks = new List<(string Group, string Path, GuideCommand Command)>();
+        void AddValidation(string group, string path, string edition)
         {
-            validateCmds.Add(SaveScriptCommand(updateScriptPath, folder, "Patches an existing Server 2025 template offline with DISM before any VM is built on it."));
-            var patchLine = "Set-Location " + folder + "; .\\Update-LabTemplate.ps1 -Lab -TemplateVhdx " + LabHost.Quote(serverTemplate) + " -UpdateFolder " + LabHost.Quote(updateFolder);
-            validateCmds.Add(new GuideCommand(
-                "Optional: patch Server 2025 template offline for ML-DSA (" + LabTransfer.MlDsaUpdate + ")",
-                patchLine,
-                patchLine,
-                "Place Checkpoint + " + LabTransfer.MlDsaUpdate + " .msu files in " + updateFolder + ". Clear IsReadOnly while patching, then set IsReadOnly back to $true before creating VMs."));
+            var line = LabEnvironment.ValidateTemplateCommand(path, group == LabMedia.GroupClient, mlDsa && group == LabMedia.GroupServers);
+            var command = new GuideCommand(GuideActions.Host("Test-HyperVTemplate", GuideKind.Check), "Validate " + edition + " template VHDX (reads only)", line, line,
+                "Check for a detached base VHDX with read-only protection. Record its SHA-256 if needed.",
+                Confirmation: "I verified this generalized " + edition + " template passed the checks and is read-only.");
+            validateCmds.Add(command);
+            checks.Add((group, path, command));
         }
+        if (hasServer) AddValidation(LabMedia.GroupServers, serverTemplate, "Server");
+        if (separateJump) AddValidation(LabMedia.GroupDesktop, jumpTemplate, "Desktop Experience jump server");
+        if (hasClient) AddValidation(LabMedia.GroupClient, clientTemplate, "Windows 11");
 
         steps.Add(new GuideStep(
-            strategy == LabEnvironment.StrategyBuildFromIso ? "5. Validate reusable template(s)" : "Validate existing template VHDX(s)",
-            "Run this read-only check on the Hyper-V host before creating differencing-disk VMs. Record the SHA-256 hash in the Media & template provenance section. (Optional offline Windows activation belongs on the built offline Root / Policy CA VM in the Root CA step — never on a pre-Sysprep template.)",
+            strategy == LabEnvironment.StrategyBuildFromIso ? "5. " + LabEnvironment.StepCheck : LabEnvironment.StepCheck,
+            "Validate each parent on the Hyper-V host before creating VMs from it. Confirm each verified template to finish. Cancel to leave without recording results.",
             validateCmds,
             new GuideStop("Did the template check say STOP? Fix any STOP line (VHDX format, differencing chain, mounted disk, or VM attachment) before creating lab VMs.")));
 
@@ -676,7 +597,20 @@ public partial class MainWindow
         var opened = DateTimeOffset.Now;
         window.ShowDialog();
         LogGuide("prepare", "Hyper-V host", window, opened);
-        var synced = LabEnvironment.ApplyGuideOutcomes(_project, strategy, hasClient, window.Outcomes, DateTimeOffset.Now);
+        var now = DateTimeOffset.Now;
+        var verified = new List<string>();
+        if (window.Ending == GuideEnding.Finished && window.Outcomes.Contains((steps[^1].Title, "done")))
+        {
+            foreach (var check in checks.Where(c => window.Confirmed(c.Command)))
+            {
+                LabHost.ConfirmTemplate(_project, check.Path, now, patched: false, readOnly: true);
+                verified.Add(check.Group);
+            }
+            if (patch != null && window.Confirmed(patch))
+                LabHost.ConfirmTemplate(_project, serverTemplate, now, patched: true, readOnly: false);
+        }
+        var synced = LabEnvironment.ApplyGuideOutcomes(_project, strategy, templates.Select(g => g.Id).ToList(),
+            window.Outcomes, now, verified);
         SaveProject();
         if (synced)
             ShowStep(_stepIndex);
@@ -692,7 +626,7 @@ public partial class MainWindow
         string guideTitle,
         string? targetName,
         string? initialModeOverride = null,
-        Func<string, IReadOnlyList<GuideStep>>? rebuildSteps = null)
+        Func<string, IReadOnlyList<GuideStep>>? rebuildSteps = null, string? family = null)
     {
         if (_project is null)
             return;
@@ -700,19 +634,20 @@ public partial class MainWindow
         var baseArtifacts = !string.IsNullOrEmpty(_projectPath)
             ? ProjectArtifacts.Folder(_project, _projectPath, "guide-scripts")
             : null;
-        var exportFolder = Path.Combine(
-            baseArtifacts ?? Path.Combine(Path.GetTempPath(), "PkiFoundryAdcs", "guide-scripts"),
-            LabGuideExport.Slug(guideKey, 48));
-        var hosting = LabEnvironment.Hosting(_project);
-        var transferHint = hosting == LabEnvironment.HostingHyperV
-            ? "Copy this folder onto your transfer VHDX (" + LabTransfer.DiskName + ") or USB drive (" + LabTransfer.Label + ") and place it in " + workDir + " inside the VM, then run each numbered script with tab completion (e.g. .\\03-01<Tab>)."
-            : "Copy this folder onto your USB transfer drive (" + LabTransfer.Label + ") and place it in " + workDir + " on the target machine, then run each numbered script in order.";
+        var exportFolder = baseArtifacts ?? Path.Combine(Path.GetTempPath(), "PkiFoundryAdcs", "guide-scripts");
+        var package = GuideActions.PackagePath(guideKey, targetName, family);
+        var identity = _project.Name + "  |  " + _project.Id + "  |  " + LabEnvironment.Hosting(_project)
+            + (family == null ? "" : "  |  " + family);
+        var transferHint = "On the server, copy its folder, with the Support folder inside it, to a local folder such as C:\\FoundryStage. "
+            + "The HOST folder is for the hypervisor only. Don't keep any of them in " + LabTransfer.DiskFolder + " on the transfer disk, because the commands empty that folder.";
         var initialMode = initialModeOverride ?? LabEnvironment.DeliveryMode(_project);
         window.ConfigureDelivery(new GuideDeliveryContext(
             guideTitle,
             targetName,
             workDir,
             exportFolder,
+            package,
+            identity,
             transferHint,
             initialMode,
             mode =>

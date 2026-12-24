@@ -2,11 +2,11 @@
 HOW TO USE
 PKI Foundry for AD CS does not run this file. You do. Run it only when the directory target lists tier0-baseline. It changes Active Directory.
 
-1. Reboot after the forest script, sign in to the new domain, and copy this file and lab-directory.target.json into D:\PkiFoundry on the domain controller.
+1. Reboot after the forest script, sign in to the new domain, and copy this file and lab-directory.target.json into C:\PkiFoundry on the domain controller.
 2. Open an elevated Windows PowerShell session and run:
 
-   New-Item -ItemType Directory -Force -Path D:\PkiFoundry | Out-Null; Set-Location D:\PkiFoundry
-   .\New-LabTier0Baseline.ps1 -Lab -TargetPath D:\PkiFoundry\lab-directory.target.json
+   New-Item -ItemType Directory -Force -Path C:\PkiFoundry | Out-Null; Set-Location C:\PkiFoundry
+   .\New-LabTier0Baseline.ps1 -Lab -TargetPath C:\PkiFoundry\lab-directory.target.json
 
 3. Type CONFIRM when asked. The new account is also added to Domain Admins and Enterprise Admins for this one-DC lab. Then type that account's password at the console. The password is not written into a file.
 #>

@@ -79,7 +79,7 @@ public static class SignatureCheck
 
     private static readonly Guid GenericVerifyV2 = new("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
 
-    public static SignatureState Verify(string? path)
+    public static SignatureState Verify(string? path, string? expectedPublisher = null)
     {
         if (string.IsNullOrEmpty(path) || !File.Exists(path))
             return SignatureState.Unsigned;
@@ -115,11 +115,18 @@ public static class SignatureCheck
             };
             var action = GenericVerifyV2;
             var result = WinVerifyTrust(IntPtr.Zero, ref action, ref data);
-            data.StateAction = WtdStateActionClose;
-            _ = WinVerifyTrust(IntPtr.Zero, ref action, ref data);
-            if (result == 0)
-                return SignatureState.Verified;
-            return result == TrustENoSignature ? SignatureState.Unsigned : SignatureState.NotTrusted;
+            try
+            {
+                if (result != 0)
+                    return result == TrustENoSignature ? SignatureState.Unsigned : SignatureState.NotTrusted;
+                return expectedPublisher == null || Publisher(data.StateData) == expectedPublisher
+                    ? SignatureState.Verified : SignatureState.NotTrusted;
+            }
+            finally
+            {
+                data.StateAction = WtdStateActionClose;
+                _ = WinVerifyTrust(IntPtr.Zero, ref action, ref data);
+            }
         }
         finally
         {
@@ -128,6 +135,31 @@ public static class SignatureCheck
             Marshal.FreeHGlobal(filePointer);
         }
     }
+
+    // Query the signer Windows just verified while its trust state is still open.
+    private static string? Publisher(IntPtr state)
+    {
+        var data = WTHelperProvDataFromStateData(state);
+        if (data == IntPtr.Zero) return null;
+        var signer = WTHelperGetProvSignerFromChain(data, 0, false, 0);
+        if (signer == IntPtr.Zero) return null;
+        var cert = WTHelperGetProvCertFromChain(signer, 0);
+        if (cert == IntPtr.Zero) return null;
+        var context = Marshal.PtrToStructure<ProviderCertHeader>(cert).Context;
+        if (context == IntPtr.Zero) return null;
+        using var certificate = new System.Security.Cryptography.X509Certificates.X509Certificate2(context);
+        return certificate.GetNameInfo(System.Security.Cryptography.X509Certificates.X509NameType.SimpleName, false);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProviderCertHeader { public uint Size; public IntPtr Context; }
+
+    [DllImport("wintrust.dll", ExactSpelling = true)]
+    private static extern IntPtr WTHelperProvDataFromStateData(IntPtr state);
+    [DllImport("wintrust.dll", ExactSpelling = true)]
+    private static extern IntPtr WTHelperGetProvSignerFromChain(IntPtr data, uint index, bool counterSigner, uint counterIndex);
+    [DllImport("wintrust.dll", ExactSpelling = true)]
+    private static extern IntPtr WTHelperGetProvCertFromChain(IntPtr signer, uint index);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct WintrustFileInfo
@@ -166,13 +198,13 @@ public static class SignatureCheck
 
 public sealed class ProjectListItem
 {
+    public int? VmwareMacBlock { get; init; }
+
     public required string Title { get; init; }
 
     public required string Path { get; init; }
 
     public required bool CanOpen { get; init; }
-
-    public bool IsNew { get; init; }
 
     public DateTimeOffset UpdatedAt { get; init; }
 

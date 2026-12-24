@@ -2,7 +2,7 @@
   "id": "lab-vms",
   "version": "2",
   "title": "Lab VMs on Hyper-V",
-  "purpose": "Create the lab VMs named in the design inventory on a Hyper-V host, as differencing disks from a sysprepped template VHDX, on the lab's internal switch.",
+  "purpose": "Create the lab VMs named in the design inventory on a Hyper-V host, from a sysprepped template VHDX or an ISO, on the lab's internal switch.",
   "audience": "lab",
   "readOnly": false,
   "installsRoles": false,

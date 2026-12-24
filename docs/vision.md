@@ -21,6 +21,7 @@ Foundry does not change infrastructure. Moving through the steps is not a record
 - Four things stay distinct: Foundry's recommendation, the person's design, what an imported file shows, and what the person marked by hand.
 - Scripts are static files. The app copies them and records their hashes. It does not assemble or run them.
 - Guides are cited, not copied.
+- A lab can prepare someone for production. Foundry compares the design they intend with what the lab rehearsed, and says what was not rehearsed first. It approves nothing (see [ADR 037](adr/037-production-preparation.md)).
 - The app runs locally and has no network client.
 - The interface stays plain: one lab at a time, one step at a time, no dashboards.
 

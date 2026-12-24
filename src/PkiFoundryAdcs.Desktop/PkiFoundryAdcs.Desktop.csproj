@@ -20,18 +20,27 @@
   <ItemGroup>
     <None Remove="Assets\app.ico" />
     <Resource Include="Assets\app.ico" />
-    <Content Include="Report\LabRecord.html" CopyToOutputDirectory="PreserveNewest" />
+    <Content Condition="'$(FoundryAssets)' == ''" Include="Report\LabRecord.html" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
-  <ItemGroup>
+  <ItemGroup Condition="'$(FoundryAssets)' == ''">
     <Content Include="..\..\LICENSE" Link="LICENSE" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\NOTICE.md" Link="NOTICE.md" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\TRADEMARKS.md" Link="TRADEMARKS.md" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\content\**\*.*" Link="content\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\discovery\**\*.*" Link="discovery\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\build\**\*.*" Link="build\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="..\..\fixtures\**\*.*" Link="fixtures\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\fixtures\discovery\server-readiness.synthetic.json;..\..\fixtures\discovery\lab-directory-check.synthetic.json" Link="fixtures\discovery\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\schemas\**\*.*" Link="schemas\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <PropertyGroup Condition="'$(FoundryOfficial)' == 'True'">
+    <DefineConstants>$(DefineConstants);FOUNDRY_OFFICIAL</DefineConstants>
+  </PropertyGroup>
+
+  <!-- Bind hashes of the final, signed scripts and content to the signed application. -->
+  <ItemGroup Condition="'$(FoundryAssets)' != ''">
+    <EmbeddedResource Include="$(FoundryAssets)\..\resources.json" LogicalName="Foundry.Resources.json" />
+    <Content Include="$(FoundryAssets)\**\*" Link="%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="Always" />
+  </ItemGroup>
 </Project>

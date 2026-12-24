@@ -80,9 +80,6 @@ public sealed class Question
 
     public required string Prompt { get; init; }
 
-    /// <summary>Older single-paragraph help, shown as it is when a question has no hint or details.</summary>
-    public string Help { get; init; } = "";
-
     /// <summary>One visible line: what a person needs before choosing, such as a consequence of the choice.</summary>
     public string Hint { get; init; } = "";
 
@@ -159,10 +156,6 @@ public static class CatalogInterpreter
     {
         return catalog.Questions.Where(question => IsVisible(question, answers)).ToList();
     }
-
-    /// <summary>The visible line under a question's prompt: the hint, or the older help when there is no hint or details.</summary>
-    public static string VisibleHint(Question question) =>
-        question.Hint.Length > 0 || question.Details.Length > 0 ? question.Hint : question.Help;
 
     /// <summary>The note for the selected option, or an empty string.</summary>
     public static string SelectedNote(Question question, IReadOnlyDictionary<string, string> answers) =>

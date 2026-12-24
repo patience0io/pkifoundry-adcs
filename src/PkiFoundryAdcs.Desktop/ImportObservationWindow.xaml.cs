@@ -15,7 +15,8 @@ namespace PkiFoundryAdcs.Desktop;
 /// </summary>
 /// <summary>One command to copy on a guide page. Display is what the card shows; Copy is what goes on the clipboard.</summary>
 /// <remarks>Done marks a one-time line already done in an earlier guide: it is shown folded, and can still be opened.</remarks>
-public sealed record GuideCommand(string Label, string Display, string Copy, string? Note = null, bool Done = false);
+public sealed record GuideCommand(GuideAction Action, string Label, string Display, string Copy, string? Note = null,
+    bool Done = false, string? Confirmation = null, GuideSupport? Support = null);
 
 /// <summary>
 /// A stop box at the end of a page, for a check whose result can mean "do not go on", such as a VM that already exists.
@@ -29,7 +30,12 @@ public sealed record GuideStep(
     string Intro,
     IReadOnlyList<GuideCommand> Commands,
     GuideStop? Stop = null,
-    string? Acknowledge = null);
+    string? Acknowledge = null,
+    IReadOnlyList<(string Title, string Detail)>? Instructions = null,
+    bool FieldLayout = false)
+{
+    public bool HasDelivery => Commands.Any(c => LabGuideExport.HasDelivery(c.Action, c.Copy, c.Done, c.Support));
+}
 
 /// <summary>Context for offering Copy/Paste (RDP Enhanced Session) vs. Manual Offline File Transfer (numbered .ps1 scripts) inside a guide window.</summary>
 public sealed record GuideDeliveryContext(
@@ -37,6 +43,8 @@ public sealed record GuideDeliveryContext(
     string? TargetName,
     string WorkDir,
     string ExportFolder,
+    string PackagePath,
+    string Identity,
     string? TransferHint,
     string InitialMode,
     Action<string>? OnModeChanged,
@@ -53,6 +61,14 @@ public enum GuideEnding
 
 public partial class ImportObservationWindow : Window
 {
+    public Func<string?>? ReleaseProblem { get; set; }
+
+    private bool ReleaseBlocked()
+    {
+        if (ReleaseProblem?.Invoke() is not { } reason) return false;
+        MessageBox.Show(this, reason, "CA preflight");
+        return true;
+    }
     /// <summary>A pasted or chosen file larger than this is refused. Observations are a few kilobytes.</summary>
     private const int MaxLength = 2 * 1024 * 1024;
 
@@ -68,12 +84,52 @@ public partial class ImportObservationWindow : Window
     private string? _finishText;
     private readonly Dictionary<int, string> _outcomes = [];
     private readonly HashSet<int> _acknowledged = [];
+    private readonly HashSet<GuideCommand> _confirmedCommands = [];
+    public bool Confirmed(GuideCommand command) => _confirmedCommands.Contains(command);
     private readonly HashSet<(int Page, int Index)> _copiedCommands = [];
     private GuideDeliveryContext? _deliveryContext;
     private string _deliveryMode = LabGuideExport.ModeCopyPaste;
     private IReadOnlyList<GuideExportFile> _exportedFiles = [];
     private string? _exportedFolder;
     private string? _exportError;
+    private int _previouslyReviewed;
+    private Button? _alreadyDoneButton;
+
+    private bool AcknowledgementsMet => Enumerable.Range(0, _guide.Count)
+        .All(n => string.IsNullOrWhiteSpace(_guide[n].Acknowledge) || _acknowledged.Contains(n));
+
+    private bool ConfirmationsMet(int page) =>
+        (string.IsNullOrWhiteSpace(_guide[page].Acknowledge) || _acknowledged.Contains(page))
+        && _guide[page].Commands.All(cmd => cmd.Done || cmd.Action.Optional || cmd.Confirmation == null || Confirmed(cmd));
+
+    public bool CompletedTransfer => ManualTransfer && _guide.Count > 0 && _exportedFolder != null
+        && _guide.SelectMany(step => step.Commands).Any(c => c.Action.Operation == "New-TransferDisk")
+        && Enumerable.Range(0, _guide.Count).All(n => _outcomes.GetValueOrDefault(n) == "done" && ConfirmationsMet(n));
+
+    // The step strip permits inspection in any order. Recording progress still requires the applicable steps.
+    private int FirstMissingPage()
+    {
+        for (var n = 0; n < _page; n++)
+            if ((n >= _previouslyReviewed || _outcomes.ContainsKey(n))
+                && (_outcomes.GetValueOrDefault(n) != "done" || !ConfirmationsMet(n))) return n;
+        return -1;
+    }
+
+    private bool PageReady => ConfirmationsMet(_page)
+        && (!ManualTransfer || !_guide[_page].HasDelivery || _exportedFolder != null);
+
+    private void UpdateNavigation()
+    {
+        var ready = PageReady;
+        NextButton.IsEnabled = ready;
+        if (_alreadyDoneButton != null)
+            _alreadyDoneButton.IsEnabled = AcknowledgementsMet;
+        if (!OnFinishPage) return;
+        var missing = FirstMissingPage();
+        ImportButton.IsEnabled = ready && missing < 0;
+        if (missing >= 0)
+            FooterText.Text = $"Return to step {missing + 1} and complete it before finishing.";
+    }
 
     /// <summary>How the window ended. Cancelled until Import, the finish button, or a stop button closes it.</summary>
     public GuideEnding Ending { get; private set; } = GuideEnding.Cancelled;
@@ -99,6 +155,8 @@ public partial class ImportObservationWindow : Window
         TitleText.Text = title;
         Title = title;
         _askForNote = askForNote;
+        _serverName = serverName;
+        Loaded += (_, _) => (Owner as MainWindow)?.AttachNotes(this);
         NoteHost.Visibility = askForNote ? Visibility.Visible : Visibility.Collapsed;
         if (serverPath is null)
         {
@@ -107,7 +165,7 @@ public partial class ImportObservationWindow : Window
         }
         else
         {
-            CommandBox.Text = "Get-Content " + serverPath + " -Raw | Set-Clipboard";
+            CommandBox.Text = "Get-Content -LiteralPath " + LabHost.PathArg(serverPath) + " -Raw | Set-Clipboard";
             CopyStepText.Text = "1. On " + (serverName ?? "the server") + ", put the file on the clipboard";
         }
 
@@ -162,6 +220,7 @@ public partial class ImportObservationWindow : Window
     public void AddGuide(IReadOnlyList<GuideStep> steps, string importTitle, int startPage = 0)
     {
         _guide = steps;
+        _previouslyReviewed = startPage;
         _importTitle = importTitle;
         StepStrip.Visibility = steps.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         ShowPage(Math.Clamp(startPage, 0, steps.Count));
@@ -192,41 +251,30 @@ public partial class ImportObservationWindow : Window
             _page = Math.Clamp(_page, 0, Math.Max(0, _guide.Count - 1));
         }
 
-        if (_deliveryMode == LabGuideExport.ModeOfflineTransfer)
-            EnsureBundleExported();
         ShowPage(_page);
     }
 
     private void EnsureBundleExported(string? targetDirectory = null)
     {
-        if (_deliveryContext is null || _guide.Count == 0)
-            return;
-        var exportSteps = _guide.Select((step, sIdx) => new GuideExportStep(
-            sIdx + 1,
-            step.Title,
-            step.Commands.Select((cmd, cIdx) => new GuideExportCommand(
-                sIdx + 1,
-                cIdx + 1,
-                cmd.Label,
-                cmd.Copy,
-                cmd.Note)).ToList())).ToList();
-        var files = LabGuideExport.BuildPackage(
-            _deliveryContext.GuideTitle,
-            _deliveryContext.TargetName,
-            _deliveryContext.WorkDir,
-            _deliveryContext.TransferHint,
-            exportSteps);
-        var folder = string.IsNullOrWhiteSpace(targetDirectory) ? _deliveryContext.ExportFolder : targetDirectory;
+        _exportedFiles = [];
+        _exportedFolder = null;
+        _exportError = null;
+        if (ReleaseBlocked() || _deliveryContext is not { } ctx || _guide.Count == 0) return;
         try
         {
-            _exportedFolder = LabGuideExport.WritePackage(folder, files);
+            var steps = _guide.Select((step, page) => new GuideExportStep(page + 1, step.Title,
+                step.Commands.Select((cmd, index) => new GuideExportCommand(page + 1, index + 1, cmd.Action,
+                    cmd.Label, cmd.Copy, cmd.Note, cmd.Done, cmd.Confirmation, cmd.Support)).ToList(),
+                step.Instructions?.Select(item => item.Title + " - " + item.Detail).ToList(),
+                step.Intro, step.Stop?.Note, step.Acknowledge)).ToList();
+            var files = LabGuideExport.BuildPackage(ctx.GuideTitle, ctx.TargetName, ctx.WorkDir, ctx.TransferHint, steps, ctx.Identity);
+            var parent = Path.Combine(targetDirectory ?? ctx.ExportFolder, ctx.PackagePath);
+            _exportedFolder = LabGuideExport.WritePackage(parent, files);
             _exportedFiles = files;
-            _exportError = null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidDataException or NotSupportedException)
         {
-            _exportedFiles = files;
-            _exportError = "Could not write numbered script bundle to " + folder + ": " + ex.Message;
+            _exportError = "Package unavailable. " + ex.Message;
         }
     }
 
@@ -237,9 +285,78 @@ public partial class ImportObservationWindow : Window
 
     private bool OnFinishPage => _finishText is not null && _page == _guide.Count - 1;
 
+    private NotesSource? _notesSource;
+    private NotesPane? _notes;
+    private string _notesStep = "";
+    private readonly string? _serverName;
+    private (int Page, string Label)? _lastCopied;
+
+    /// <summary>Where a note written now belongs: the machine, the page, and the command last copied on it.</summary>
+    public NotePlace NotePlace => new(_notesStep, _serverName, _page < _guide.Count ? _guide[_page].Title : _importTitle,
+        _lastCopied is { } copied && copied.Page == _page ? copied.Label : null);
+
+    /// <summary>Adds the notes button. The thread is the one the main window shows for the step.</summary>
+    public void UseNotes(NotesSource source, string moduleId)
+    {
+        _notesSource = source;
+        _notesStep = moduleId;
+        NotesButton.Visibility = Visibility.Visible;
+        ShowNoteCount();
+    }
+
+    private void ShowNoteCount() => NotesPane.ShowCount(NotesButton, _notesSource!.Lab(), _notesStep.Length > 0 ? _notesStep : null);
+
+    private void Notes_Changed(object sender, RoutedEventArgs e) => ShowNotes(NotesButton.IsChecked == true);
+
+    /// <summary>Opens the thread beside the guide. The window grows when the screen has room, so the commands stay readable.</summary>
+    private void ShowNotes(bool open)
+    {
+        if (_notes is null)
+        {
+            var shared = _notesSource!;
+            _notes = new NotesPane(new NotesSource
+            {
+                Lab = shared.Lab,
+                Saved = shared.Saved,
+                StepTitle = shared.StepTitle,
+                Drafts = shared.Drafts,
+                Changed = () =>
+                {
+                    shared.Changed();
+                    ShowNoteCount();
+                }
+            }, () => NotePlace);
+            _notes.CloseRequested += () => ShowNotes(false);
+            NotesDock.Child = _notes;
+        }
+
+        if (open == (NotesDock.Visibility == Visibility.Visible))
+            return;
+        NotesDock.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        NotesButton.IsChecked = open;
+        if (WindowState == WindowState.Normal)
+        {
+            var area = SystemParameters.WorkArea;
+            var pane = _notes.Width * UiScale.Current;
+            Width = open ? Math.Min(area.Width, ActualWidth + pane) : Math.Max(MinWidth, ActualWidth - pane);
+            if (open && Left >= area.Left && Left + Width > area.Right)
+                Left = Math.Max(area.Left, area.Right - Width);
+        }
+
+        if (open)
+            _notes.Refresh();
+    }
+
     private void ShowPage(int page)
     {
+        if (ReleaseBlocked()) return;
         _page = page;
+        _notes?.ShowWhere();
+        if (OnImportPage && _guide.Count > 0)
+        {
+            if (ManualTransfer) FileMode.IsChecked = true;
+            else PasteMode.IsChecked = true;
+        }
         RenderStepStrip();
         var import = OnImportPage;
         GuideScroller.Visibility = import ? Visibility.Collapsed : Visibility.Visible;
@@ -257,7 +374,7 @@ public partial class ImportObservationWindow : Window
         BackButton.Visibility = _guide.Count > 0 && page > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (import)
         {
-            SubtitleText.Text = _importSubtitle;
+            SubtitleText.Text = ManualTransfer ? "Choose the returned JSON file. Foundry checks it before saving it." : _importSubtitle;
             FooterText.Text = "Import keeps the file with this lab. It does not record the step or contact a CA.";
             if (Pasting)
                 PasteBox.Focus();
@@ -266,23 +383,57 @@ public partial class ImportObservationWindow : Window
 
         var step = _guide[page];
         var needsAck = !string.IsNullOrWhiteSpace(step.Acknowledge);
-        var acked = !needsAck || _acknowledged.Contains(page);
-        if (finish)
-            ImportButton.IsEnabled = acked;
-        NextButton.IsEnabled = acked;
-        SubtitleText.Text = step.Intro;
-        FooterText.Text = _finishText is null ? "Foundry does not run these. You paste them on the server." : "Foundry does not run these. You paste them on the host or in the VM.";
+        var hasDelivery = step.HasDelivery;
+        var manual = hasDelivery && ManualTransfer;
+        if (manual && _exportedFolder == null && _exportError == null)
+            EnsureBundleExported();
+        SubtitleText.Text = manual ? LabGuideExport.ManualText(step.Intro) : step.Intro;
+        FooterText.Text = !hasDelivery ? "Follow the instructions on this page."
+            : manual ? "Run files individually in the named local folder. Follow the sign-in instructions for each step."
+            : "Review each command and paste it on the machine shown. Foundry never runs it.";
+        _alreadyDoneButton = null;
         GuideHost.Children.Clear();
-        if (_deliveryContext is not null)
+        if (step.FieldLayout && step.Instructions != null)
+        {
+            GuideHost.Children.Add(GuideFields(step.Instructions, page));
+            if (!hasDelivery) FooterText.Text = "Select a value and press Ctrl+C to copy it.";
+        }
+        else if (step.Instructions != null)
+        {
+            var instructionNumber = 0;
+            foreach (var (title, detail) in step.Instructions)
+            {
+                var content = new StackPanel();
+                content.Children.Add(new TextBlock { Text = title, Foreground = Teal, FontWeight = FontWeights.SemiBold, FontSize = 14 });
+                var instruction = new TextBlock { Text = detail, Margin = new Thickness(0, 5, 0, 0), TextWrapping = TextWrapping.Wrap };
+                AutomationProperties.SetAutomationId(instruction, $"GuideInstruction-{page + 1}-{++instructionNumber}");
+                content.Children.Add(instruction);
+                GuideHost.Children.Add(new Border { Style = (Style)FindResource("Card"), Child = content, Margin = new Thickness(0, 0, 0, 10) });
+            }
+        }
+        if (hasDelivery && _deliveryContext is not null)
             GuideHost.Children.Add(DeliveryModeCard(page));
-        if (step.Commands.Count > 0)
+        if (hasDelivery && !manual)
             GuideHost.Children.Add(PasteWarning.Create(new Thickness(0, 0, 0, 10)));
         for (var index = 0; index < step.Commands.Count; index++)
         {
-            var card = CommandCard(step.Commands[index], index);
+            var card = CommandCard(step.Commands[index], index, manual);
             if (!step.Commands[index].Done)
             {
                 GuideHost.Children.Add(card);
+                var command = step.Commands[index];
+                if (command.Confirmation is { } confirmation)
+                {
+                    var check = new CheckBox
+                    {
+                        Content = new TextBlock { Text = confirmation, TextWrapping = TextWrapping.Wrap },
+                        IsChecked = Confirmed(command), Margin = new Thickness(0, 0, 0, 12)
+                    };
+                    AutomationProperties.SetAutomationId(check, "ConfirmCommand-" + (page + 1) + "-" + (index + 1));
+                    check.Checked += (_, _) => { _confirmedCommands.Add(command); UpdateNavigation(); };
+                    check.Unchecked += (_, _) => { _confirmedCommands.Remove(command); UpdateNavigation(); };
+                    GuideHost.Children.Add(check);
+                }
                 continue;
             }
 
@@ -300,10 +451,42 @@ public partial class ImportObservationWindow : Window
             GuideHost.Children.Add(folded);
         }
         if (needsAck)
-            GuideHost.Children.Add(AcknowledgeCard(step.Acknowledge!, page, finish));
+            GuideHost.Children.Add(AcknowledgeCard(step.Acknowledge!, page));
         if (step.Stop is { } stop)
             GuideHost.Children.Add(StopCard(stop));
+        UpdateNavigation();
         GuideScroller.ScrollToTop();
+    }
+
+    // Keep the wizard choices in order and selectable without presenting them as runnable commands.
+    private Border GuideFields(IReadOnlyList<(string Title, string Detail)> fields, int page)
+    {
+        var rows = new StackPanel();
+        for (var i = 0; i < fields.Count; i++)
+        {
+            var (title, detail) = fields[i];
+            var row = new DockPanel();
+            row.Children.Add(new TextBlock
+            {
+                Text = title, Width = 190, Margin = new Thickness(0, 0, 12, 0),
+                Foreground = Good, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap
+            });
+            var value = new TextBox
+            {
+                Text = detail, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, MinHeight = 0,
+                Padding = new Thickness(0), Margin = new Thickness(0), BorderThickness = new Thickness(0),
+                Background = Brushes.Transparent
+            };
+            AutomationProperties.SetName(value, title);
+            AutomationProperties.SetAutomationId(value, $"GuideInstruction-{page + 1}-{i + 1}");
+            row.Children.Add(value);
+            rows.Children.Add(new Border
+            {
+                BorderBrush = (Brush)FindResource("Line"), BorderThickness = new Thickness(0, i == 0 ? 0 : 1, 0, 0),
+                Padding = new Thickness(0, 6, 0, 6), Child = row
+            });
+        }
+        return new Border { Style = (Style)FindResource("Card"), Child = rows, Padding = new Thickness(14, 4, 14, 4), Margin = new Thickness(0, 0, 0, 10) };
     }
 
     /// <summary>Numbered chips for the guide's pages and the import page. A chip opens its page.</summary>
@@ -313,11 +496,12 @@ public partial class ImportObservationWindow : Window
         var titles = _finishText is null
             ? _guide.Select(step => step.Title).Append(_importTitle).ToList()
             : _guide.Select(step => step.Title).ToList();
+        var compact = titles.Count >= 5;
         for (var index = 0; index < titles.Count; index++)
         {
             var current = index == _page;
             var outcome = _outcomes.TryGetValue(index, out var marked) ? marked : null;
-            var done = !current && (outcome == "done" || (outcome is null && index < _page));
+            var done = !current && outcome == "done";
             var skipped = !current && outcome == "skipped";
             var number = new Border
             {
@@ -353,7 +537,7 @@ public partial class ImportObservationWindow : Window
                 Background = Brushes.Transparent,
                 BorderThickness = new Thickness(0),
                 Padding = new Thickness(0),
-                Margin = new Thickness(0, 0, 18, 4),
+                Margin = new Thickness(0, 0, compact ? 6 : 18, 4),
                 Cursor = System.Windows.Input.Cursors.Hand,
                 Template = BareButton()
             };
@@ -367,10 +551,10 @@ public partial class ImportObservationWindow : Window
             {
                 StepStrip.Children.Add(new Border
                 {
-                    Width = 24,
+                    Width = compact ? 10 : 24,
                     Height = 2,
                     Background = done ? Teal : Freeze("#D8DEE6"),
-                    Margin = new Thickness(0, 0, 18, 4),
+                    Margin = new Thickness(0, 0, compact ? 6 : 18, 4),
                     VerticalAlignment = VerticalAlignment.Center
                 });
             }
@@ -389,210 +573,140 @@ public partial class ImportObservationWindow : Window
     /// Prerequisite card (full on Page 1, compact switcher on later pages) letting the operator choose between
     /// Copy/Paste (RDP Enhanced Session, default) and Manual Offline File Transfer (auto-generated numbered .ps1 bundle).
     /// </summary>
+    private static Border Badge(string text) => new()
+    {
+        Background = Freeze("#E5F2F0"), CornerRadius = new CornerRadius(7), Padding = new Thickness(8, 3, 8, 3),
+        Margin = new Thickness(0, 1, 6, 2), VerticalAlignment = VerticalAlignment.Center,
+        Child = new TextBlock { Text = text, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = Good, TextWrapping = TextWrapping.Wrap }
+    };
+
     private Border DeliveryModeCard(int page)
     {
         var ctx = _deliveryContext!;
-        var isOffline = _deliveryMode == LabGuideExport.ModeOfflineTransfer;
+        var manual = _deliveryMode == LabGuideExport.ModeOfflineTransfer;
         var stack = new StackPanel();
-
-        if (page == 0)
+        var choices = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2 };
+        stack.Children.Add(choices);
+        void Choice(string id, string mode, string title, string subtitle)
         {
-            stack.Children.Add(new TextBlock
+            var selected = mode == _deliveryMode;
+            var label = new StackPanel();
+            label.Children.Add(new TextBlock { Text = (selected ? "✓  " : "") + title, FontWeight = FontWeights.SemiBold });
+            if (page == 0) label.Children.Add(new TextBlock { Text = subtitle, FontSize = 11.5, FontWeight = FontWeights.Normal });
+            var button = new Button
             {
-                Text = "Prerequisite: How do you plan to run these steps?",
-                FontWeight = FontWeights.SemiBold,
-                FontSize = 13,
-                Foreground = (Brush)FindResource("Ink"),
-                Margin = new Thickness(0, 0, 0, 6)
-            });
-        }
-
-        var radios = new WrapPanel { Margin = new Thickness(0, 0, 0, isOffline || page == 0 ? 6 : 0) };
-        var groupName = "GuideDeliveryMode-" + page;
-        var copyRadio = new RadioButton
-        {
-            GroupName = groupName,
-            IsChecked = !isOffline,
-            Content = "Copy/Paste (RDP Enhanced Session)",
-            Margin = new Thickness(0, 0, 16, 2),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        AutomationProperties.SetAutomationId(copyRadio, "GuideDeliveryCopyPaste");
-        var offlineRadio = new RadioButton
-        {
-            GroupName = groupName,
-            IsChecked = isOffline,
-            Content = "Manual (Offline File Transfer — VHDX / USB)",
-            Margin = new Thickness(0, 0, 12, 2),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        AutomationProperties.SetAutomationId(offlineRadio, "GuideDeliveryOffline");
-
-        copyRadio.Checked += (_, _) =>
-        {
-            if (_deliveryMode == LabGuideExport.ModeCopyPaste)
-                return;
-            _deliveryMode = LabGuideExport.ModeCopyPaste;
-            if (ctx.RebuildSteps is { } rebuild)
+                Content = label, Style = (Style)FindResource(selected ? "ChipButtonPrimary" : "ChipButtonMuted"),
+                HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left,
+                Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(0, 0, 5, 0)
+            };
+            AutomationProperties.SetAutomationId(button, id);
+            AutomationProperties.SetName(button, title + (selected ? ", selected" : ""));
+            button.Click += (_, _) =>
             {
-                _guide = rebuild(_deliveryMode);
-                _outcomes.Clear();
+                if (selected || ReleaseBlocked()) return;
+                _deliveryMode = mode;
                 _copiedCommands.Clear();
-                _page = 0;
-            }
-            ctx.OnModeChanged?.Invoke(_deliveryMode);
-            ShowPage(_page);
-        };
-        offlineRadio.Checked += (_, _) =>
-        {
-            if (_deliveryMode == LabGuideExport.ModeOfflineTransfer)
-                return;
-            _deliveryMode = LabGuideExport.ModeOfflineTransfer;
-            if (ctx.RebuildSteps is { } rebuild)
-            {
-                _guide = rebuild(_deliveryMode);
-                _outcomes.Clear();
-                _copiedCommands.Clear();
-                _page = 0;
-            }
-            EnsureBundleExported();
-            ctx.OnModeChanged?.Invoke(_deliveryMode);
-            ShowPage(_page);
-        };
-
-        radios.Children.Add(copyRadio);
-        radios.Children.Add(offlineRadio);
-        stack.Children.Add(radios);
-
-        if (page == 0 && !isOffline)
-        {
-            stack.Children.Add(new TextBlock
-            {
-                Text = "Default: copy and paste commands into PowerShell on the host or over Enhanced Session / RDP. Switch to Manual (Offline File Transfer) to auto-generate numbered .ps1 scripts (01-01-..., 03-01-...) and 00-README.txt for VHDX or USB transfer when Enhanced Session is unavailable.",
-                FontSize = 12,
-                Foreground = (Brush)FindResource("Muted"),
-                TextWrapping = TextWrapping.Wrap
-            });
-        }
-        else if (isOffline)
-        {
-            var scriptCount = _exportedFiles.Count(f => f.StepNumber > 0);
-            if (!string.IsNullOrWhiteSpace(_exportError))
-            {
-                stack.Children.Add(new TextBlock
+                if (ctx.RebuildSteps is { } rebuild)
                 {
-                    Text = _exportError,
-                    FontSize = 12,
-                    Foreground = (Brush)FindResource("ErrorInk"),
-                    TextWrapping = TextWrapping.Wrap,
-                    Margin = new Thickness(0, 2, 0, 4)
-                });
-            }
-            else if (!string.IsNullOrWhiteSpace(_exportedFolder))
-            {
-                stack.Children.Add(new TextBlock
-                {
-                    Text = "Generated " + scriptCount + " numbered .ps1 script" + (scriptCount == 1 ? "" : "s") + " + " + LabGuideExport.ManifestFileName + " (with SHA-256 hashes):",
-                    FontSize = 12,
-                    FontWeight = FontWeights.SemiBold,
-                    Foreground = Good,
-                    TextWrapping = TextWrapping.Wrap
-                });
-                stack.Children.Add(new TextBox
-                {
-                    Text = _exportedFolder,
-                    IsReadOnly = true,
-                    BorderThickness = new Thickness(0),
-                    Background = Freeze("#FFFFFF"),
-                    FontFamily = new FontFamily("Consolas"),
-                    FontSize = 11.5,
-                    Padding = new Thickness(6, 4, 6, 4),
-                    Margin = new Thickness(0, 4, 0, 6)
-                });
-                var actions = new WrapPanel();
-                var openBtn = new Button
-                {
-                    Content = "Open scripts folder",
-                    Style = (Style)FindResource("ChipButtonPrimary"),
-                    Margin = new Thickness(0, 0, 8, 2)
-                };
-                AutomationProperties.SetAutomationId(openBtn, "GuideOpenExportFolder");
-                openBtn.Click += (_, _) =>
-                {
-                    if (!string.IsNullOrWhiteSpace(_exportedFolder) && Directory.Exists(_exportedFolder))
-                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(_exportedFolder) { UseShellExecute = true });
-                };
-                var saveToBtn = new Button
-                {
-                    Content = "Save bundle to…",
-                    Style = (Style)FindResource("ChipButtonMuted"),
-                    Margin = new Thickness(0, 0, 8, 2),
-                    ToolTip = "Export the numbered .ps1 bundle directly to another folder, USB drive (P0TRANSFER), or mounted transfer VHDX."
-                };
-                AutomationProperties.SetAutomationId(saveToBtn, "GuideSaveExportBundle");
-                saveToBtn.Click += (_, _) =>
-                {
-                    var dialog = new OpenFolderDialog { Title = "Choose folder (or transfer drive) for numbered step scripts" };
-                    if (!string.IsNullOrWhiteSpace(_exportedFolder) && Directory.Exists(_exportedFolder))
-                        dialog.InitialDirectory = _exportedFolder;
-                    if (dialog.ShowDialog(this) == true)
-                    {
-                        EnsureBundleExported(dialog.FolderName);
-                        ShowPage(_page);
-                    }
-                };
-                var copyPathBtn = new Button
-                {
-                    Content = "Copy folder path",
-                    Style = (Style)FindResource("ChipButtonMuted"),
-                    Margin = new Thickness(0, 0, 0, 2)
-                };
-                copyPathBtn.Click += (_, _) =>
-                {
-                    try { Clipboard.SetText(_exportedFolder!); copyPathBtn.Content = "Copied path"; }
-                    catch (System.Runtime.InteropServices.ExternalException) { copyPathBtn.Content = "Clipboard busy"; }
-                };
-                actions.Children.Add(openBtn);
-                actions.Children.Add(saveToBtn);
-                actions.Children.Add(copyPathBtn);
-                stack.Children.Add(actions);
-
-                if (!string.IsNullOrWhiteSpace(ctx.TransferHint))
-                {
-                    stack.Children.Add(new TextBlock
-                    {
-                        Text = ctx.TransferHint,
-                        FontSize = 11.5,
-                        Foreground = (Brush)FindResource("Muted"),
-                        TextWrapping = TextWrapping.Wrap,
-                        Margin = new Thickness(0, 6, 0, 0)
-                    });
+                    _guide = rebuild(mode);
+                    _outcomes.Clear();
+                    _acknowledged.Clear();
+                    _confirmedCommands.Clear();
+                    _page = 0;
                 }
-            }
+                if (mode == LabGuideExport.ModeOfflineTransfer) EnsureBundleExported();
+                ctx.OnModeChanged?.Invoke(mode);
+                ShowPage(_page);
+            };
+            choices.Children.Add(button);
         }
+        Choice("GuideDeliveryCopyPaste", LabGuideExport.ModeCopyPaste, "Copy / Paste", "Shared clipboard or RDP");
+        Choice("GuideDeliveryOffline", LabGuideExport.ModeOfflineTransfer, "Manual transfer", "Local files, USB or transfer disk");
 
-        return new Border
+        if (manual)
         {
-            Background = isOffline ? Freeze("#E6F1F0") : Freeze("#F8FAFC"),
-            BorderBrush = isOffline ? Freeze("#99C5C3") : (Brush)FindResource("Line"),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(14, 10, 14, 10),
-            Margin = new Thickness(0, 0, 0, 10),
-            Child = stack
-        };
+            var summary = new WrapPanel { Margin = new Thickness(0, 8, 0, 5) };
+            stack.Children.Add(summary);
+            var buttons = new WrapPanel();
+            stack.Children.Add(buttons);
+            void ActionButton(string id, string text, Action action)
+            {
+                var button = new Button { Content = text, Style = (Style)FindResource("ChipButtonMuted"),
+                    Margin = new Thickness(0, 1, 6, 1), Padding = new Thickness(9, 4, 9, 4) };
+                AutomationProperties.SetAutomationId(button, id);
+                button.Click += (_, _) => { if (!ReleaseBlocked()) action(); };
+                buttons.Children.Add(button);
+            }
+            if (_exportedFolder is { } folder)
+            {
+                var success = new TextBlock { Text = "✓  " + ctx.GuideTitle, FontWeight = FontWeights.SemiBold, Foreground = Good,
+                    Margin = new Thickness(0, 3, 12, 0), ToolTip = folder, TextWrapping = TextWrapping.Wrap };
+                AutomationProperties.SetAutomationId(success, "GuideGenerated");
+                summary.Children.Add(success);
+                var revision = new TextBlock { Text = "Revision " + Path.GetFileName(folder), ToolTip = folder,
+                    Foreground = (Brush)FindResource("Muted"), FontSize = 11.5, Margin = new Thickness(0, 4, 10, 0) };
+                AutomationProperties.SetAutomationId(revision, "GuideRevision");
+                summary.Children.Add(revision);
+                foreach (var group in _exportedFiles.Where(f => f.StepNumber > 0 && !f.IsSupport).GroupBy(f => f.Destination))
+                    summary.Children.Add(Badge(group.Key + " · " + group.Count()));
+                var supportCount = _exportedFiles.Count(f => f.IsSupport);
+                if (supportCount > 0) summary.Children.Add(Badge("Support · " + supportCount));
+
+                void Open(string path)
+                {
+                    try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true }); }
+                    catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException)
+                    { MessageBox.Show(this, ex.Message, "Open package"); }
+                }
+                ActionButton("GuideOpenExportFolder", "Open folder", () => Open(folder));
+                ActionButton("GuideViewInstructions", "View instructions", () => Open(Path.Combine(folder, LabGuideExport.ManifestFileName)));
+                ActionButton("GuideCopyPath", "Copy path", () =>
+                {
+                    try { Clipboard.SetText(folder); }
+                    catch (System.Runtime.InteropServices.ExternalException) { MessageBox.Show(this, "Clipboard busy. Try again."); }
+                });
+            }
+            else
+            {
+                summary.Children.Add(new TextBlock { Text = _exportError ?? "Package unavailable.", TextWrapping = TextWrapping.Wrap,
+                    Foreground = (Brush)FindResource("ErrorInk") });
+                ActionButton("GuideRetryExport", "Retry", () => { EnsureBundleExported(); ShowPage(_page); });
+            }
+            ActionButton("GuideSaveExportBundle", "Save to USB or folder…", () =>
+            {
+                var dialog = new OpenFolderDialog { Title = "Choose a parent folder outside the temporary exchange directory" };
+                if (dialog.ShowDialog(this) != true) return;
+                EnsureBundleExported(dialog.FolderName);
+                ShowPage(_page);
+            });
+            if (page == 0 && ctx.TransferHint != null)
+                stack.Children.Add(new TextBlock { Text = ctx.TransferHint, FontSize = 11.5, Foreground = (Brush)FindResource("Muted"),
+                    Margin = new Thickness(0, 5, 0, 0), TextWrapping = TextWrapping.Wrap });
+        }
+        return new Border { Background = Freeze("#F8FAFC"), BorderBrush = (Brush)FindResource("Line"),
+            BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), Padding = new Thickness(10),
+            Margin = new Thickness(0, 0, 0, 10), Child = stack };
     }
 
-    /// <summary>A white card with a label, a Copy button, and the command (or numbered .ps1 script in Offline File Transfer mode).</summary>
-    private Border CommandCard(GuideCommand command, int index)
+    private Border CommandCard(GuideCommand command, int index, bool manual)
     {
-        var exported = _deliveryMode == LabGuideExport.ModeOfflineTransfer ? ExportedFileFor(_page, index) : null;
-        var runLine = exported is not null ? LabGuideExport.RunCommand(exported.FileName) : command.Display;
-        var copyPayload = exported is not null ? runLine : command.Copy;
-        var labelText = exported is not null ? "[" + exported.StepCode + "] " + command.Label : command.Label;
+        var exported = manual ? ExportedFileFor(_page, index) : null;
+        var support = exported?.IsSupport == true;
+        var action = command.Action;
+        var unavailable = manual && _exportedFolder == null;
+        var instruction = action.Kind == GuideKind.Instruction || LabGuideExport.IsUrlOnly(command.Copy);
+        var runLine = !manual ? command.Display : unavailable ? "Export failed. Retry or switch to Copy / Paste."
+            : support ? "Included in Support. No separate installation required."
+            : exported != null ? LabGuideExport.RunCommand(exported.FileName)
+            : command.Done ? "Completed earlier. Switch to Copy / Paste to review."
+            : instruction ? command.Display : "See the package instructions.";
+        var copyPayload = manual ? runLine : command.Copy;
+        var labelText = support ? Path.GetFileName(exported!.FileName)
+            : (manual ? $"[{_page + 1:00}.{index + 1:00}]  " : "") + command.Label;
 
         var copiedBefore = _copiedCommands.Contains((_page, index));
-        var copy = new Button { Content = copiedBefore ? "Copied \u2713" : "Copy", Style = (Style)FindResource("ChipButtonPrimary"), Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Top };
+        var copy = new Button { Content = copiedBefore ? "Copied \u2713" : exported != null ? "Copy command" : "Copy", Style = (Style)FindResource("ChipButtonPrimary"), Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Top };
+        if (manual && (command.Done || support || unavailable || (exported == null && !instruction) || action.Operation == "Start-OfflineActivation")) copy.Visibility = Visibility.Collapsed;
         AutomationProperties.SetAutomationId(copy, "GuideCopy-" + (_page + 1) + "-" + (index + 1));
         var card = new Border { Style = (Style)FindResource("Card"), Margin = new Thickness(0, 0, 0, 10) };
 
@@ -614,8 +728,11 @@ public partial class ImportObservationWindow : Window
         {
             try
             {
+                if (ReleaseBlocked()) return;
                 Clipboard.SetText(copyPayload);
                 _copiedCommands.Add((capturedPage, capturedIndex));
+                _lastCopied = (capturedPage, command.Label);
+                _notes?.ShowWhere();
                 MarkCopiedStyle();
             }
             catch (System.Runtime.InteropServices.ExternalException)
@@ -626,6 +743,17 @@ public partial class ImportObservationWindow : Window
         var header = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
         DockPanel.SetDock(copy, Dock.Right);
         header.Children.Add(copy);
+        var destination = Badge(action.Destination);
+        DockPanel.SetDock(destination, Dock.Right);
+        AutomationProperties.SetAutomationId(destination, $"GuideTarget-{_page + 1}-{index + 1}");
+        header.Children.Add(destination);
+        // The code summary: what this card's script (built-in, or generated by Foundry) does, before it is copied.
+        if (CodeSummaryWindow.ForCommand(command.Label, command.Display, command.Copy, (_page + 1) + "-" + (index + 1), offlineFile: exported is not null && !support) is { } explain)
+        {
+            explain.Margin = new Thickness(8, 0, 0, 0);
+            DockPanel.SetDock(explain, Dock.Right);
+            header.Children.Add(explain);
+        }
         header.Children.Add(new TextBlock { Text = labelText, Style = (Style)FindResource("StepLabel"), TextWrapping = TextWrapping.Wrap });
         var box = new TextBox
         {
@@ -641,14 +769,19 @@ public partial class ImportObservationWindow : Window
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto
         };
         AutomationProperties.SetAutomationId(box, "GuideCommand-" + (_page + 1) + "-" + (index + 1));
+        DataObject.AddCopyingHandler(box, (_, e) => { if (ReleaseBlocked()) e.CancelCommand(); });
         var stack = new StackPanel();
         stack.Children.Add(header);
+        if (!support && !instruction && !command.Done)
+            stack.Children.Add(new TextBlock { Text = action.Status + (action.AsTestUser ? "  ·  Test user" : manual ? "  ·  Administrator" : ""),
+                Foreground = Good, FontSize = 11.5, Margin = new Thickness(0, 0, 0, 4) });
         if (exported is not null)
         {
             var shortHash = exported.Sha256.Length >= 16 ? exported.Sha256[..16] + "…" : exported.Sha256;
             var meta = new TextBlock
             {
-                Text = "Script file: " + exported.FileName + "  ·  SHA-256: " + shortHash + "  (type .\\" + exported.FileName[..5] + " + Tab in PowerShell)",
+                Text = (support ? "Support\\" + Path.GetFileName(exported.FileName) : "SHA-256") + "  ·  " + shortHash
+                    + (support ? "" : "  ·  Type .\\" + Path.GetFileName(exported.FileName)[..5] + " then Tab"),
                 FontSize = 11.5,
                 Foreground = Good,
                 TextWrapping = TextWrapping.Wrap,
@@ -659,9 +792,9 @@ public partial class ImportObservationWindow : Window
         }
         stack.Children.Add(box);
         var hasHiddenPayload = !string.Equals(command.Copy, command.Display, StringComparison.Ordinal);
-        if (exported is not null || hasHiddenPayload)
+        if (exported is not null || (!manual && hasHiddenPayload))
         {
-            var fullText = command.Copy;
+            var fullText = exported?.Content ?? command.Copy;
             var lineCount = fullText.Split('\n').Length;
             var inspectPanel = new StackPanel { Margin = new Thickness(0, 4, 0, 0) };
             var fullBox = new TextBox
@@ -681,6 +814,7 @@ public partial class ImportObservationWindow : Window
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Auto
             };
             AutomationProperties.SetAutomationId(fullBox, "GuideFullPlaintext-" + (_page + 1) + "-" + (index + 1));
+            DataObject.AddCopyingHandler(fullBox, (_, e) => { if (manual || ReleaseBlocked()) e.CancelCommand(); });
             var copyPlain = new Button
             {
                 Content = "Copy full plaintext",
@@ -690,13 +824,14 @@ public partial class ImportObservationWindow : Window
             };
             copyPlain.Click += (_, _) =>
             {
+                if (ReleaseBlocked()) return;
                 try { Clipboard.SetText(fullText); copyPlain.Content = "Copied plaintext \u2713"; }
                 catch (System.Runtime.InteropServices.ExternalException) { copyPlain.Content = "Clipboard busy"; }
             };
             inspectPanel.Children.Add(fullBox);
-            inspectPanel.Children.Add(copyPlain);
-            var expanderHeader = hasHiddenPayload
-                ? "Inspect full plaintext (" + lineCount + " lines — exact text copied to clipboard)"
+            if (!manual) inspectPanel.Children.Add(copyPlain);
+            var expanderHeader = exported != null ? "Inspect exported file (" + lineCount + " lines)" : hasHiddenPayload
+                ? "Read the script (" + lineCount + " lines, exactly what is copied)"
                 : "Inspect full script contents (" + lineCount + " lines)";
             var expander = new Expander
             {
@@ -708,11 +843,12 @@ public partial class ImportObservationWindow : Window
             AutomationProperties.SetAutomationId(expander, "GuideInspect-" + (_page + 1) + "-" + (index + 1));
             stack.Children.Add(expander);
         }
-        if (command.Note is not null)
+        var note = !manual ? command.Note : support || unavailable ? null : LabGuideExport.ManualNote(action, command.Note);
+        if (note is not null)
         {
             stack.Children.Add(new TextBlock
             {
-                Text = command.Note,
+                Text = note,
                 FontSize = 12,
                 Foreground = (Brush)FindResource("Muted"),
                 Margin = new Thickness(0, 6, 0, 0),
@@ -725,7 +861,7 @@ public partial class ImportObservationWindow : Window
     }
 
     /// <summary>An operator confirmation card that unlocks "Done, next" once checked. Skip and Stop remain available.</summary>
-    private Border AcknowledgeCard(string text, int page, bool finish)
+    private Border AcknowledgeCard(string text, int page)
     {
         var box = new CheckBox
         {
@@ -740,11 +876,7 @@ public partial class ImportObservationWindow : Window
                 _acknowledged.Add(page);
             else
                 _acknowledged.Remove(page);
-            var ok = _acknowledged.Contains(page);
-            if (finish)
-                ImportButton.IsEnabled = ok;
-            else
-                NextButton.IsEnabled = ok;
+            UpdateNavigation();
         }
         box.Checked += (_, _) => Update();
         box.Unchecked += (_, _) => Update();
@@ -786,9 +918,11 @@ public partial class ImportObservationWindow : Window
         if (stop.AlreadyDone is { } already)
         {
             var done = new Button { Content = already, Style = (Style)FindResource("ChipButtonMuted") };
+            _alreadyDoneButton = done;
             AutomationProperties.SetAutomationId(done, "GuideAlreadyDone");
             done.Click += (_, _) =>
             {
+                if (ReleaseBlocked() || !AcknowledgementsMet) return;
                 _outcomes[_page] = "done";
                 Ending = GuideEnding.AlreadyDone;
                 DialogResult = true;
@@ -829,10 +963,13 @@ public partial class ImportObservationWindow : Window
 
     private void Advance(string outcome)
     {
+        if (outcome == "done" && !PageReady) return;
         if (_page < _guide.Count)
             _outcomes[_page] = outcome;
         ShowPage(Math.Min(_finishText is null ? _guide.Count : _guide.Count - 1, _page + 1));
     }
+
+    public bool ManualTransfer => _deliveryMode == LabGuideExport.ModeOfflineTransfer;
 
     private bool Pasting => PasteMode.IsChecked == true;
 
@@ -999,6 +1136,7 @@ public partial class ImportObservationWindow : Window
     {
         if (_finishText is not null)
         {
+            if (ReleaseBlocked() || FirstMissingPage() >= 0 || !PageReady) return;
             _outcomes[_page] = "done";
             Ending = GuideEnding.Finished;
             DialogResult = true;

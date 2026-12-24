@@ -24,6 +24,9 @@ public partial class MainWindow
 
     /// <summary>The start screen shows the capabilities only when the person asks to customize the lab.</summary>
     private bool _customizeOpen;
+    private bool _environmentOpen;
+    private readonly HashSet<string> _openCaCards = [];
+    private readonly HashSet<string> _openCapabilityGroups = new();
 
     /// <summary>The control the last designer change came from, so the redrawn designer puts keyboard focus back on it.</summary>
     private string? _designerFocus;
@@ -56,6 +59,7 @@ public partial class MainWindow
     private void RenderStartDesigner()
     {
         _startDesign ??= NewDesign();
+        LabCaChoices.StartTerms(_startDesign, DateOnly.FromDateTime(DateTime.UtcNow));
         var change = Changer(() => _startDesign!, applied =>
         {
             _startDesign = applied;
@@ -63,291 +67,298 @@ public partial class MainWindow
         });
         DesignerHost.Children.Clear();
         RenderDesignerIntro(_startDesign);
-        BuildChoices(DesignerHost, _startDesign, change);
+        SetupHeader(_startDesign, change);
+        if (_setupPage is null)
+            BuildChoices(DesignerHost, _startDesign, change);
         RenderDesignerSummary(_startDesign, change);
-        RestoreDesignerFocus(LabsPanel);
+        if (_designerFocus == "CustomizeLab")
+        {
+            _designerFocus = null;
+            if (FindNamed(DesignerActions, "CustomizeLab") is UIElement customize) customize.Focus();
+            if (_customizeOpen) Dispatcher.BeginInvoke(() =>
+            {
+                if (_customizeOpen && DesignerSummaryHost.IsVisible)
+                    DesignerSummaryHost.BringIntoView(new Rect(0, 0, 1, 100));
+            });
+        }
+        else RestoreDesignerFocus(LabsPanel);
     }
 
-    /// <summary>The two primary choices: the architecture as cards with their hierarchy drawn, then the key family.</summary>
-    private void BuildChoices(Panel host, IReadOnlyDictionary<string, string> answers, DesignerChange change)
+    /// <summary>Guided and advanced setup share the same controls and answer transformations.</summary>
+    /// <param name="section">The guide's Design row to draw, or null for all of them.</param>
+    private void BuildChoices(Panel host, IReadOnlyDictionary<string, string> answers, DesignerChange change, string? section = null)
     {
         var catalog = _workspace.Catalog;
         var architecture = LabDesigner.Architecture(answers);
         var custom = architecture == LabPresets.Custom;
 
-        // Custom is the way to a hierarchy no card draws, such as a one-tier enterprise root, so it stays: as a quiet
-        // option beside the heading rather than a card of its own.
-        var customButton = new Button
-        {
-            Content = custom ? "✓ Custom hierarchy" : "Custom hierarchy",
-            Style = Chip(custom ? "ChipButtonPrimary" : "ChipButtonMuted"),
-            Padding = new Thickness(10, 3, 10, 3),
-            VerticalAlignment = VerticalAlignment.Center,
-            Name = "Architecture_custom",
-            ToolTip = LabDesigner.ArchitectureInfo(LabPresets.Custom).Summary
-        };
-        AutomationProperties.SetAutomationId(customButton, "Architecture-custom");
-        AutomationProperties.SetName(customButton, LabDesigner.Title(LabPresets.Custom));
-        AutomationProperties.SetHelpText(customButton, custom ? "Selected" : "");
-        if (!custom)
-            customButton.Click += (_, _) => change(customButton.Name, before => LabDesigner.ChooseArchitecture(catalog, before, LabPresets.Custom));
-        host.Children.Add(SectionHeading("Architecture", "The CA hierarchy, and the defaults that come with it.", customButton, first: true));
+        var starting = IsStarting(host);
+        if (section is null or LabSetup.Hierarchy) ArchitectureChoices();
+        if (section is null or LabSetup.Keys) CryptoChoices();
+        if (section is null or LabSetup.Protection) ProtectionChoices();
+        if (section is null) InfrastructureChoices();
 
-        var cards = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, -12, 0) };
-        AutomationProperties.SetAutomationId(cards, "ArchitectureCards");
-        foreach (var item in LabDesigner.Architectures.Where(item => item.Available && item.Id != LabPresets.Custom))
+        void ArchitectureChoices()
         {
-            var card = ArchitectureCard(item, item.Id == architecture, Builds(LabDesigner.ChooseArchitecture(catalog, answers, item.Id)));
-            if (item.Id != architecture)
-                card.Click += (_, _) => change(card.Name, before => LabDesigner.ChooseArchitecture(catalog, before, item.Id));
-            cards.Children.Add(card);
-        }
-
-        host.Children.Add(cards);
-        if (custom)
-        {
-            var note = Muted(LabDesigner.ArchitectureInfo(LabPresets.Custom).Summary, 12);
-            note.Margin = new Thickness(2, 8, 0, 0);
-            AutomationProperties.SetAutomationId(note, "ArchitectureTeaches");
-            host.Children.Add(note);
-        }
-
-        var crypto = LabDesigner.Crypto(answers);
-        var parallelOn = LabHierarchies.ControlOn(answers);
-        var blocked = LabHierarchies.ParallelBlocked(answers);
-        var extras = LabHierarchies.Extras(answers);
-        var parallelButton = new Button
-        {
-            Content = parallelOn ? "✓ Parallel hierarchies" : "Parallel hierarchies",
-            Style = Chip(parallelOn ? "ChipButtonPrimary" : "ChipButtonMuted"),
-            Padding = new Thickness(10, 3, 10, 3),
-            VerticalAlignment = VerticalAlignment.Center,
-            IsEnabled = blocked is null,
-            Name = "Parallel_hierarchies",
-            ToolTip = blocked ?? "Each other key family you select is its own offline root and enterprise issuing CA, in this forest."
-        };
-        AutomationProperties.SetAutomationId(parallelButton, "Parallel-hierarchies");
-        AutomationProperties.SetName(parallelButton, "Parallel hierarchies");
-        AutomationProperties.SetHelpText(parallelButton, parallelOn ? "On" : "Off");
-        if (blocked is null)
-            parallelButton.Click += (_, _) => change(parallelButton.Name, before => LabDesigner.SetParallel(catalog, before, !LabHierarchies.ControlOn(before)));
-        var hint = parallelOn
-            ? "The checked card is the primary. Select the others to build beside it."
-            : "The key family every CA in the lab uses.";
-        host.Children.Add(SectionHeading("Cryptography", hint, parallelButton, first: false));
-        var families = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, -12, 0) };
-        foreach (var family in LabDesigner.CryptoFamilies)
-        {
-            var primary = family.Id == crypto;
-            var extra = extras.Contains(family.Id);
-            var card = CryptoCard(family, primary || extra, KeyFor(answers, family.Id), parallelOn ? (primary ? "Primary" : extra ? "Also" : null) : null);
-            if (parallelOn && !primary)
+            // Custom is the way to a hierarchy no card draws, such as a one-tier enterprise root, so it stays: as a quiet
+            // option beside the heading rather than a card of its own.
+            var customButton = new Button
             {
-                card.Cursor = System.Windows.Input.Cursors.Hand;
-                card.Click += (_, _) => change(card.Name, before => LabDesigner.ToggleParallel(catalog, before, family.Id));
-            }
-            else if (!primary)
-                card.Click += (_, _) => change(card.Name, before => LabDesigner.ChooseCrypto(catalog, before, family.Id));
-            families.Children.Add(card);
-        }
-
-        host.Children.Add(families);
-        if (blocked is { } why)
-        {
-            var reason = Muted(why, 12);
-            reason.Margin = new Thickness(2, 6, 0, 0);
-            AutomationProperties.SetAutomationId(reason, "Parallel-reason");
-            host.Children.Add(reason);
-        }
-        else if (parallelOn && extras.Count == 0)
-        {
-            var waiting = Muted("Select another key family. Each one is an offline root and an enterprise issuing CA.", 12);
-            waiting.Margin = new Thickness(2, 6, 0, 0);
-            AutomationProperties.SetAutomationId(waiting, "Parallel-reason");
-            host.Children.Add(waiting);
-        }
-
-        if (CryptoNote(crypto) is { } cryptoNote)
-            host.Children.Add(cryptoNote);
-        if (LabAdvisor.ClassicalChainNote(answers) is { } classical)
-        {
-            var note = Muted(classical, 11.5);
-            note.Margin = new Thickness(2, 4, 0, 0);
-            note.TextWrapping = TextWrapping.Wrap;
-            AutomationProperties.SetAutomationId(note, "ClassicalChainNote");
-            host.Children.Add(note);
-        }
-
-        // Key protection: software, a later classical bind, or a key minted in hardware.
-        var kspCanonical = LabKeyStorage.CanonicalMode(LabKeyStorage.Choice(answers));
-        if (kspCanonical == LabKeyStorage.Native)
-            kspCanonical = LabKeyStorage.Custom;
-        host.Children.Add(SectionHeading("Key protection", "How CA private keys are protected, and whether RSA uses a legacy CSP or a KSP.", null, first: false));
-        var api = LabKeyStorage.Api(answers);
-        var hasRsa = LabKeyStorage.HasRsa(answers);
-        var apiCards = new UniformGrid { Columns = 2, Margin = new Thickness(0, 0, -10, 8) };
-        AutomationProperties.SetAutomationId(apiCards, "CryptoApiCards");
-        var kspCard = EnvironmentChoiceCard(
-            "KSP / CNG",
-            "Default",
-            "CAPI2. Required for ECDSA and ML-DSA. RSA can use it too.",
-            api == LabKeyStorage.KspApi,
-            "CryptoApi_ksp",
-            "CryptoApi-ksp",
-            "Key storage providers. ML-DSA CA keys cannot use a legacy CSP.");
-        var cspCard = EnvironmentChoiceCard(
-            "CSP / CAPI",
-            hasRsa ? "RSA only" : null,
-            hasRsa ? "Legacy CryptoAPI. Applies to RSA CAs. ECDSA and ML-DSA stay on a KSP." : "This lab has no RSA CA. ECDSA and ML-DSA require CNG.",
-            api == LabKeyStorage.CspApi,
-            "CryptoApi_csp",
-            "CryptoApi-csp",
-            "Legacy cryptographic service providers. Windows CA keys for ECDSA and ML-DSA are CNG.");
-        cspCard.IsEnabled = hasRsa;
-        if (api != LabKeyStorage.KspApi)
-            kspCard.Click += (_, _) => change(kspCard.Name, before => LabDesigner.ApplyAnswer(catalog, before, LabKeyStorage.QuestionApi, LabKeyStorage.KspApi));
-        if (hasRsa && api != LabKeyStorage.CspApi)
-            cspCard.Click += (_, _) => change(cspCard.Name, before =>
-            {
-                var next = LabDesigner.ApplyAnswer(catalog, before, LabKeyStorage.QuestionApi, LabKeyStorage.CspApi);
-                return next.ContainsKey(LabKeyStorage.QuestionCspName)
-                    ? next
-                    : LabDesigner.ApplyAnswer(catalog, next, LabKeyStorage.QuestionCspName, LabKeyStorage.DefaultRsaCsp);
-            });
-        apiCards.Children.Add(kspCard);
-        apiCards.Children.Add(cspCard);
-        host.Children.Add(apiCards);
-        if (api == LabKeyStorage.CspApi)
-            host.Children.Add(ProviderPicker(catalog, answers, change, "DesignerCspCatalog", LabKeyStorage.QuestionCspName, "RSA CSP (CAPI). ECDSA and ML-DSA stay on a KSP.", LabKeyStorage.RsaCspChoices()));
-        var kspCards = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, -10, 0) };
-        AutomationProperties.SetAutomationId(kspCards, "KeyProtectionCards");
-        var kspOptions = new (string Id, string Title, string? Badge, string Summary, string Tip)[]
-        {
-            (LabKeyStorage.Software, "Pure Software",
-                architecture != LabPresets.Hardened ? "Default" : null,
-                "Software KSP. Online issuing CAs take a -10 point deduction.",
-                LabKeyStorage.ModeInfo(LabKeyStorage.Software).TechnicalReality),
-            (LabKeyStorage.QuasiHardware, "Quasi-Hardware",
-                architecture == LabPresets.Hardened ? "Recommended" : "Ceremony",
-                "Classical bind after a software archive. ML-DSA stays in software.",
-                LabKeyStorage.ModeInfo(LabKeyStorage.QuasiHardware).TechnicalReality),
-            (LabKeyStorage.Custom, "Pure Hardware",
-                "Minted",
-                "Generated in an HSM, vTPM, smart card, or YubiKey. Binding a software key is quasi-hardware.",
-                LabKeyStorage.ModeInfo(LabKeyStorage.Custom).TechnicalReality)
-        };
-        foreach (var item in kspOptions)
-        {
-            var selected = item.Id == kspCanonical;
-            var card = EnvironmentChoiceCard(
-                item.Title,
-                item.Badge,
-                item.Summary,
-                selected,
-                "KeyProtection_" + item.Id.Replace('-', '_'),
-                "KeyProtection-" + item.Id,
-                item.Tip);
-            if (!selected)
-                card.Click += (_, _) => change(card.Name, before => LabDesigner.ApplyAnswer(catalog, before, LabKeyStorage.Question, item.Id));
-            kspCards.Children.Add(card);
-        }
-        host.Children.Add(kspCards);
-
-        if (kspCanonical == LabKeyStorage.Custom)
-        {
-            var kspNameBox = new TextBox
-            {
-                Text = answers.TryGetValue(LabKeyStorage.QuestionName, out var existingKspName) ? existingKspName : "",
-                MinWidth = 280,
-                MaxWidth = 420,
-                HorizontalAlignment = HorizontalAlignment.Left,
-                FontSize = 12,
-                ToolTip = "Type the exact provider name shown by certutil -csplist on each CA. The confirm step checks that name before the CA is installed."
-            };
-            var known = CspKspCatalog.CurrentHsmKsps();
-            if (known.Count > 0)
-            {
-                var picker = new ComboBox
-                {
-                    MinWidth = 280,
-                    MaxWidth = 520,
-                    HorizontalAlignment = HorizontalAlignment.Left,
-                    Margin = new Thickness(2, 6, 0, 0),
-                    ToolTip = "Provider catalog " + CspKspCatalog.Version + ". The name must match certutil -csplist on each CA."
-                };
-                AutomationProperties.SetAutomationId(picker, "DesignerKspCatalog");
-                picker.Items.Add("Catalog " + CspKspCatalog.Version + " - choose a current HSM KSP");
-                foreach (var provider in known)
-                    picker.Items.Add(provider.Name);
-                var named = answers.TryGetValue(LabKeyStorage.QuestionName, out var chosenName) ? chosenName : "";
-                var match = known.ToList().FindIndex(item => string.Equals(item.Name, named, StringComparison.OrdinalIgnoreCase));
-                picker.SelectedIndex = match >= 0 ? match + 1 : 0;
-                picker.SelectionChanged += (_, _) =>
-                {
-                    if (picker.SelectedItem is not string selected || selected.StartsWith("Catalog ", StringComparison.Ordinal))
-                        return;
-                    kspNameBox.Text = selected;
-                    change("DesignerKspCatalog", before => LabDesigner.ApplyAnswer(catalog, before, LabKeyStorage.QuestionName, selected));
-                };
-                host.Children.Add(picker);
-            }
-            var kspNamePanel = new DockPanel { Margin = new Thickness(2, 5, 0, 0) };
-            var lbl = new TextBlock
-            {
-                Text = "KSP name for these CAs, including ML-DSA (certutil -csplist):",
-                FontSize = 11.5,
-                Foreground = (Brush)FindResource("Muted"),
+                Content = custom ? "✓ Custom hierarchy" : "Custom hierarchy",
+                Style = Chip(custom ? "ChipButtonPrimary" : "ChipButtonMuted"),
+                Padding = new Thickness(10, 3, 10, 3),
                 VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 8, 0)
+                Name = "Architecture_custom",
+                ToolTip = LabDesigner.ArchitectureInfo(LabPresets.Custom).Summary
             };
-            DockPanel.SetDock(lbl, Dock.Left);
-            kspNamePanel.Children.Add(lbl);
-            AutomationProperties.SetAutomationId(kspNameBox, "DesignerCustomKspName");
-            kspNameBox.LostFocus += (_, _) =>
+            AutomationProperties.SetAutomationId(customButton, "Architecture-custom");
+            AutomationProperties.SetName(customButton, LabDesigner.Title(LabPresets.Custom));
+            AutomationProperties.SetHelpText(customButton, custom ? "Selected" : "");
+            if (!custom)
+                customButton.Click += (_, _) => change(customButton.Name, before => LabDesigner.ChooseArchitecture(catalog, before, LabPresets.Custom));
+            host.Children.Add(SectionHeading("Architecture", "", customButton, first: true));
+
+            var offered = LabDesigner.Architectures.Where(item => item.Available && item.Id != LabPresets.Custom).ToList();
+            var cards = new UniformGrid { Columns = offered.Count, Margin = new Thickness(0, 0, -12, 0) };
+            AutomationProperties.SetAutomationId(cards, "ArchitectureCards");
+            foreach (var item in offered)
             {
-                var typed = kspNameBox.Text.Trim();
-                var prev = answers.TryGetValue(LabKeyStorage.QuestionName, out var old) ? old : "";
-                if (!string.Equals(typed, prev, StringComparison.Ordinal))
-                    change("DesignerCustomKspName", before => LabDesigner.ApplyAnswer(catalog, before, LabKeyStorage.QuestionName, typed));
-            };
-            kspNamePanel.Children.Add(kspNameBox);
-            host.Children.Add(kspNamePanel);
-        }
-        else if (LabKeyStorage.IsQuasiHardware(answers) && LabHierarchies.All(answers).Any(item => item.IsMlDsa) && LabHierarchies.First(answers) is { IsMlDsa: false })
-        {
-            var note = Muted("The ML-DSA hierarchy stays on Microsoft Software Key Storage Provider (TPM/PIV hardware KSPs support RSA and ECDSA only). Classical hierarchies use Quasi-Hardware key protection.", 11.5);
-            note.Margin = new Thickness(2, 4, 0, 0);
-            note.TextWrapping = TextWrapping.Wrap;
-            AutomationProperties.SetAutomationId(note, "ParallelProviderNote");
-            host.Children.Add(note);
+                var builds = Builds(LabDesigner.ChooseArchitecture(catalog, answers, item.Id));
+                var card = ArchitectureCard(item, item.Id == architecture, builds);
+                if (item.Id != architecture)
+                    card.Click += (_, _) => change(card.Name, before => LabDesigner.ChooseArchitecture(catalog, before, item.Id));
+                cards.Children.Add(WithHelp(card, ArchitectureHelp(item, builds)));
+            }
+
+            host.Children.Add(cards);
+            if (custom)
+            {
+                var note = Muted(LabDesigner.ArchitectureInfo(LabPresets.Custom).Summary, 12);
+                note.Margin = new Thickness(2, 8, 0, 0);
+                AutomationProperties.SetAutomationId(note, "ArchitectureTeaches");
+                host.Children.Add(note);
+            }
         }
 
-        // Hosting environment: shapes preparation and build guidance without changing PKI architecture decisions.
+        void CryptoChoices()
+        {
+            var crypto = LabDesigner.Crypto(answers);
+            var parallelOn = LabHierarchies.ControlOn(answers);
+            var blocked = LabHierarchies.ParallelBlocked(answers);
+            var keys = KeysFor(answers, starting);
+            var compatibility = LabCompatibility.For(answers, keys?.Scope);
+            var needsRsa = compatibility.RsaRequired;
+            const string rsaReason = "Hardened requires an RSA path for these workloads. Keep RSA and add other key families as parallel hierarchies.";
+            if (needsRsa && parallelOn && crypto != "rsa" && LabHierarchies.Extras(answers).Contains("rsa"))
+                blocked = rsaReason;
+            var extras = LabHierarchies.Extras(answers);
+            var parallelButton = new Button
+            {
+                Content = parallelOn ? "✓ Parallel hierarchies" : "Parallel hierarchies",
+                Style = Chip(parallelOn ? "ChipButtonPrimary" : "ChipButtonMuted"),
+                Padding = new Thickness(10, 3, 10, 3),
+                VerticalAlignment = VerticalAlignment.Center,
+                IsEnabled = blocked is null,
+                Name = "Parallel_hierarchies",
+                ToolTip = blocked ?? "Each other key family you select is its own offline root and enterprise issuing CA, in this forest."
+            };
+            AutomationProperties.SetAutomationId(parallelButton, "Parallel-hierarchies");
+            AutomationProperties.SetName(parallelButton, "Parallel hierarchies");
+            AutomationProperties.SetHelpText(parallelButton, parallelOn ? "On" : "Off");
+            if (blocked is null)
+                parallelButton.Click += (_, _) => change(parallelButton.Name, before => LabDesigner.SetParallel(catalog, before, !LabHierarchies.ControlOn(before)));
+            var cryptoActions = new StackPanel { Orientation = Orientation.Horizontal };
+            if (architecture is not (LabPresets.SingleTier or LabPresets.Ceremony)) cryptoActions.Children.Add(parallelButton);
+            if (!custom) CompatibilityButton(cryptoActions, answers, compatibility, keys, change, starting);
+            host.Children.Add(SectionHeading("Cryptography", parallelOn ? "Choose additional hierarchies." : "", cryptoActions, first: false));
+            var families = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, -12, 0) };
+            foreach (var family in LabDesigner.CryptoFamilies)
+            {
+                var primary = family.Id == crypto;
+                var extra = extras.Contains(family.Id);
+                var key = KeyFor(answers, family.Id);
+                var card = CryptoCard(family, primary || extra, key, parallelOn ? (primary ? "Primary" : extra ? "Also" : null) : null);
+                if (parallelOn && !primary)
+                {
+                    card.Cursor = System.Windows.Input.Cursors.Hand;
+                    card.Click += (_, _) => change(card.Name, before => LabDesigner.ToggleParallel(catalog, before, family.Id));
+                }
+                else if (!primary)
+                    card.Click += (_, _) => change(card.Name, before => LabDesigner.ChooseCrypto(catalog, before, family.Id));
+                if (needsRsa && !primary && (parallelOn ? extra && family.Id == "rsa" : family.Id != "rsa"))
+                    Explain(card, rsaReason);
+                families.Children.Add(WithHelp(card, CryptoHelp(family, key, architecture)));
+            }
+
+            host.Children.Add(families);
+            if (compatibility.Conflict) host.Children.Add(Muted(rsaReason, 12));
+            if (architecture is not (LabPresets.SingleTier or LabPresets.Ceremony) && blocked is { } why)
+            {
+                var reason = Muted(why, 12);
+                reason.Margin = new Thickness(2, 6, 0, 0);
+                AutomationProperties.SetAutomationId(reason, "Parallel-reason");
+                host.Children.Add(reason);
+            }
+            else if (parallelOn && extras.Count == 0)
+            {
+                var waiting = Muted("Select another key family. Each one is an offline root and an enterprise issuing CA.", 12);
+                waiting.Margin = new Thickness(2, 6, 0, 0);
+                AutomationProperties.SetAutomationId(waiting, "Parallel-reason");
+                host.Children.Add(waiting);
+            }
+
+            if (CryptoNote(crypto) is { } cryptoNote)
+                host.Children.Add(cryptoNote);
+            if (LabAdvisor.ClassicalChainNote(answers) is { } classical)
+            {
+                var note = Muted(classical, 11.5);
+                note.Margin = new Thickness(2, 4, 0, 0);
+                note.TextWrapping = TextWrapping.Wrap;
+                AutomationProperties.SetAutomationId(note, "ClassicalChainNote");
+                host.Children.Add(note);
+            }
+        }
+
+        void ProtectionChoices()
+        {
+            if (architecture == LabPresets.Hardened)
+                BuildHardened(host, answers, change);
+            else if (LabCaChoices.Applies(answers))
+                BuildLabCaCards(host, answers, change);
+            else
+            {
+                // Key protection: 1) Software / software-then-hardware / hardware cards first,
+                // 2) unified single-line Modern KSP / Legacy CSP + editable Provider dropdown + collapsible details strip below.
+                var kspCanonical = LabKeyStorage.CanonicalMode(LabKeyStorage.Choice(answers));
+                if (kspCanonical == LabKeyStorage.Native)
+                    kspCanonical = LabKeyStorage.Custom;
+                host.Children.Add(SectionHeading("Key protection", "How CA private keys are protected, and which Windows crypto API and provider hold them.", null, first: false));
+
+                var kspCards = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, -10, 0) };
+                AutomationProperties.SetAutomationId(kspCards, "KeyProtectionCards");
+                var kspOptions = new (string Id, string Title, string? Badge, string Summary, string Tip)[]
+                {
+                    (LabKeyStorage.Software, "Software",
+                        "Default",
+                        "Software KSP. Online issuing CAs take a -10 point deduction.",
+                        LabKeyStorage.ModeInfo(LabKeyStorage.Software).TechnicalReality),
+                    (LabKeyStorage.QuasiHardware, "Software, then hardware",
+                        "Ceremony",
+                        "Classical bind after a software archive. ML-DSA stays in software.",
+                        LabKeyStorage.ModeInfo(LabKeyStorage.QuasiHardware).TechnicalReality),
+                    (LabKeyStorage.Custom, "Hardware",
+                        "Minted",
+                        "Generated in an HSM, vTPM, smart card, or YubiKey. Binding a software key is software-then-hardware.",
+                        LabKeyStorage.ModeInfo(LabKeyStorage.Custom).TechnicalReality)
+                };
+                foreach (var item in kspOptions)
+                {
+                    var selected = item.Id == kspCanonical;
+                    var card = EnvironmentChoiceCard(
+                        item.Title,
+                        item.Badge,
+                        item.Summary,
+                        selected,
+                        "KeyProtection_" + item.Id.Replace('-', '_'),
+                        "KeyProtection-" + item.Id,
+                        item.Tip);
+                    if (!selected)
+                        card.Click += (_, _) => change(card.Name, before =>
+                        {
+                            var next = LabDesigner.ApplyAnswer(catalog, before, LabKeyStorage.Question, item.Id);
+                            if (item.Id == LabKeyStorage.Custom && !LabHsm.IsOn(next)
+                                && (!next.TryGetValue(LabKeyStorage.QuestionName, out var existing) || string.IsNullOrWhiteSpace(existing)))
+                            {
+                                next = LabDesigner.ApplyAnswer(catalog, next, LabKeyStorage.QuestionName, LabKeyStorage.TpmName);
+                            }
+                            return next;
+                        });
+                    kspCards.Children.Add(WithHelp(card, ProtectionHelp(LabKeyStorage.ModeInfo(item.Id))));
+                }
+                host.Children.Add(kspCards);
+
+                // Unified single-line bar: [Modern KSP | Legacy CSP] (?)   [Provider dropdown / custom input]   [tags] [? Details ▸]
+                host.Children.Add(BuildUnifiedApiAndProviderBar(catalog, answers, kspCanonical, change));
+            }
+
+            // The guide has room to explain. The one-page designer keeps to the choices; its card help covers the same ground.
+            if (section == LabSetup.Protection)
+                host.Children.Add(BuildAuthorKeyCommentaryCard(defaultExpanded: false, automationId: "ProtectionKeyNote"));
+        }
+
+        void InfrastructureChoices()
+        {
+            // Hosting environment: shapes preparation and build guidance without changing PKI architecture decisions.
+            var hosting = LabEnvironment.Hosting(answers);
+            var connectivity = LabEnvironment.Connectivity(answers);
+            // An address or name that is still needed is on this card, so it opens.
+            var directoryOpen = ReferenceEquals(answers, _startDesign) && LabSetup.Problems(answers, KeysFor(answers, true)).Any(problem => problem.Page == SetupPage.Have);
+            var settings = new StackPanel();
+            var heading = new WrapPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 26, 0) };
+            heading.Children.Add(CaIcon("\uE968"));
+            heading.Children.Add(new TextBlock { Text = "Environment", FontSize = 15, FontWeight = FontWeights.SemiBold });
+            heading.Children.Add(Pill(LabEnvironment.HostingInfo(hosting).ShortTitle, StepBadge, TealInk));
+            heading.Children.Add(Pill(LabEnvironment.ConnectivityInfo(connectivity).ShortTitle, StepBadge, TealInk));
+            var environment = new Expander { Header = heading, Content = settings, IsExpanded = _environmentOpen || directoryOpen,
+                Padding = new Thickness(8, 5, 8, 5), HorizontalContentAlignment = HorizontalAlignment.Stretch };
+            AutomationProperties.SetAutomationId(environment, "LabEnvironment");
+            AutomationProperties.SetName(environment, "Environment · " + LabEnvironment.HostingInfo(hosting).Title + " · " + LabEnvironment.ConnectivityInfo(connectivity).Title);
+            environment.Expanded += (_, e) => { if (e.OriginalSource == environment) _environmentOpen = true; };
+            environment.Collapsed += (_, e) => { if (e.OriginalSource == environment) _environmentOpen = false; };
+            var environmentCard = WithHelp(environment, EnvironmentHelp(LabEnvironment.HostingInfo(hosting), LabEnvironment.ConnectivityInfo(connectivity)));
+            host.Children.Add(new Border { Child = environmentCard, BorderThickness = new Thickness(1), BorderBrush = (Brush)FindResource("Line"),
+                CornerRadius = new CornerRadius(12), Margin = new Thickness(0, 8, 0, 0), Padding = new Thickness(8, 6, 8, 6) });
+            settings.Children.Add(SectionHeading("Hosting environment", "Where the lab runs", null, false));
+            HostingCards(settings, answers, change, LabEnvironment.HostingOptions);
+            AddDiskCards(settings, catalog, answers, change);
+            AddAddressCards(settings, answers, change);
+            // Only before the lab exists. Afterwards its own pages hold the domain.
+            if (_startDesign is { } start && ReferenceEquals(answers, start) && LabSetup.HasDomain(answers))
+            {
+                settings.Children.Add(SectionHeading("Domain", "The one the servers join", null, false));
+                DirectoryChoices(settings, start, change);
+            }
+
+            // Connectivity & security posture: shapes media acquisition, patching, and isolation guidance.
+            settings.Children.Add(SectionHeading("Connectivity", "Offline roots stay air-gapped.", null, false));
+            ConnectivityCards(settings, answers, change);
+        }
+    }
+
+    private void HostingCards(Panel settings, IReadOnlyDictionary<string, string> answers, DesignerChange change, IReadOnlyList<HostingOption> options, bool running = false)
+    {
+        var catalog = _workspace.Catalog;
         var hosting = LabEnvironment.Hosting(answers);
-        host.Children.Add(SectionHeading("Hosting environment", "Where the lab runs. Guides preparation and provisioning without changing your PKI architecture.", null, first: false));
-        var hostingCards = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, -10, 0) };
+        var hostingCards = new UniformGrid { Columns = options.Count, Margin = new Thickness(0, 0, -10, 0) };
         AutomationProperties.SetAutomationId(hostingCards, "HostingCards");
-        foreach (var item in LabEnvironment.HostingOptions)
+        foreach (var item in options)
         {
             var selected = item.Id == hosting;
             var card = EnvironmentChoiceCard(
-                item.Title,
-                item.Id == LabEnvironment.HostingHyperV ? "Default" : null,
-                item.Summary,
+                running && item.Id == LabEnvironment.HostingManual ? "Somewhere else" : item.Title,
+                item.Id == LabEnvironment.HostingHyperV && !running ? "Default" : null,
+                !running ? item.Summary : item.Id switch
+                {
+                    LabEnvironment.HostingHyperV => "Files move on a virtual disk. A VM can't use a USB device directly.",
+                    LabEnvironment.HostingVmware => "Files move on a USB drive. A VM can use a USB device.",
+                    _ => "Physical servers, or another hypervisor. Files move on a USB drive."
+                },
                 selected,
                 "Hosting_" + item.Id.Replace('-', '_'),
                 "Hosting-" + item.Id,
                 item.PrepFocus);
             if (!selected)
                 card.Click += (_, _) => change(card.Name, before => LabEnvironment.ChooseHosting(catalog, before, item.Id));
-            hostingCards.Children.Add(card);
+            hostingCards.Children.Add(WithHelp(card, HostingHelp(item)));
         }
 
-        host.Children.Add(hostingCards);
+        settings.Children.Add(hostingCards);
+    }
 
-        // Connectivity & security posture: shapes media acquisition, patching, and isolation guidance.
+    private void ConnectivityCards(Panel settings, IReadOnlyDictionary<string, string> answers, DesignerChange change)
+    {
+        var catalog = _workspace.Catalog;
         var connectivity = LabEnvironment.Connectivity(answers);
-        host.Children.Add(SectionHeading("Connectivity & security posture", "How media is prepared and how isolated the lab stays. Offline Root CAs stay air-gapped in every mode.", null, first: false));
         var connectivityCards = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, -10, 0) };
         AutomationProperties.SetAutomationId(connectivityCards, "ConnectivityCards");
         foreach (var item in LabEnvironment.ConnectivityOptions)
@@ -363,50 +374,69 @@ public partial class MainWindow
                 item.PrepGuidance + " " + item.OperationalBoundary);
             if (!selected)
                 card.Click += (_, _) => change(card.Name, before => LabEnvironment.ChooseConnectivity(catalog, before, item.Id));
-            connectivityCards.Children.Add(card);
+            connectivityCards.Children.Add(WithHelp(card, ConnectivityHelp(item)));
         }
 
-        host.Children.Add(connectivityCards);
+        settings.Children.Add(connectivityCards);
         var boundaryNote = Muted(LabEnvironment.ConnectivityInfo(connectivity).OperationalBoundary, 11.5);
         boundaryNote.Margin = new Thickness(2, 4, 0, 0);
         boundaryNote.TextWrapping = TextWrapping.Wrap;
         AutomationProperties.SetAutomationId(boundaryNote, "ConnectivityBoundaryNote");
-        host.Children.Add(boundaryNote);
+        settings.Children.Add(boundaryNote);
     }
 
-    private FrameworkElement ProviderPicker(Catalog catalog, IReadOnlyDictionary<string, string> answers, DesignerChange change, string automationId, string questionId, string label, IReadOnlyList<string> choices)
+    /// <summary>Own or shared disks for the VMs made from a template, each with the space it needs. Hidden when nothing uses a template.</summary>
+    private void AddDiskCards(StackPanel settings, Catalog catalog, IReadOnlyDictionary<string, string> answers, DesignerChange change)
     {
-        var panel = new StackPanel { Margin = new Thickness(2, 0, 0, 6) };
-        panel.Children.Add(new TextBlock { Text = label, FontSize = 11.5, Foreground = (Brush)FindResource("Muted") });
-        var picker = new ComboBox
+        var host = _project?.HyperVHost;
+        var design = KeysFor(answers, true);
+        if (!LabDisks.Matters(answers, LabInventory.Plan(answers, design: design), host))
+            return;
+
+        var mode = LabDisks.Mode(answers);
+        var vmware = LabEnvironment.Hosting(answers) == LabEnvironment.HostingVmware;
+        settings.Children.Add(SectionHeading("VM disks", "How VMs made from a template use it", null, false));
+        var cards = new UniformGrid { Columns = 2, Margin = new Thickness(0, 0, -10, 0) };
+        AutomationProperties.SetAutomationId(cards, "DiskCards");
+        foreach (var id in new[] { LabDisks.Independent, LabDisks.SpaceSaving })
         {
-            MinWidth = 280,
-            MaxWidth = 520,
-            HorizontalAlignment = HorizontalAlignment.Left,
-            Margin = new Thickness(0, 4, 0, 0),
-            ToolTip = "The confirm step runs certutil -csplist for this name on each CA that uses it."
-        };
-        AutomationProperties.SetAutomationId(picker, automationId);
-        var current = answers.TryGetValue(questionId, out var chosen) ? chosen : "";
-        picker.Items.Add("Choose a provider");
-        foreach (var name in choices)
-            picker.Items.Add(name);
-        var match = choices.ToList().FindIndex(item => string.Equals(item, current, StringComparison.OrdinalIgnoreCase));
-        picker.SelectedIndex = match >= 0 ? match + 1 : 0;
-        picker.SelectionChanged += (_, _) =>
-        {
-            if (picker.SelectedItem is not string selected || selected == "Choose a provider")
-                return;
-            change(automationId, before => LabDesigner.ApplyAnswer(catalog, before, questionId, selected));
-        };
-        panel.Children.Add(picker);
-        return panel;
+            var own = id == LabDisks.Independent;
+            var trial = new Dictionary<string, string>(answers) { [LabDisks.Question] = id };
+            var gb = LabReadiness.EstimateResources(trial, LabInventory.Plan(trial, design: design), host).AggregateStorageGb;
+            var summary = (own
+                    ? "Each VM gets its own copy, so the template can change, move or go."
+                    : "VMs store only their changes. Changing, moving or deleting the template breaks them.")
+                + " About " + gb + " GB for this lab.";
+            var card = EnvironmentChoiceCard(own ? "Independent disks" : "Space-saving disks", own ? "Recommended" : null, summary, id == mode,
+                "Disks_" + id.Replace('-', '_'), "Disks-" + id,
+                own ? "Uses more space, and each VM takes longer to create." : "Uses less space, and each VM is ready sooner.");
+            if (id != mode)
+                card.Click += (_, _) => change(card.Name, before => LabDesigner.ApplyAnswer(catalog, before, LabDisks.Question, id));
+            cards.Children.Add(WithHelp(card, DiskHelp(own, vmware, gb)));
+        }
+
+        settings.Children.Add(cards);
+        if (mode != LabDisks.SpaceSaving)
+            return;
+        // Some machines cannot share, or should not. Say which, so the total and the commands are no surprise.
+        var plan = LabInventory.Plan(answers, design: design);
+        var kept = plan.ToBuild
+            .Where(machine => !machine.SharedDisk && !LabDisks.FromIso(answers, plan, host, machine))
+            .GroupBy(machine => LabDisks.OwnReason(answers, machine))
+            .Select(group => group.Key + " (" + string.Join(", ", group.Select(machine => machine.Name)) + ")").ToList();
+        if (kept.Count == 0)
+            return;
+        var note = Muted("Still on their own disks: " + string.Join("; ", kept) + ".", 11.5);
+        note.Margin = new Thickness(2, 4, 0, 0);
+        note.TextWrapping = TextWrapping.Wrap;
+        AutomationProperties.SetAutomationId(note, "DiskOwnNote");
+        settings.Children.Add(note);
     }
 
     private Button EnvironmentChoiceCard(string title, string? badge, string summary, bool selected, string name, string automationId, string tip)
     {
         var top = new DockPanel();
-        var mark = SelectionMark(selected);
+        var mark = SelectionMark(selected, withHelp: true);
         DockPanel.SetDock(mark, Dock.Right);
         top.Children.Add(mark);
         var heading = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
@@ -428,16 +458,348 @@ public partial class MainWindow
         return SelectionCard(body, selected, name, automationId, title, (selected ? "Selected · " : "") + summary, tip);
     }
 
-    /// <summary>What a design builds, in a few words: the machines and the directory.</summary>
-    /// <summary>How many steps the guide plans for a design that is not a lab yet.</summary>
-    private int GuidedSteps(IReadOnlyDictionary<string, string> answers)
+    /// <summary>
+    /// Unified single-line API + Provider strip directly under the software / software-then-hardware / hardware cards:
+    /// [Modern KSP | Legacy CSP] (?)   [Editable Provider ComboBox]   [status tags] [? Details ▸]
+    /// </summary>
+    private Border BuildUnifiedApiAndProviderBar(
+        Catalog catalog,
+        IReadOnlyDictionary<string, string> answers,
+        string kspCanonical,
+        DesignerChange change)
     {
-        var preview = ProjectStore.Create("Preview", DateTimeOffset.Now);
-        foreach (var (id, value) in answers)
-            preview.Answers.Add(new Answer { QuestionId = id, Value = value, Provenance = "human", AnsweredAt = DateTimeOffset.Now });
-        return JourneyPlanner.Plan(_workspace.Journeys, preview).Count;
+        var api = LabKeyStorage.Api(answers);
+        var hasRsa = LabKeyStorage.HasRsa(answers);
+        var isCsp = api == LabKeyStorage.CspApi && hasRsa;
+        var isHsmSim = kspCanonical == LabKeyStorage.Custom && LabHsm.IsOn(answers);
+        var isTpm = !isCsp && !isHsmSim && (kspCanonical == LabKeyStorage.Custom && LabKeyStorage.IsPlatformCrypto(answers));
+        var mlDsaNote = kspCanonical == LabKeyStorage.Custom
+            ? LabKeyStorage.MlDsaInSoftwareNote(answers)
+            : (LabKeyStorage.IsQuasiHardware(answers) && LabHierarchies.All(answers).Any(item => item.IsMlDsa) && LabHierarchies.First(answers) is { IsMlDsa: false }
+                ? "The ML-DSA hierarchy stays on Microsoft Software Key Storage Provider (TPM/PIV hardware KSPs support RSA and ECDSA only). Classical hierarchies use software-then-hardware key protection."
+                : null);
+
+        // 1. Left cluster: segmented [Modern KSP | Legacy CSP] + (?) tooltip
+        var apiGroup = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var kspBtn = new Button
+        {
+            Name = "CryptoApi_ksp",
+            Content = "Modern KSP",
+            Style = Chip(api == LabKeyStorage.KspApi ? "ChipButtonPrimary" : "ChipButtonMuted"),
+            FontSize = 11.5,
+            Height = 28,
+            MinHeight = 28,
+            Padding = new Thickness(10, 0, 10, 0),
+            Margin = new Thickness(0, 0, 4, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            ToolTip = "Modern Windows Crypto API (CNG / CAPI2). Required for ECDSA and post-quantum ML-DSA, and recommended for RSA too."
+        };
+        AutomationProperties.SetAutomationId(kspBtn, "CryptoApi-ksp");
+        if (api != LabKeyStorage.KspApi)
+            kspBtn.Click += (_, _) => change(kspBtn.Name, before => LabDesigner.ApplyAnswer(catalog, before, LabKeyStorage.QuestionApi, LabKeyStorage.KspApi));
+
+        var cspBtn = new Button
+        {
+            Name = "CryptoApi_csp",
+            Content = "Legacy CSP",
+            Style = Chip(api == LabKeyStorage.CspApi ? "ChipButtonPrimary" : "ChipButtonMuted"),
+            FontSize = 11.5,
+            Height = 28,
+            MinHeight = 28,
+            Padding = new Thickness(10, 0, 10, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            IsEnabled = hasRsa,
+            ToolTip = hasRsa
+                ? "Legacy Windows Crypto API (CryptoAPI v1, RSA only). Pick it only for older RSA-only hardware with no CNG provider, for legacy apps, or to practice moving a CA from CSP to CNG. ECDSA and ML-DSA always stay on Modern KSP."
+                : "Disabled: this lab has no RSA CA. ECDSA and ML-DSA require Modern KSP (CNG)."
+        };
+        AutomationProperties.SetAutomationId(cspBtn, "CryptoApi-csp");
+        if (hasRsa && api != LabKeyStorage.CspApi)
+            cspBtn.Click += (_, _) => change(cspBtn.Name, before =>
+            {
+                var next = LabDesigner.ApplyAnswer(catalog, before, LabKeyStorage.QuestionApi, LabKeyStorage.CspApi);
+                return next.ContainsKey(LabKeyStorage.QuestionCspName)
+                    ? next
+                    : LabDesigner.ApplyAnswer(catalog, next, LabKeyStorage.QuestionCspName, LabKeyStorage.DefaultRsaCsp);
+            });
+
+        var helpPill = new Border
+        {
+            Width = 18,
+            Height = 18,
+            CornerRadius = new CornerRadius(9),
+            Background = Brushes.White,
+            BorderBrush = (Brush)FindResource("Line"),
+            BorderThickness = new Thickness(1),
+            Margin = new Thickness(6, 0, 10, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            ToolTip = "Modern KSP (CNG / CAPI2) is required for ECDSA and ML-DSA and recommended for RSA.\nLegacy CSP (CryptoAPI v1, RSA only) is only for older RSA-only hardware with no CNG provider, or to practice a migration.",
+            Child = new TextBlock
+            {
+                Text = "?",
+                FontSize = 10.5,
+                FontWeight = FontWeights.Bold,
+                Foreground = (Brush)FindResource("Muted"),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+        apiGroup.Children.Add(kspBtn);
+        apiGroup.Children.Add(cspBtn);
+        apiGroup.Children.Add(helpPill);
+
+        // 2. Provider dropdown (editable ComboBox surfacing the full 130-entry CspKspCatalog,
+        //    including RSA-only CSPs with clear compatibility labeling when ECDSA/ML-DSA is active)
+        string currentProvider;
+        string? targetQuestionId;
+        var providerItems = new List<(string Name, string Display, bool IsRsaOnlyCsp)>();
+        bool editable;
+        string providerAutoId;
+
+        var hierarchies = LabHierarchies.All(answers);
+        var hasEcdsaOrMlDsa = hierarchies.Any(h => !string.Equals(h.Family, "rsa", StringComparison.OrdinalIgnoreCase));
+        var catalogEntries = CspKspCatalog.Providers
+            .OrderByDescending(p => p.IsCurrent)
+            .ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var catalogKsps = catalogEntries.Where(p => string.Equals(p.Type, "KSP", StringComparison.OrdinalIgnoreCase)).ToList();
+        var catalogCsps = catalogEntries.Where(p => string.Equals(p.Type, "CSP", StringComparison.OrdinalIgnoreCase)).ToList();
+
+        void AddProviderItem(string name, string? suffix = null, bool isRsaOnlyCsp = false)
+        {
+            if (providerItems.Any(item => string.Equals(item.Name, name, StringComparison.OrdinalIgnoreCase)))
+                return;
+            var display = string.IsNullOrEmpty(suffix) ? name : $"{name}  [{suffix}]";
+            providerItems.Add((name, display, isRsaOnlyCsp));
+        }
+
+        if (isCsp)
+        {
+            targetQuestionId = LabKeyStorage.QuestionCspName;
+            foreach (var name in LabKeyStorage.RsaCspChoices())
+                AddProviderItem(name, "CSP · RSA only", isRsaOnlyCsp: true);
+            foreach (var p in catalogCsps)
+                AddProviderItem(p.Name, $"{p.Vendor} · CSP · RSA only" + (p.IsCurrent ? "" : " · Legacy"), isRsaOnlyCsp: true);
+            currentProvider = answers.TryGetValue(LabKeyStorage.QuestionCspName, out var c) && !string.IsNullOrWhiteSpace(c)
+                ? c : LabKeyStorage.DefaultRsaCsp;
+            editable = true;
+            providerAutoId = "DesignerCspCatalog";
+        }
+        else if (kspCanonical == LabKeyStorage.Software)
+        {
+            targetQuestionId = null;
+            AddProviderItem(LabKeyStorage.SoftwareName);
+            currentProvider = LabKeyStorage.SoftwareName;
+            editable = false;
+            providerAutoId = "DesignerProviderDropdown";
+        }
+        else if (kspCanonical == LabKeyStorage.QuasiHardware)
+        {
+            targetQuestionId = null;
+            AddProviderItem(LabKeyStorage.TpmName, "vTPM · Default");
+            AddProviderItem(LabKeyStorage.SmartCardName, "Smart Card / PIV");
+            currentProvider = LabKeyStorage.TpmName;
+            editable = false;
+            providerAutoId = "DesignerProviderDropdown";
+        }
+        else if (isHsmSim)
+        {
+            targetQuestionId = null;
+            AddProviderItem(LabHsm.ProviderName, "HSM Simulator");
+            currentProvider = LabHsm.ProviderName;
+            editable = false;
+            providerAutoId = "HsmSimulatorProviderNote";
+        }
+        else
+        {
+            targetQuestionId = LabKeyStorage.QuestionName;
+            AddProviderItem(LabKeyStorage.TpmName, "vTPM · Default");
+            AddProviderItem(LabKeyStorage.SmartCardName, "Smart Card / PIV");
+            foreach (var p in catalogKsps)
+                AddProviderItem(p.Name, $"{p.Vendor} · KSP" + (p.IsCurrent ? "" : " · Legacy"), isRsaOnlyCsp: false);
+            foreach (var p in catalogCsps)
+                AddProviderItem(p.Name, $"{p.Vendor} · CSP · RSA only" + (hasEcdsaOrMlDsa ? ", so not for ECDSA or ML-DSA" : ""), isRsaOnlyCsp: true);
+            foreach (var name in LabKeyStorage.RsaCspChoices())
+                AddProviderItem(name, "Microsoft · CSP · RSA only" + (hasEcdsaOrMlDsa ? ", so not for ECDSA or ML-DSA" : ""), isRsaOnlyCsp: true);
+            currentProvider = LabKeyStorage.Name(answers) ?? LabKeyStorage.TpmName;
+            editable = true;
+            providerAutoId = "DesignerHardwareProviderNote";
+        }
+
+        // Check if the currently selected provider is an RSA-only CSP while ECDSA or ML-DSA is in the design.
+        var selectedCatalogEntry = CspKspCatalog.Find(currentProvider);
+        var selectedIsCsp = isCsp
+            || (selectedCatalogEntry is not null && string.Equals(selectedCatalogEntry.Type, "CSP", StringComparison.OrdinalIgnoreCase))
+            || LabKeyStorage.RsaCspChoices().Any(c => string.Equals(c, currentProvider, StringComparison.OrdinalIgnoreCase));
+        var rsaOnlyConflict = selectedIsCsp && hasEcdsaOrMlDsa;
+
+        var picker = new ComboBox
+        {
+            MinWidth = 280,
+            MaxWidth = 420,
+            Height = 28,
+            IsEditable = editable,
+            IsTextSearchEnabled = true,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0),
+            ToolTip = editable
+                ? $"All {CspKspCatalog.Providers.Count} catalog KSPs and RSA-only CSPs are listed. Pick one, or type a name from certutil -csplist."
+                : "Pre-selected from your Key protection mode above."
+        };
+        AutomationProperties.SetAutomationId(picker, providerAutoId);
+        foreach (var item in providerItems)
+            picker.Items.Add(item.Display);
+        var matchIdx = providerItems.FindIndex(item => string.Equals(item.Name, currentProvider, StringComparison.OrdinalIgnoreCase));
+        if (matchIdx < 0)
+        {
+            providerItems.Insert(0, (currentProvider, currentProvider, selectedIsCsp));
+            picker.Items.Insert(0, currentProvider);
+            matchIdx = 0;
+        }
+        picker.SelectedIndex = matchIdx;
+        picker.Text = currentProvider;
+
+        if (targetQuestionId is not null)
+        {
+            var qId = targetQuestionId;
+            string ExtractProviderName(string raw)
+            {
+                var trimmed = raw.Trim();
+                var byDisplay = providerItems.FirstOrDefault(item => string.Equals(item.Display, trimmed, StringComparison.OrdinalIgnoreCase));
+                if (!string.IsNullOrEmpty(byDisplay.Name))
+                    return byDisplay.Name;
+                var bracket = trimmed.IndexOf("  [", StringComparison.Ordinal);
+                return bracket > 0 ? trimmed[..bracket].Trim() : trimmed;
+            }
+            void CommitProvider(string raw)
+            {
+                var name = ExtractProviderName(raw);
+                if (name.Length == 0 || string.Equals(name, currentProvider, StringComparison.Ordinal))
+                    return;
+                change(providerAutoId, before => LabDesigner.ApplyAnswer(catalog, before, qId, name));
+            }
+            picker.SelectionChanged += (_, _) =>
+            {
+                if (picker.SelectedIndex >= 0 && picker.SelectedIndex < providerItems.Count)
+                    CommitProvider(providerItems[picker.SelectedIndex].Name);
+            };
+            if (editable)
+            {
+                picker.LostFocus += (_, _) => CommitProvider(picker.Text);
+                picker.KeyDown += (_, e) =>
+                {
+                    if (e.Key == System.Windows.Input.Key.Enter)
+                        CommitProvider(picker.Text);
+                };
+            }
+        }
+
+        // 3. Collapsible details + compact tags (auto-expands if there is an RSA-only CSP conflict)
+        var detailParagraphs = new List<string>();
+        if (rsaOnlyConflict)
+        {
+            var nonRsa = string.Join(" / ", hierarchies.Where(h => !string.Equals(h.Family, "rsa", StringComparison.OrdinalIgnoreCase)).Select(h => h.FamilyTitle));
+            detailParagraphs.Add(
+                $"Incompatible with {nonRsa}: '{currentProvider}' is a Legacy CryptoAPI CSP (RSA only) and cannot hold {nonRsa} CA keys. "
+                + $"Choose a Modern CNG KSP from the dropdown instead, or uncheck {nonRsa} under Cryptography above.");
+        }
+        if (isHsmSim)
+            detailParagraphs.Add("Provider set by the Enterprise HSM simulator. LAB-HSM01 holds the online CAs' keys; an offline root gets its own simulator. Scored as software because the simulator has no physical protection.");
+        else if (isTpm)
+            detailParagraphs.Add(LabKeyStorage.PlatformCryptoDisclaimer + " You can pick any of the " + CspKspCatalog.Providers.Count + " catalog providers right in the dropdown above, or enable the Utimaco HSM simulator in Foundation → Configure the lab.");
+        else if (isCsp)
+            detailParagraphs.Add("Legacy RSA CSP applies to RSA CAs only. Any ECDSA or ML-DSA hierarchy stays on Modern KSP (CNG).");
+        else if (kspCanonical == LabKeyStorage.QuasiHardware)
+            detailParagraphs.Add("Software-then-hardware generates classical CA keys in software for an offline ceremony backup, then binds them into vTPM / Smart Card hardware via certutil -repairstore.");
+        else if (kspCanonical == LabKeyStorage.Custom)
+            detailParagraphs.Add("Hardware mints CA keys directly inside '" + currentProvider + "'. All " + CspKspCatalog.Providers.Count + " catalog providers (KSPs and RSA-only CSPs) are available in the dropdown above.");
+        else
+            detailParagraphs.Add("Software keeps CA keys in Microsoft Software Key Storage Provider (online Issuing CAs take a -10 point posture deduction).");
+        if (mlDsaNote is not null)
+            detailParagraphs.Add(mlDsaNote);
+
+        var expanded = rsaOnlyConflict;
+        var detailPanel = new StackPanel { Visibility = expanded ? Visibility.Visible : Visibility.Collapsed, Margin = new Thickness(0, 6, 0, 0) };
+        for (var idx = 0; idx < detailParagraphs.Count; idx++)
+        {
+            var isConflictLine = rsaOnlyConflict && idx == 0;
+            detailPanel.Children.Add(new TextBlock
+            {
+                Text = detailParagraphs[idx],
+                FontSize = 11.5,
+                FontWeight = isConflictLine ? FontWeights.SemiBold : FontWeights.Normal,
+                Foreground = isConflictLine ? Freeze("#991B1B") : (Brush)FindResource("Muted"),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 2, 0, 2)
+            });
+        }
+        if (isHsmSim)
+        {
+            var hsmOff = new Button
+            {
+                Content = "Turn off HSM simulator & name another provider",
+                Style = Chip("ChipButtonMuted"),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Margin = new Thickness(0, 4, 0, 0)
+            };
+            AutomationProperties.SetAutomationId(hsmOff, "HsmSimulatorOff");
+            hsmOff.Click += (_, _) => change("HsmSimulatorOff", before => LabDesigner.SetCapability(catalog, before, LabDesigner.HsmSimulator, false));
+            detailPanel.Children.Add(hsmOff);
+        }
+
+        var toggleBtn = new Button
+        {
+            Content = expanded ? "? Hide  \u25BE" : "? Details  \u25B8",
+            Style = Chip("ChipButtonMuted"),
+            FontSize = 11,
+            Padding = new Thickness(8, 3, 8, 3),
+            VerticalAlignment = VerticalAlignment.Center,
+            ToolTip = string.Join("\n\n", detailParagraphs)
+        };
+        toggleBtn.Click += (_, _) =>
+        {
+            expanded = !expanded;
+            detailPanel.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+            toggleBtn.Content = expanded ? "? Hide  \u25BE" : "? Details  \u25B8";
+        };
+
+        var rightCluster = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        if (rsaOnlyConflict)
+            rightCluster.Children.Add(Pill("RSA only · remove ECC/PQC or pick KSP", Freeze("#FEE2E2"), Freeze("#991B1B")));
+        else if (isTpm)
+            rightCluster.Children.Add(Pill("Non-recoverable key", Freeze("#FEF3C7"), Freeze("#92400E")));
+        if (mlDsaNote is not null)
+            rightCluster.Children.Add(Pill("ML-DSA in software", Freeze("#F1F5F9"), (Brush)FindResource("Muted")));
+        toggleBtn.Margin = new Thickness(6, 0, 0, 0);
+        rightCluster.Children.Add(toggleBtn);
+
+        var topRow = new DockPanel { LastChildFill = true };
+        DockPanel.SetDock(apiGroup, Dock.Left);
+        DockPanel.SetDock(rightCluster, Dock.Right);
+        topRow.Children.Add(apiGroup);
+        topRow.Children.Add(rightCluster);
+        topRow.Children.Add(picker);
+
+        var outerStack = new StackPanel();
+        outerStack.Children.Add(topRow);
+        outerStack.Children.Add(detailPanel);
+
+        return new Border
+        {
+            Background = Freeze("#F8FAFC"),
+            BorderBrush = (Brush)FindResource("Line"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(10, 6, 10, 6),
+            Margin = new Thickness(0, 8, 0, 2),
+            Child = outerStack
+        };
     }
 
+    /// <summary>What a design builds, in a few words: the machines and the directory.</summary>
     private static string Builds(IReadOnlyDictionary<string, string> answers)
     {
         var machines = LabInventory.Plan(answers).ToBuild.Count;
@@ -489,8 +851,9 @@ public partial class MainWindow
     }
 
     /// <summary>A round mark in a card's corner: filled with a check when the card is the choice.</summary>
-    private Border SelectionMark(bool selected) => new()
+    private Border SelectionMark(bool selected, bool withHelp = false) => new()
     {
+        Margin = new Thickness(withHelp ? 28 : 0, 0, 0, 0),
         Width = 20,
         Height = 20,
         CornerRadius = new CornerRadius(10),
@@ -529,40 +892,37 @@ public partial class MainWindow
     private Button ArchitectureCard(LabArchitecture item, bool selected, string builds)
     {
         var top = new DockPanel();
-        var mark = SelectionMark(selected);
+        var mark = SelectionMark(selected, withHelp: true);
         DockPanel.SetDock(mark, Dock.Right);
         top.Children.Add(mark);
-        top.Children.Add(HierarchyDiagram(item));
-
-        var title = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 2) };
-        title.Children.Add(new TextBlock { Text = item.Title, FontWeight = FontWeights.SemiBold, FontSize = 15, VerticalAlignment = VerticalAlignment.Center });
-        if (item.Id == LabPresets.Standard)
-            title.Children.Add(Pill("Recommended", StepBadge, TealInk));
-
+        var title = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+        title.Children.Add(new TextBlock { Text = item.Title, FontWeight = FontWeights.SemiBold, FontSize = 15 });
+        if (item.Id == LabPresets.Standard) title.Children.Add(Pill("Recommended", StepBadge, TealInk));
+        top.Children.Add(title);
         var body = new StackPanel();
         body.Children.Add(top);
-        body.Children.Add(title);
-        body.Children.Add(new TextBlock { Text = item.Summary, TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = (Brush)FindResource("Muted") });
-        body.Children.Add(new TextBlock
+        var detail = item.Id switch
         {
-            Text = builds,
-            FontSize = 11.5,
-            Margin = new Thickness(0, 4, 0, 0),
-            Foreground = selected ? TealInk : PendingInk,
-            FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal
-        });
+            LabPresets.SingleTier => "Online root · No Active Directory",
+            LabPresets.Ceremony => "Offline root only · Rehearsal",
+            LabPresets.Standard => "Offline root · Enterprise issuer",
+            _ => "Offline root · Hardware keys"
+        };
+        var description = Muted(detail, 12.5);
+        description.Margin = new Thickness(0, 4, 0, 0);
+        body.Children.Add(description);
         return SelectionCard(body, selected, "Architecture_" + item.Id.Replace('-', '_'), "Architecture-" + item.Id, item.Title,
-            (selected ? "Selected · " : "") + builds, item.Teaches);
+            (selected ? "Selected · " : "") + builds, item.Summary + " " + item.Teaches);
     }
 
     private Button CryptoCard(LabCryptoFamily family, bool selected, string key, string? role = null)
     {
         var (tag, needs) = CryptoFacts(family.Id);
         var top = new DockPanel();
-        var mark = SelectionMark(selected);
+        var mark = SelectionMark(selected, withHelp: true);
         DockPanel.SetDock(mark, Dock.Right);
         top.Children.Add(mark);
-        var title = new StackPanel { Orientation = Orientation.Horizontal };
+        var title = new WrapPanel();
         title.Children.Add(new TextBlock { Text = family.Title, FontWeight = FontWeights.SemiBold, FontSize = 16, VerticalAlignment = VerticalAlignment.Center });
         title.Children.Add(Pill(tag, family.Id == "pqc" ? StepBadge : PendingFill, family.Id == "pqc" ? TealInk : PendingInk));
         if (role is not null)
@@ -579,31 +939,6 @@ public partial class MainWindow
         var place = role == "Primary" || (selected && role is null) ? "Selected · " : role == "Also" ? "Also · " : "";
         return SelectionCard(body, selected, "Crypto_" + family.Id, "Crypto-" + family.Id, family.Title,
             place + key + " · " + needs, family.Summary);
-    }
-
-    /// <summary>The hierarchy as small boxes on one line, from the root to the CA that issues.</summary>
-    private FrameworkElement HierarchyDiagram(LabArchitecture item)
-    {
-        var diagram = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center };
-        for (var index = 0; index < item.Levels.Count; index++)
-        {
-            if (index > 0)
-                diagram.Children.Add(new System.Windows.Shapes.Rectangle { Width = 12, Height = 2, Fill = LineDone, VerticalAlignment = VerticalAlignment.Center });
-            foreach (var name in item.Levels[index])
-            {
-                diagram.Children.Add(new Border
-                {
-                    Background = StepBadge,
-                    BorderBrush = LineDone,
-                    BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(6),
-                    Padding = new Thickness(7, 2, 7, 2),
-                    Child = new TextBlock { Text = name, FontSize = 11, Foreground = TealInk }
-                });
-            }
-        }
-
-        return diagram;
     }
 
     /// <summary>The one line the key family needs said: ML-DSA is here to learn on, not a production recommendation.</summary>
@@ -650,45 +985,28 @@ public partial class MainWindow
         }
 
         panel.Children.Add(SectionHeading("Capabilities and exercises", "Optional parts of the lab. Each adds machines, script lines or guide steps.", reset, first: true));
-        // The design groups fill three columns, each group under the shortest one. The use cases get their own
-        // full-width row of three, so a long group does not stretch the others.
-        var groups = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, -12, 0) };
-        var columns = Enumerable.Range(0, 3).Select(_ => new StackPanel { Margin = new Thickness(0, 0, 12, 0) }).ToList();
-        var heights = new int[3];
-        foreach (var column in columns)
-            groups.Children.Add(column);
-        Border Row(CapabilityStatus status) => CapabilityRow(status, on => change("Capability_" + status.Capability.Id.Replace('-', '_'),
-            before => LabDesigner.SetCapability(catalog, before, status.Capability.Id, on)));
-        TextBlock GroupHeading(string text, double top) => new()
+        foreach (var group in LabDesigner.Status(catalog, answers)
+            .Where(s => s.Capability.Id != LabDesigner.HsmSimulator || s.On || !LabHierarchies.AnyMlDsa(answers) || LabHierarchies.All(answers).Any(h => !h.IsMlDsa))
+            .GroupBy(s => s.Capability.Group))
         {
-            Text = text.ToUpperInvariant(),
-            FontSize = 11,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = (Brush)FindResource("Muted"),
-            Margin = new Thickness(2, top, 0, 4)
-        };
-
-        var statuses = LabDesigner.Status(catalog, answers);
-        foreach (var group in statuses.Where(item => item.Capability.Group != LabDesigner.UseCaseGroup).GroupBy(item => item.Capability.Group))
-        {
-            var index = Array.IndexOf(heights, heights.Min());
-            columns[index].Children.Add(GroupHeading(group.Key, heights[index] == 0 ? 0 : 8));
+            var rows = new StackPanel { Margin = new Thickness(12, 4, 0, 8) };
             foreach (var status in group)
-                columns[index].Children.Add(Row(status));
-            heights[index] += group.Count() + 1;
+                rows.Children.Add(CapabilityRow(status, on => change("Capability_" + status.Capability.Id.Replace('-', '_'),
+                    before => LabDesigner.SetCapability(catalog, before, status.Capability.Id, on))));
+            var active = group.Count(s => s.On);
+            var section = new Expander
+            {
+                Header = new TextBlock { Text = $"{group.Key}    ·    {active} of {group.Count()} enabled",
+                    FontWeight = FontWeights.SemiBold, FontSize = 13, Margin = new Thickness(4, 6, 0, 6) },
+                Content = rows,
+                IsExpanded = _openCapabilityGroups.Contains(group.Key)
+            };
+            AutomationProperties.SetAutomationId(section, "CapabilityGroup-" + group.Key);
+            section.Expanded += (_, _) => _openCapabilityGroups.Add(group.Key);
+            section.Collapsed += (_, _) => _openCapabilityGroups.Remove(group.Key);
+            panel.Children.Add(new Border { Child = section, BorderBrush = (Brush)FindResource("Line"),
+                BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(4) });
         }
-
-        panel.Children.Add(groups);
-        var useCaseRows = statuses.Where(item => item.Capability.Group == LabDesigner.UseCaseGroup).ToList();
-        if (useCaseRows.Count > 0)
-        {
-            panel.Children.Add(GroupHeading(LabDesigner.UseCaseGroup, 8));
-            var grid = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, -12, 0) };
-            foreach (var status in useCaseRows)
-                grid.Children.Add(new ContentControl { Content = Row(status), Margin = new Thickness(0, 0, 12, 0) });
-            panel.Children.Add(grid);
-        }
-
         return panel;
     }
 
@@ -841,6 +1159,7 @@ public partial class MainWindow
     {
         var host = DesignerSummaryHost;
         host.Children.Clear();
+        DesignerActions.Children.Clear();
         var catalog = _workspace.Catalog;
         var architecture = LabDesigner.Architecture(answers);
 
@@ -861,26 +1180,36 @@ public partial class MainWindow
         AutomationProperties.SetAutomationId(keyLine, "SummaryKey");
         headline.Children.Add(keyLine);
 
-        var hierarchies = HierarchyCallout(answers, "SummaryHierarchies");
-        var plan = LabInventory.Plan(answers);
-        var names = string.Join(", ", plan.ToBuild.Select(machine => machine.Name));
-        var facts = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 0) };
+        var paths = LabHierarchies.All(answers);
+        if (paths.Count > 1)
+        {
+            var count = Muted($"  ·  {paths.Count} PKI hierarchies", 13);
+            AutomationProperties.SetAutomationId(count, "SummaryHierarchies");
+            count.VerticalAlignment = VerticalAlignment.Center;
+            count.ToolTip = string.Join(" · ", paths.Select(p => p.FamilyTitle + (p.IsPrimary ? " primary" : "") + " on " + p.RootHost + " and " + p.IssuingHost));
+            AutomationProperties.SetHelpText(count, (string)count.ToolTip);
+            headline.Children.Add(count);
+        }
+        var planned = PlanFor(answers);
+        var names = string.Join(", ", planned.Machines.ToBuild.Select(machine => machine.Name));
+        var facts = new WrapPanel { Margin = new Thickness(0, 3, 0, 0) };
         var machines = Muted(Builds(answers), 13);
         machines.ToolTip = names;
         AutomationProperties.SetAutomationId(machines, "SummaryMachines");
         AutomationProperties.SetHelpText(machines, names);
         facts.Children.Add(machines);
-        var steps = GuidedSteps(answers);
-        var stepLine = Muted(" · " + LabKeyStorage.ModeInfo(LabKeyStorage.Choice(answers)).ShortTitle
-            + " · " + LabEnvironment.HostingInfo(LabEnvironment.Hosting(answers)).ShortTitle
-            + " · " + LabEnvironment.ConnectivityInfo(LabEnvironment.Connectivity(answers)).ShortTitle
-            + " · " + steps + " guided steps", 12.5);
+        var stepLine = Muted(" · " + StorageSummary(answers) + " · " + planned.Steps + " guided steps", 12.5);
         AutomationProperties.SetAutomationId(stepLine, "SummarySteps");
         facts.Children.Add(stepLine);
 
-        var problems = LabDesigner.Problems(answers).ToList();
-        if (LabDesigner.Crypto(answers) is null)
-            problems.Add("Choose a key family.");
+        var problems = LabSetup.Problems(answers, KeysFor(answers, true));
+        FitPlan();
+        if (_setupPage is { } page)
+        {
+            RenderPlanPanel(answers, planned);
+            SetupFooter(page, answers, change, problems, facts, planned);
+            return;
+        }
         var go = new Button
         {
             Content = "Continue  ›",
@@ -899,20 +1228,18 @@ public partial class MainWindow
         top.Children.Add(go);
         var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         left.Children.Add(headline);
-        if (hierarchies is not null)
-            left.Children.Add(hierarchies);
         left.Children.Add(facts);
         top.Children.Add(left);
-        host.Children.Add(top);
+        DesignerActions.Children.Add(top);
 
         foreach (var problem in problems)
         {
-            var text = new TextBlock { Text = problem, TextWrapping = TextWrapping.Wrap, Style = (Style)FindResource("ErrorText"), Margin = new Thickness(0, 6, 0, 0) };
+            var text = new TextBlock { Text = problem.Text, TextWrapping = TextWrapping.Wrap, Style = (Style)FindResource("ErrorText"), Margin = new Thickness(0, 6, 0, 0) };
             AutomationProperties.SetAutomationId(text, "SummaryProblem");
             host.Children.Add(text);
         }
 
-        host.Children.Add(new Border { Height = 1, Background = (Brush)FindResource("Line"), Margin = new Thickness(0, 8, 0, 6) });
+
         var customize = new Button
         {
             Content = _customizeOpen ? "Hide options  ▴" : "Customize lab  ▾",
@@ -930,35 +1257,84 @@ public partial class MainWindow
             RenderStartDesigner();
         };
 
-        var includes = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
-        includes.Children.Add(new TextBlock
-        {
-            Text = "INCLUDES",
-            FontSize = 11,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = (Brush)FindResource("Muted"),
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 10, 0)
-        });
-        var statuses = LabDesigner.Status(catalog, answers);
-        var shown = statuses.Where(item => item.On || item.State == CapabilityState.Declined).ToList();
-        if (shown.Count == 0)
-            includes.Children.Add(Muted("No optional capabilities", 12));
-        foreach (var status in shown)
-            includes.Children.Add(CapabilityTag(status));
-
-        var row = new DockPanel();
         DockPanel.SetDock(customize, Dock.Right);
-        row.Children.Add(customize);
-        row.Children.Add(includes);
-        host.Children.Add(row);
+        customize.Margin = new Thickness(8, 0, 8, 0);
+        top.Children.Insert(1, customize);
 
         if (_customizeOpen)
         {
+            var includes = new WrapPanel();
+            foreach (var status in LabDesigner.Status(catalog, answers).Where(s => s.On || s.State == CapabilityState.Declined))
+                includes.Children.Add(CapabilityTag(status));
+            host.Children.Add(includes);
+            host.Children.Add(BuildReadinessStrip(answers, RenderStartDesigner, compact: true, automationPrefix: "DesignerReadiness"));
             var panel = CapabilityPanel(answers, change);
             panel.Margin = new Thickness(0, 14, 0, 0);
             host.Children.Add(panel);
+
+            if (LabDesigner.Has(LabDesigner.PkiAlerts, answers))
+                host.Children.Add(BuildAlertDeliveryStrip(answers, change));
         }
+    }
+
+    /// <summary>Compact alert-delivery selector shown under Customize lab whenever PKI alerts are enabled.</summary>
+    private Border BuildAlertDeliveryStrip(
+        IReadOnlyDictionary<string, string> answers,
+        DesignerChange change)
+    {
+        var current = LabPkiAlerts.Option(answers);
+        var wrap = new WrapPanel { Margin = new Thickness(0, 6, 0, 4) };
+        foreach (var opt in LabPkiAlerts.AllOptions)
+        {
+            var selected = opt.Id == current.Id;
+            var btn = new Button
+            {
+                Content = opt.Title,
+                Style = Chip(selected ? "ChipButtonPrimary" : "ChipButtonMuted"),
+                Padding = new Thickness(10, 4, 10, 4),
+                Margin = new Thickness(0, 0, 6, 4),
+                ToolTip = opt.Summary + "\nNetwork: " + opt.NetworkPrerequisite + "\nAuth: " + opt.AuthPrerequisite
+            };
+            AutomationProperties.SetAutomationId(btn, "AlertDelivery-" + opt.Id);
+            btn.Click += (_, _) =>
+            {
+                change("AlertDelivery-" + opt.Id, currentAnswers => new Dictionary<string, string>(currentAnswers, StringComparer.Ordinal)
+                {
+                    [LabPkiAlerts.QuestionDelivery] = opt.Id
+                });
+            };
+            wrap.Children.Add(btn);
+        }
+
+        var detail = new TextBlock
+        {
+            Text = $"{current.Badge} · {current.SecurityTradeoff} ({current.NetworkPrerequisite})",
+            FontSize = 11.5,
+            Foreground = current.NeedsCaDirectEgress ? Freeze("#991B1B") : (Brush)FindResource("Muted"),
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 2, 0, 0)
+        };
+
+        var stack = new StackPanel();
+        stack.Children.Add(new TextBlock
+        {
+            Text = "PKI alert delivery architecture",
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold
+        });
+        stack.Children.Add(wrap);
+        stack.Children.Add(detail);
+
+        return new Border
+        {
+            Background = Freeze("#F8FAFC"),
+            BorderBrush = (Brush)FindResource("Line"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(12, 8, 12, 8),
+            Margin = new Thickness(0, 10, 0, 0),
+            Child = stack
+        };
     }
 
     /// <summary>A capability in the summary: teal when on, amber and struck through when the person turned a recommendation off.</summary>
@@ -995,7 +1371,7 @@ public partial class MainWindow
         var title = scenario?.ShortTitle ?? LabDesigner.Title(architecture);
         _pendingDesign = new Dictionary<string, string>(_startDesign, StringComparer.Ordinal);
         ChosenPresetTitle.Text = scenario?.Title ?? title + " lab";
-        var machines = LabInventory.Plan(_startDesign).ToBuild.Select(machine => machine.Name);
+        var machines = LabInventory.Plan(_startDesign, design: KeysFor(_startDesign, true)).ToBuild.Select(machine => machine.Name);
         var forUseCases = LabAdvisor.Chosen(_startDesign) is { Count: > 0 } chosen ? "For " + LabAdvisor.Titles(chosen) + ". " : "";
         ChosenPresetSummary.Text = forUseCases + LabDesigner.Describe(_workspace.Catalog, _startDesign) + ". " + LabDesigner.ArchitectureInfo(architecture).Teaches
             + " Machines: " + string.Join(", ", machines) + ".";

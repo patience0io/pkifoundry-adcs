@@ -15,9 +15,6 @@ namespace PkiFoundryAdcs.Desktop;
 /// </summary>
 public partial class MainWindow
 {
-    /// <summary>The ready-made lab the naming page came from, so Back returns to it; null for the designer.</summary>
-    private string? _scenarioShown;
-
     /// <summary>The ready-made labs in one row on a wide window, two by two on a laptop, one per row on a narrow one.</summary>
     private int _homeColumns = 4;
 
@@ -34,6 +31,11 @@ public partial class MainWindow
         StartHeader.Visibility = header ? Visibility.Visible : Visibility.Collapsed;
         foreach (var panel in new UIElement[] { WelcomePanel, AssessPanel, HomePanel, ScenarioPanel, DiscoverPanel, LabsPanel, NamePanel, OpenPanel })
             panel.Visibility = panel == page ? Visibility.Visible : Visibility.Collapsed;
+        DesignNotesButton.Visibility = page == LabsPanel ? Visibility.Visible : Visibility.Collapsed;
+        if (page == LabsPanel)
+            RefreshNotes();
+        else
+            ShowNotes(false);
         HomeButton.Visibility = page == WelcomePanel ? Visibility.Collapsed : Visibility.Visible;
         StartError.Text = "";
     }
@@ -46,9 +48,11 @@ public partial class MainWindow
 
     private void ShowHome()
     {
+        _setupPage = null;
+        _returnPage = SetupPage.Goal;
+        _knownDomain = null;
         ShowStartPage(HomePanel, header: true);
         _pendingDesign = null;
-        _scenarioShown = null;
         _homeColumns = HomeColumns();
         RenderHome();
         UpdateOpenLabsButton();
@@ -80,9 +84,8 @@ public partial class MainWindow
     {
         var host = HomeHost;
         host.Children.Clear();
-        host.Children.Add(new TextBlock { Text = "What would you like to do?", FontSize = 20, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 6, 0, 0) });
-        var intro = Muted("Explore PKI with a ready-made lab, or design one around what it should do. Every design stays yours to change. "
-            + "Foundry writes the scripts and guides; you review them and run them in an isolated lab.", 12.5);
+        host.Children.Add(new TextBlock { Text = "What would you like to explore?", FontSize = 20, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 6, 0, 0) });
+        var intro = Muted("Choose a starting point. Preview the requirements, then tailor the design with guided setup or the advanced designer.", 12.5);
         intro.Margin = new Thickness(0, 1, 0, 8);
         host.Children.Add(intro);
 
@@ -115,18 +118,25 @@ public partial class MainWindow
             });
         }
 
-        host.Children.Add(HomeHeading("Explore PKI",
-            "A ready-made lab with sensible defaults. Each one says what it teaches, what it builds, and what to know first.", null));
-        var tiles = new UniformGrid { Columns = _homeColumns, Margin = new Thickness(0, 0, -10, 2) };
-        foreach (var scenario in LabScenarios.All)
-            tiles.Children.Add(ScenarioTile(scenario));
-        host.Children.Add(tiles);
+        void Track(string title, string caption, params string[] ids)
+        {
+            host.Children.Add(new TextBlock { Text = title, FontSize = 16, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 7, 0, 0) });
+            var hint = Muted(caption, 12.5);
+            hint.Margin = new Thickness(0, 1, 0, 6);
+            host.Children.Add(hint);
+            var tiles = new UniformGrid { Columns = _homeColumns == 1 ? 1 : ids.Length, Margin = new Thickness(0, 0, -10, 2) };
+            foreach (var id in ids) tiles.Children.Add(ExperimentTile(id));
+            host.Children.Add(tiles);
+        }
+        Track("Explore post-quantum PKI", "Start with one workgroup server or rehearse enterprise issuance with a separate offline root.",
+            LabScenarios.FirstCa, LabScenarios.IntegratedPqc, LabScenarios.HardenedPqc);
+        Track("Explore enterprise PKI", "Rehearse a root key ceremony alone or with your team, start with enrollment, or practice the full operational workflow.",
+            LabScenarios.RootCeremony, LabScenarios.Directory, LabScenarios.Enterprise, LabScenarios.Hardened);
 
-        host.Children.Add(HomeHeading("Design my lab",
-            "Start from what the lab should let you do, such as smart card logon or SCEP, and Foundry recommends the CA design. Or choose the architecture and key family yourself.", null));
+        host.Children.Add(HomeHeading("Have a different goal?", null, null));
         var useCases = new Button
         {
-            Content = "Choose use cases  ›",
+            Content = "Combine use cases  ›",
             Style = Chip("ChipButtonPrimary"),
             FontSize = 14,
             Padding = new Thickness(16, 6, 16, 6),
@@ -134,7 +144,13 @@ public partial class MainWindow
             ToolTip = "Choose what the lab should let you do. Foundry recommends the hierarchy and key families."
         };
         AutomationProperties.SetAutomationId(useCases, "HomeUseCases");
-        useCases.Click += (_, _) => ShowDiscover();
+        useCases.Click += (_, _) =>
+        {
+            _useCases.Clear();
+            _startDesign = null;
+            _startingKeys = null;
+            ShowDiscover();
+        };
         var designer = new Button
         {
             Content = "Go straight to the designer",
@@ -147,7 +163,10 @@ public partial class MainWindow
         {
             // Like Skip on the discovery screen: a design made from use cases or a ready-made lab starts over by hand.
             if (_startDesign is null || LabAdvisor.Chosen(_startDesign).Count > 0)
+            {
+                _startingKeys = null;
                 _startDesign = NewDesign();
+            }
             ShowLabs();
         };
         var buttons = new WrapPanel { Margin = new Thickness(0, 2, 0, 0) };
@@ -264,21 +283,26 @@ public partial class MainWindow
     private WrapPanel ScenarioTraitRow(IReadOnlyDictionary<string, string> design)
     {
         var row = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
-        var tier = LabDesigner.Architecture(design) == LabPresets.SingleTier ? "1 tier" : "2 tiers";
-        row.Children.Add(TraitTag("\uE81E", tier, tier == "1 tier"
+        var tier = LabDesigner.Architecture(design) is LabPresets.SingleTier or LabPresets.Ceremony ? "1 tier" : "2 tiers";
+        row.Children.Add(TraitTag("\uE81E", LabRootCeremony.IsOn(design) ? "Root only" : tier, LabRootCeremony.IsOn(design)
+            ? "One offline root. It signs a sample request, and there is no issuing CA."
+            : tier == "1 tier"
             ? "One CA. The root is online and issues certificates itself."
             : "An offline root and an enterprise issuing CA."));
-        var key = LabKeyStorage.Choice(design) switch
+        var key = LabDesigner.Architecture(design) == LabPresets.Hardened && LabHierarchies.AnyMlDsa(design)
+            ? ("HSM KSP required", "Choose an ML-DSA capable hardware provider for each CA.") : LabKeyStorage.Choice(design) switch
         {
-            LabKeyStorage.Custom => ("Hardware", "You name a KSP. RSA, ECDSA, and ML-DSA CAs use that CNG provider."),
-            LabKeyStorage.QuasiHardware => ("Quasi-hardware", "Classical keys start in software, then a later script binds them. ML-DSA stays in software."),
-            _ => ("Software", "CA keys stay in the Microsoft Software Key Storage Provider.")
+            LabKeyStorage.Custom => ("Hardware planned", "Verify the provider and algorithm on each CA before installation."),
+            LabKeyStorage.QuasiHardware => ("Software, then hardware", "Classical keys start in software, then a later script binds them. ML-DSA stays in software."),
+            _ => ("Software default", "CA keys use the Microsoft Software Key Storage Provider unless you select a different provider.")
         };
         row.Children.Add(TraitTag("\uE192", key.Item1, key.Item2));
         if (LabRatification.IsRequired(design))
             row.Children.Add(TraitTag("\uE716", "Witnessed", "Build steps ask for an independent witness, and the root has a key ceremony."));
         else if (LabDesigner.Has(LabDesigner.KeyCeremony, design))
-            row.Children.Add(TraitTag("\uE8A5", "Key ceremony", "The root key ceremony is part of this lab."));
+            row.Children.Add(TraitTag("\uE8A5", "Key ceremony", LabSeals.IsOn(design)
+                ? "The steps that create, use or copy a CA key are witnessed and sealed. Other steps are not."
+                : "The root key ceremony is part of this lab."));
         return row;
     }
 
@@ -310,63 +334,54 @@ public partial class MainWindow
         return tag;
     }
 
-    /// <summary>What a design builds, in one line: machines, directory, and its key or its hierarchies.</summary>
-    private static string ScenarioFacts(IReadOnlyDictionary<string, string> design)
+    /// <summary>Show stable design traits here. The preview and designer estimate resources from the actual inventory.</summary>
+    private Button ExperimentTile(string id)
     {
-        var hierarchies = LabHierarchies.All(design);
-        var keys = hierarchies.Count > 1
-            ? string.Join(" + ", hierarchies.Select(item => item.FamilyTitle)) + " hierarchies"
-            : DesignAnswers.LabKeyAlgorithm(design) ?? "";
-        return Builds(design) + " · " + keys;
-    }
-
-    private Button ScenarioTile(LabScenario scenario)
-    {
-        var design = LabScenarios.Apply(_workspace.Catalog, NewDesign(), scenario.Id);
-        var projected = LabScenarios.ProjectedScore(_workspace.Journeys, design);
-        var title = new WrapPanel { Orientation = Orientation.Horizontal };
-        title.Children.Add(new TextBlock { Text = scenario.Title, FontWeight = FontWeights.SemiBold, FontSize = 15, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
-        if (scenario.Duration.Length > 0)
-            title.Children.Add(TimeTag(scenario.Duration, "Hands-on time for this ready-made lab, once the machines exist."));
-
-        // Two-row stretched Grid pins the Simplicity/Security + PKI Security Posture ring footer to the exact same
-        // baseline across every tile in the row regardless of title/summary line wrap.
-        var root = new Grid();
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-
-        var top = new StackPanel();
-        top.Children.Add(title);
-        top.Children.Add(ScenarioTraitRow(design));
-        var summary = Muted(scenario.Summary, 12.5);
-        Gloss(summary, scenario.Summary);
-        summary.Margin = new Thickness(0, 3, 0, 0);
-        top.Children.Add(summary);
-        var facts = new TextBlock
+        var title = LabScenarios.All.Single(item => item.Id == id).Title;
+        var (goal, glyph, kind) = id switch
         {
-            Text = ScenarioFacts(design),
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = 12,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = TealInk,
-            Margin = new Thickness(0, 6, 0, 0)
+            LabScenarios.FirstCa => ("Issue and inspect a signed certificate on one workgroup server.", "\uE8D7", "Single-tier"),
+            LabScenarios.RootCeremony => ("From charter to closeout: root key, signing, CRL, backup and restore.", "\uE8A5", "One machine"),
+            LabScenarios.IntegratedPqc => ("Build an offline root and enterprise issuer for a code signing pilot.", "\uE8AB", "Two-tier"),
+            LabScenarios.HardenedPqc => ("Rehearse a witnessed ceremony with a compatible HSM KSP on each CA.", "\uE72E", "Two-tier · HSM"),
+            LabScenarios.Directory => ("Issue and check a domain controller certificate using one RSA hierarchy.", "\uE968", "Core services"),
+            LabScenarios.Enterprise => ("Practice enrollment, revocation and backup with parallel classical chains.", "\uE81E", "Full lab"),
+            LabScenarios.Hardened => ("Plan hardware keys, isolate administration and rehearse a witnessed ceremony.", "\uE72E", "Witnessed"),
+            _ => throw new ArgumentOutOfRangeException(nameof(id))
         };
-        AutomationProperties.SetAutomationId(facts, "ScenarioFacts-" + scenario.Id);
-        top.Children.Add(facts);
-        Grid.SetRow(top, 0);
-        root.Children.Add(top);
-
-        var footer = BuildScenarioRatingBlock(scenario, projected, compact: true);
-        Grid.SetRow(footer, 1);
-        root.Children.Add(footer);
-
-        var tile = SelectionCard(root, false, "Scenario_" + scenario.Id.Replace('-', '_'), "Scenario-" + scenario.Id, scenario.Title,
-            "Projected score " + projected.Score, scenario.Summary + " Opens what it teaches and what it builds.");
-        tile.Padding = new Thickness(14, 10, 14, 10);
-        tile.Margin = new Thickness(0, 0, 10, 10);
+        var facts = id switch
+        {
+            LabScenarios.FirstCa => "Online root · No AD",
+            LabScenarios.RootCeremony => "Offline root · Solo or team",
+            LabScenarios.IntegratedPqc => "Offline root · New or existing AD",
+            LabScenarios.HardenedPqc => "Hardware keys · Witnessed ceremony",
+            LabScenarios.Directory => "RSA · New or existing AD",
+            LabScenarios.Enterprise => "RSA + ECDSA · Operations",
+            _ => "RSA + ECDSA · Hardware keys"
+        };
+        var body = new DockPanel();
+        var tags = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
+        DockPanel.SetDock(tags, Dock.Top);
+        var category = TraitTag(glyph, kind, goal);
+        category.HorizontalAlignment = HorizontalAlignment.Left;
+        tags.Children.Add(category);
+        body.Children.Add(tags);
+        var label = new TextBlock { Text = facts, TextWrapping = TextWrapping.Wrap, FontSize = 12,
+            FontWeight = FontWeights.SemiBold, Foreground = TealInk, Margin = new Thickness(0, 6, 0, 0) };
+        AutomationProperties.SetAutomationId(label, "ScenarioFacts-" + id);
+        DockPanel.SetDock(label, Dock.Bottom);
+        body.Children.Add(label);
+        var description = new StackPanel();
+        description.Children.Add(new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap, FontSize = 15,
+            FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 3) });
+        description.Children.Add(Muted(goal, 12.5));
+        body.Children.Add(description);
+        var tile = SelectionCard(body, false, "Scenario_" + id.Replace('-', '_'), "Scenario-" + id, title,
+            facts + " · " + goal, goal);
+        tile.Margin = new Thickness(0, 0, 10, 8);
         tile.VerticalContentAlignment = VerticalAlignment.Stretch;
         tile.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        tile.Click += (_, _) => ShowScenario(scenario.Id);
+        tile.Click += (_, _) => { ShowScenario(id); };
         return tile;
     }
 
@@ -378,9 +393,9 @@ public partial class MainWindow
 
     /// <summary>
     /// Renders the circular PKI Security Posture ring gauge (rounded stroke caps over a muted track) matching
-    /// the HTML report's score ring, reusable across Explore PKI tiles, Scenario detail, Assess mode, and Lab Report.
+    /// the HTML report's score ring, shared by Assess mode and the Lab Report.
     /// </summary>
-    private Grid BuildScoreRing(int score, double size, double stroke, string? subtitle = null, string? scoreAutomationId = null)
+    private Grid BuildScoreRing(int score, double size, double stroke, string? subtitle = null, string? scoreAutomationId = null, bool scored = true)
     {
         var pct = Math.Clamp(score, 0, 100) / 100.0;
         var brush = ScoreRingBrush(score);
@@ -431,7 +446,7 @@ public partial class MainWindow
         var center = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
         var num = new TextBlock
         {
-            Text = score.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            Text = scored ? score.ToString(System.Globalization.CultureInfo.InvariantCulture) : "–",
             FontSize = Math.Max(13, Math.Round(size * 0.28)),
             FontWeight = FontWeights.Bold,
             Foreground = Freeze("#0F172A"),
@@ -459,221 +474,6 @@ public partial class MainWindow
         return grid;
     }
 
-    private Border BuildScenarioRatingBlock(LabScenario scenario, LabScorecardResult projected, bool compact)
-    {
-        static string ScoreDots(int score) =>
-            new string('\u25CF', Math.Clamp(score, 0, 5)) + new string('\u25CB', 5 - Math.Clamp(score, 0, 5)) + " " + score + "/5";
-
-        var mutedBrush = (Brush)FindResource("Muted");
-        var scoreBg = projected.Score >= 70 ? Freeze("#E6F4F1") : projected.Score >= 45 ? Freeze("#FEF3C7") : Freeze("#F1F5F9");
-        var scoreBorder = projected.Score >= 70 ? Freeze("#B2DFDB") : projected.Score >= 45 ? Freeze("#FDE68A") : Freeze("#CBD5E1");
-        var scoreInk = projected.Score >= 70 ? Freeze("#0F5C5A") : projected.Score >= 45 ? Freeze("#92400E") : Freeze("#475569");
-
-        var wrap = new StackPanel();
-        var row = new DockPanel { LastChildFill = true };
-
-        // Right side: circular PKI Security Posture ring + compact Band pill beneath it
-        var ringCol = new StackPanel
-        {
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(10, 0, 0, 0),
-            ToolTip = "Projected score if every planned step is recorded as designed ("
-                + projected.Score + "/100). It is not a certification of a built CA."
-        };
-        ringCol.Children.Add(BuildScoreRing(projected.Score, compact ? 52 : 76, compact ? 5.5 : 7.5, compact ? "/100" : "out of 100"));
-        var bandPill = new Border
-        {
-            Background = scoreBg,
-            BorderBrush = scoreBorder,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(compact ? 7 : 10, 1, compact ? 7 : 10, 1),
-            Margin = new Thickness(0, 4, 0, 0),
-            HorizontalAlignment = HorizontalAlignment.Center
-        };
-        var bandText = new TextBlock
-        {
-            Text = "Projected score",
-            FontSize = compact ? 9.5 : 11,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = scoreInk
-        };
-        AutomationProperties.SetAutomationId(bandText, "ScenarioScore-" + scenario.Id);
-        AutomationProperties.SetName(bandText, "Projected score " + projected.Score + " out of 100");
-        bandPill.Child = bandText;
-        ringCol.Children.Add(bandPill);
-        DockPanel.SetDock(ringCol, Dock.Right);
-        row.Children.Add(ringCol);
-
-        // Left side: cleanly stacked Simplicity & Security strength dot meters
-        var meters = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        meters.Children.Add(new TextBlock { Text = "Simplicity", FontSize = 10, Foreground = mutedBrush });
-        meters.Children.Add(new TextBlock { Text = ScoreDots(scenario.SimplicityScore), FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResource("Ink"), Margin = new Thickness(0, 0, 0, 5) });
-        meters.Children.Add(new TextBlock { Text = "Security strength", FontSize = 10, Foreground = mutedBrush });
-        meters.Children.Add(new TextBlock { Text = ScoreDots(scenario.SecurityStrengthScore), FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = TealInk });
-        row.Children.Add(meters);
-
-        wrap.Children.Add(row);
-
-        if (!compact && !string.IsNullOrWhiteSpace(projected.DisasterResiliencyVerdict))
-        {
-            wrap.Children.Add(new TextBlock
-            {
-                Text = "Disaster Resiliency: " + projected.DisasterResiliencyVerdict,
-                FontSize = 11.5,
-                Foreground = mutedBrush,
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 8, 0, 0)
-            });
-        }
-
-        if (compact && scenario.Explanation is not null)
-        {
-            var explainBtn = new Button
-            {
-                Content = "? Explain this design",
-                Style = Chip("ChipButtonMuted"),
-                FontSize = 11,
-                Padding = new Thickness(8, 2, 8, 2),
-                Margin = new Thickness(0, 8, 0, 0),
-                HorizontalAlignment = HorizontalAlignment.Left,
-                ToolTip = "Read why this preset uses its topology, key families, and controls."
-            };
-            AutomationProperties.SetAutomationId(explainBtn, "ScenarioExplain-" + scenario.Id);
-            explainBtn.Click += (_, e) =>
-            {
-                e.Handled = true;
-                ShowScenarioExplanationDialog(scenario, projected);
-            };
-            wrap.Children.Add(explainBtn);
-        }
-
-        return new Border
-        {
-            BorderBrush = (Brush)FindResource("Line"),
-            BorderThickness = new Thickness(0, 1, 0, 0),
-            Padding = new Thickness(0, compact ? 8 : 10, 0, 0),
-            Margin = new Thickness(0, compact ? 10 : 12, 0, compact ? 0 : 4),
-            Child = wrap
-        };
-    }
-
-    private void ShowScenarioExplanationDialog(LabScenario scenario, LabScorecardResult projected)
-    {
-        if (scenario.Explanation is not { } exp)
-            return;
-
-        var dialog = new Window
-        {
-            Title = "Explain this design — " + scenario.Title,
-            Owner = this,
-            Width = 640,
-            SizeToContent = SizeToContent.Height,
-            MaxHeight = 680,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            ResizeMode = ResizeMode.NoResize,
-            Background = Freeze("#F8FAFC")
-        };
-        AutomationProperties.SetAutomationId(dialog, "ScenarioExplainDialog");
-
-        var content = new StackPanel { Margin = new Thickness(22, 18, 22, 18) };
-        var head = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
-        var ring = BuildScoreRing(projected.Score, 64, 6, "/100");
-        ring.Margin = new Thickness(14, 0, 0, 0);
-        DockPanel.SetDock(ring, Dock.Right);
-        head.Children.Add(ring);
-
-        var titleStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        titleStack.Children.Add(new TextBlock { Text = scenario.Title, FontSize = 19, FontWeight = FontWeights.Bold });
-        titleStack.Children.Add(new TextBlock
-        {
-            Text = $"Simplicity {scenario.SimplicityScore}/5 · Security strength {scenario.SecurityStrengthScore}/5 · Projected score {projected.Score}/100",
-            FontSize = 12,
-            Foreground = (Brush)FindResource("Muted"),
-            Margin = new Thickness(0, 2, 0, 0)
-        });
-        head.Children.Add(titleStack);
-        content.Children.Add(head);
-
-        content.Children.Add(new TextBlock
-        {
-            Text = exp.WhyThisDesign,
-            FontSize = 13,
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 0, 0, 12)
-        });
-
-        content.Children.Add(new TextBlock
-        {
-            Text = "KEY ARCHITECTURAL & OPERATIONAL DECISIONS",
-            FontSize = 11,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = TealInk,
-            Margin = new Thickness(0, 0, 0, 6)
-        });
-
-        var listCard = new Border
-        {
-            Background = Brushes.White,
-            BorderBrush = (Brush)FindResource("Line"),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(14, 10, 14, 10),
-            Margin = new Thickness(0, 0, 0, 12)
-        };
-        var listStack = new StackPanel();
-        foreach (var point in exp.KeyDecisions)
-        {
-            var row = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
-            var check = new TextBlock { Text = "\u2713", Foreground = TealInk, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 8, 0) };
-            DockPanel.SetDock(check, Dock.Left);
-            row.Children.Add(check);
-            row.Children.Add(new TextBlock { Text = point, FontSize = 12.5, TextWrapping = TextWrapping.Wrap });
-            listStack.Children.Add(row);
-        }
-        listCard.Child = listStack;
-        content.Children.Add(listCard);
-
-        content.Children.Add(new Border
-        {
-            Background = Freeze("#FFFBEB"),
-            BorderBrush = Freeze("#FCD34D"),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(12, 8, 12, 8),
-            Margin = new Thickness(0, 0, 0, 14),
-            Child = new TextBlock
-            {
-                Text = "What this preset intentionally leaves out: " + exp.WhatIsLeftOut,
-                FontSize = 12,
-                Foreground = Freeze("#92400E"),
-                TextWrapping = TextWrapping.Wrap
-            }
-        });
-
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        var openScenarioBtn = new Button
-        {
-            Content = "Inspect full lab details  \u203A",
-            Style = Chip("ChipButtonPrimary"),
-            Margin = new Thickness(0, 0, 8, 0)
-        };
-        openScenarioBtn.Click += (_, _) =>
-        {
-            dialog.Close();
-            ShowScenario(scenario.Id);
-        };
-        var closeBtn = new Button { Content = "Close", Style = Chip("ChipButtonMuted") };
-        closeBtn.Click += (_, _) => dialog.Close();
-        buttons.Children.Add(openScenarioBtn);
-        buttons.Children.Add(closeBtn);
-        content.Children.Add(buttons);
-
-        dialog.Content = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = content };
-        dialog.ShowDialog();
-    }
-
     /// <summary>The scenario page on screen, so a resize can draw it again.</summary>
     private string? _scenarioPage;
 
@@ -681,7 +481,6 @@ public partial class MainWindow
     {
         ShowStartPage(ScenarioPanel, header: true);
         _pendingDesign = null;
-        _scenarioShown = null;
         _nameIsDefault = true;
         _homeColumns = HomeColumns();
         RenderScenario(id);
@@ -707,19 +506,19 @@ public partial class MainWindow
         var title = new TextBlock { Text = scenario.Title, FontSize = 26, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetAutomationId(title, "ScenarioTitle");
         heading.Children.Add(title);
-        if (scenario.Duration.Length > 0)
-            heading.Children.Add(TimeTag(scenario.Duration, "Hands-on time for this ready-made lab, once the machines exist."));
+        var planned = PlanFor(design);
+        heading.Children.Add(TimeTag(planned.Time(planned.Parts).Text, "The time its " + planned.Steps + " steps take, as an estimate. " + LabTimes.Note));
         left.Children.Add(heading);
         left.Children.Add(ScenarioTraitRow(design));
         var summary = Muted(scenario.Summary, 14);
         Gloss(summary, scenario.Summary);
         AutomationProperties.SetAutomationId(summary, "ScenarioSummary");
         left.Children.Add(summary);
-        left.Children.Add(BuildScenarioRatingBlock(scenario, LabScenarios.ProjectedScore(_workspace.Journeys, design), compact: false));
+        left.Children.Add(Muted(LabTimes.Note + " You can stop at " + (planned.Parts.Count == 1 ? "one point" : planned.Parts.Count + " points") + ": " + string.Join(", ", planned.Parts.Select(part => part.Title)) + ".", 12));
 
         if (scenario.Explanation is { } explanation)
         {
-            left.Children.Add(ScenarioHeading("Why this design?"));
+
             var expCard = new Border
             {
                 Background = Freeze("#F8FAFC"),
@@ -738,14 +537,14 @@ public partial class MainWindow
             }
             expStack.Children.Add(new TextBlock
             {
-                Text = "Left optional / next steps: " + explanation.WhatIsLeftOut,
+                Text = "Next steps · " + explanation.WhatIsLeftOut,
                 FontSize = 11.5,
                 Foreground = Freeze("#92400E"),
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 4, 0, 0)
             });
             expCard.Child = expStack;
-            left.Children.Add(expCard);
+            left.Children.Add(new Expander { Header = "Why this design?  ·  Decisions and optional exercises", Content = expCard, Margin = new Thickness(0, 10, 0, 2) });
         }
 
         left.Children.Add(ScenarioHeading("What you will learn"));
@@ -781,7 +580,7 @@ public partial class MainWindow
         }
 
         var names = string.Join(", ", LabInventory.Plan(design).ToBuild.Select(machine => machine.Name));
-        var builds = Muted(Builds(design) + " · " + GuidedSteps(design) + " guided steps", 13);
+        var builds = Muted(Builds(design) + " · " + planned.Steps + " guided steps", 13);
         builds.Margin = new Thickness(0, 6, 0, 0);
         AutomationProperties.SetAutomationId(builds, "ScenarioBuilds");
         AutomationProperties.SetHelpText(builds, names);
@@ -789,6 +588,25 @@ public partial class MainWindow
         var machines = Muted("Servers: " + names, 12);
         AutomationProperties.SetAutomationId(machines, "ScenarioMachines");
         left.Children.Add(machines);
+
+        if (id is LabScenarios.FirstCa or LabScenarios.PostQuantum)
+        {
+            var signing = LabScenarios.Apply(_workspace.Catalog, NewDesign(), LabScenarios.IntegratedPqc);
+            left.Children.Add(ScenarioHeading("Need an offline root and an online issuer?"));
+            left.Children.Add(Muted("Foundry currently generates an enterprise issuer with Active Directory. A two-CA workgroup build is not available. The smaller AD design uses one ML-DSA chain and a classical signing key on the test certificate.", 12.5));
+            var edit = new Button { Content = "Review signing lab  ›  " + Builds(signing), Style = Chip("ChipButtonAccent"),
+                HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0) };
+            AutomationProperties.SetAutomationId(edit, "ScenarioSigning");
+            edit.Click += (_, _) =>
+            {
+                _setupPage = SetupPage.Goal;
+                _startDesign = signing;
+                _startingKeys = null;
+                _customizeOpen = false;
+                ShowLabs();
+            };
+            left.Children.Add(edit);
+        }
 
         var right = new StackPanel();
         right.Children.Add(new TextBlock
@@ -808,7 +626,13 @@ public partial class MainWindow
         };
         AutomationProperties.SetAutomationId(boundary, "ScenarioBoundary");
         right.Children.Add(boundary);
+        if (id == LabScenarios.FirstCa)
+        {
+            right.Children.Add(ScenarioHeading("Your first result"));
+            right.Children.Add(Muted("Open pqc-test.cer in Inspect a certificate. For hardware, confirm the vendor’s Windows KSP, device access and fees first. Cloud access requires a connected lab. A simulator only demonstrates software behavior.", 12.5));
+        }
         var warnings = AdviceWarnings(recommendation);
+        if (warnings.Count > 0) right.Children.Add(new Border { Height = 8 });
         var first = 0;
         foreach (var group in LabAdvisor.Grouped(warnings))
         {
@@ -826,27 +650,35 @@ public partial class MainWindow
 
         var start = new Button
         {
-            Content = "Start this lab  ›",
+            Content = "Guided setup  ›",
             Style = Chip("ChipButtonPrimary"),
             FontSize = 14,
             Padding = new Thickness(16, 7, 16, 7),
             Margin = new Thickness(0, 10, 0, 0),
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            ToolTip = "Name the lab and open it. Every answer stays editable in the lab."
+            ToolTip = "Review the recommended choices one page at a time."
         };
         AutomationProperties.SetAutomationId(start, "ScenarioStart");
         start.Click += (_, _) =>
         {
+            _startingKeys = null;
             _startDesign = design;
             _customizeOpen = false;
-            DesignerContinue();
-            // Set after naming opens, so Back from naming returns here.
-            _scenarioShown = id;
+            _setupPage = SetupPage.Goal;
+            ShowLabs();
         };
         right.Children.Add(start);
+        if (id == LabScenarios.FirstCa)
+        {
+            var hardware = new Button { Content = "Choose an HSM and review  ›", Style = Chip("ChipButtonAccent"),
+                Margin = new Thickness(0, 6, 0, 0), Padding = new Thickness(10, 6, 10, 6) };
+            AutomationProperties.SetAutomationId(hardware, "ScenarioHardware");
+            hardware.Click += (_, _) => ChooseExperimentHsm(design);
+            right.Children.Add(hardware);
+        }
         var customize = new Button
         {
-            Content = "Customize first",
+            Content = "Advanced designer",
             Style = Chip("ChipButtonMuted"),
             Padding = new Thickness(12, 4, 12, 4),
             Margin = new Thickness(0, 5, 0, 0),
@@ -856,11 +688,18 @@ public partial class MainWindow
         AutomationProperties.SetAutomationId(customize, "ScenarioCustomize");
         customize.Click += (_, _) =>
         {
+            _setupPage = null;
+            _startingKeys = null;
             _startDesign = design;
             _customizeOpen = false;
             ShowLabs();
         };
         right.Children.Add(customize);
+        var back = new Button { Content = "‹  All experiments", Style = Chip("ChipButtonMuted"),
+            HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 10, 0, 0) };
+        AutomationProperties.SetAutomationId(back, "ScenarioBrowse");
+        back.Click += (_, _) => ShowHome();
+        right.Children.Add(back);
 
         var card = new Border
         {

@@ -1,0 +1,19 @@
+{
+  "id": "lab-root-ceremony",
+  "version": "1",
+  "title": "Root key ceremony rehearsal signing",
+  "purpose": "Write a sample subordinate CA request for a rehearsal root to sign, check the result, then revoke that certificate and sign a CRL that lists it. The app does not run these scripts.",
+  "audience": "lab",
+  "readOnly": false,
+  "installsRoles": false,
+  "createsForest": false,
+  "installsAdcs": false,
+  "runOn": "The rehearsal root CA, elevated, at its console.",
+  "doesNot": [
+    "Run unless the engineer passes -Lab",
+    "Store the sample request's private key",
+    "Issue or revoke any other certificate",
+    "Copy the CRL to a publication point",
+    "Restart the computer"
+  ]
+}

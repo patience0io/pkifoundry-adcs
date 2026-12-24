@@ -5,7 +5,7 @@ public sealed class JournalEntry
 {
     public required DateTimeOffset At { get; init; }
 
-    /// <summary>Planned, Generated, Operator-attested, or Checked.</summary>
+    /// <summary>Planned, Generated, Operator-attested, Checked, or Note.</summary>
     public required string Label { get; init; }
 
     public required string Text { get; init; }
@@ -22,7 +22,7 @@ public static class LabJournal
     public const string Attested = "Operator-attested";
     public const string Checked = "Checked";
 
-    public static IReadOnlyList<JournalEntry> Build(LabProject project, IReadOnlyList<PlannedModule> journey)
+    public static IReadOnlyList<JournalEntry> Build(LabProject project, IReadOnlyList<PlannedModule> journey, bool includeNotes = true)
     {
         string Title(string moduleId) =>
             journey.FirstOrDefault(step => step.Module.Id == moduleId)?.Module.Title ?? moduleId;
@@ -78,7 +78,7 @@ public static class LabJournal
                 }));
             }
 
-            var note = progress.Note is { Length: > 0 } written ? " Note: " + written : "";
+            var note = includeNotes && progress.Note is { Length: > 0 } written ? " Note: " + written : "";
             var ratified = progress.Ratification is { } r ? " " + LabRatification.Describe(r) + "." : "";
             entries.Add((progress.At, progress.Mark == ModuleMark.Satisfied ? 4 : 5, new JournalEntry
             {
@@ -86,6 +86,8 @@ public static class LabJournal
                 Label = Attested,
                 Text = progress.Mark == ModuleMark.Satisfied
                     ? "Recorded " + Title(progress.ModuleId) + "." + ratified + note
+                    : progress.Mark == ModuleMark.InPlace
+                    ? Title(progress.ModuleId) + ": " + LabInPlace.Label.ToLowerInvariant() + ". Foundry did not check it."
                     : "Reopened " + Title(progress.ModuleId) + (progress.Reason is { Length: > 0 } reason ? ": " + reason : "") + "."
             }));
         }
@@ -129,12 +131,38 @@ public static class LabJournal
             }));
         }
 
+        foreach (var note in includeNotes ? project.Notes : [])
+        {
+            var on = note.ModuleId.Length == 0 ? "the lab" : Title(note.ModuleId);
+            void Line(DateTimeOffset at, string text) =>
+                entries.Add((at, 6, new JournalEntry { At = at, Label = LabNotes.JournalLabel, Text = text }));
+            var where = LabNotes.Where(note) is { Length: > 0 } place ? " (" + place + ")" : "";
+            Line(note.At, (note.Issue ? "Issue" : "Note") + " on " + on + where + LabNotes.By(note.Author)
+                + (note.IsRemoved ? ", text removed." : ": " + OneLine(note.Text)));
+            if (note is { ClosedAt: { } closed, IsRemoved: false })
+                Line(closed, (note.Accepted ? "Issue accepted as an exception on " : "Issue resolved on ") + on + LabNotes.By(note.ClosedBy) + ": " + OneLine(note.Resolution));
+            if (note.RemovedAt is { } removed)
+                Line(removed, "Removed the text of " + (note.Issue ? "an issue on " : "a note on ") + on + LabNotes.By(note.RemovedBy) + ".");
+        }
+
+        foreach (var entry in project.Seals)
+        {
+            entries.Add((entry.At, 4, new JournalEntry
+            {
+                At = entry.At,
+                Label = Attested,
+                Text = LabSeals.Describe(entry, Title)
+            }));
+        }
+
         return entries
             .OrderBy(item => item.At)
             .ThenBy(item => item.Rank)
             .Select(item => item.Entry)
             .ToList();
     }
+
+    private static string OneLine(string? text) => (text ?? "").Replace("\n", " / ", StringComparison.Ordinal);
 
     public static string Stamp(DateTimeOffset at) =>
         at.ToUniversalTime().ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture);

@@ -50,7 +50,6 @@ public partial class MainWindow
     {
         ShowStartPage(WelcomePanel, header: true);
         _pendingDesign = null;
-        _scenarioShown = null;
         _homeColumns = HomeColumns();
         RenderWelcome();
         UpdateOpenLabsButton();
@@ -86,7 +85,7 @@ public partial class MainWindow
         });
         heroStack.Children.Add(new TextBlock
         {
-            Text = "Review a PKI you already run, one section at a time, or design and build an isolated AD CS lab with guided scripts you read before you run. Foundry never runs scripts or connects to your CAs.",
+            Text = "Review a PKI you already run, or build an isolated AD CS lab. Foundry writes the scripts. You read them and run them.",
             FontSize = 13,
             Foreground = (Brush)FindResource("Muted"),
             TextWrapping = TextWrapping.Wrap,
@@ -103,50 +102,46 @@ public partial class MainWindow
         cards.Children.Add(WelcomeModeCard(
             automationId: "WelcomeAssess",
             accentHex: "#0369A1",
-            pillText: "EVALUATE EXISTING PKI · ZERO CHANGES",
+            pillText: "REVIEW · READ-ONLY",
             pillBgHex: "#E0F2FE",
             pillInkHex: "#075985",
             iconGlyph: "\uE9D9",
-            title: "Assess an Existing PKI",
-            subtitle: "Walk through collapsible PKI assessment sections with guided popups, AD trust-store triage (catching legacy SHA-1 & orphaned CAs), and on/off-network revocation verification.",
+            title: "Assess an existing PKI",
+            subtitle: "Answer what you know, and import read-only results for the rest. Foundry scores it and lists what to check next.",
             bullets:
             [
-                "Discover every Root, NTAuth, AIA & Issuing CA in AD — flag stale SHA-1 & expired certs",
-                "Guided on-network & off-network certutil / HTTP CRL / OCSP reachability verification",
-                "Optional per-CA collector files, compared across CAs to spot drift",
-                "Exports an executive HTML & Markdown Scorecard + Follow-Up Verification Checklist"
+                "Find old, weak or retired CAs that Active Directory still trusts",
+                "Check that computers can reach your CRLs and OCSP",
+                "Export a report with a score and a checklist"
             ],
-            ctaText: "Start PKI Assessment  \u203A",
+            ctaText: "Start an assessment  \u203A",
             primaryCta: false,
             duration: "< 30 min",
-            durationTip: "A guided read of a PKI you already have. Collector JSON usually fits in half an hour.",
+            durationTip: "Most assessments take less than half an hour.",
             onClick: ShowAssess));
 
         cards.Children.Add(WelcomeModeCard(
             automationId: "WelcomeDesignBuild",
             accentHex: "#0F766E",
-            pillText: "PLAN, BUILD & TEST · ISOLATED LAB",
+            pillText: "DESIGN, BUILD & TEST · ISOLATED LAB",
             pillBgHex: "#CCFBF1",
             pillInkHex: "#115E59",
             iconGlyph: "\uE90F",
-            title: "Design & Build a PKI Lab",
-            subtitle: "Explore ready-made PKI topologies or design a tailored lab from single-tier learning builds to Hardened Enterprise PKI, parallel ML-DSA, and Site A/B disaster resiliency.",
+            title: "Explore PKI in a lab",
+            subtitle: "Choose a goal and what you already have. Foundry guides you through each step, with places to stop.",
             bullets:
             [
-                "Ready-made Explore PKI scenarios & use-case architecture advisor",
-                "Hyper-V template prep, guided scripts, Key Ceremonies & witnessed ratification",
-                "Production operations: gMSA DB backups, Robocopy CRL sync, IP-restricted SMTP alerts",
-                "Exports a complete HTML/MD report, Sequential Runbook & full script zip bundle"
+                "Learn or test enrollment, hardware keys or ML-DSA certificates",
+                "Rehearse a root key ceremony, alone or with your team",
+                "Prepare for production, and take the plan with you"
             ],
-            ctaText: "Design & Build a Lab  \u203A",
+            ctaText: "Explore labs  ›",
             primaryCta: true,
-            duration: "1-6 h",
-            durationTip: "From a first CA to a hardened lab. The Explore PKI cards split this into shorter ranges.",
+            duration: "At your pace",
+            durationTip: "Each lab shows its infrastructure and estimated hands-on time.",
             onClick: ShowHome));
 
         host.Children.Add(cards);
-
-        host.Children.Add(BuildAuthorKeyCommentaryCard(defaultExpanded: false, automationId: "WelcomeAuthorKeyCommentary"));
 
         var now = DateTimeOffset.Now;
         var saved = _projectItems.Where(item => item.CanOpen).ToList();
@@ -319,24 +314,30 @@ public partial class MainWindow
         return card;
     }
 
+    private bool _compareHardened;
+
     private void RenderAssess()
     {
         var host = AssessHost;
         host.Children.Clear();
 
-        var scorecard = LabScorecard.EvaluateAssessment(_assessment);
+        var scorecard = LabScorecard.EvaluateAssessment(_assessment, _compareHardened && _project?.Hardened != null && CaPreflight.Applies(_project) ? _project : null);
 
         // Top Header Bar with Environment Name + Quick Import + Reset
         var topHead = new DockPanel { Margin = new Thickness(0, 8, 0, 4) };
         var topActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 
+        var inspect = new Button { Content = "Inspect a certificate", Style = Chip("ChipButtonMuted"), Margin = new Thickness(0, 0, 6, 0) };
+        AutomationProperties.SetAutomationId(inspect, "AssessInspect");
+        inspect.Click += (_, _) => InspectCertificate();
+        topActions.Children.Add(inspect);
         var quickImportBtn = new Button
         {
             Content = _assessment.DataCollectionImported ? "Import / merge JSON..." : "Import collector JSON...",
             Style = Chip("ChipButtonAccent"),
             Padding = new Thickness(10, 4, 10, 4),
             Margin = new Thickness(0, 0, 8, 0),
-            ToolTip = "Import one or more JSON outputs from Get-PkiPostureAssessment.ps1 (AD Inventory, Revocation Verify, Local CA, or All)."
+            ToolTip = "Import one or more JSON files that Get-PkiPostureAssessment.ps1 wrote."
         };
         AutomationProperties.SetAutomationId(quickImportBtn, "AssessImportJsonButton");
         quickImportBtn.Click += (_, _) => ImportAssessmentJsonFiles();
@@ -367,7 +368,7 @@ public partial class MainWindow
 
         topHead.Children.Add(new TextBlock
         {
-            Text = "Assess an Existing PKI",
+            Text = "Assess an existing PKI",
             FontSize = 22,
             FontWeight = FontWeights.Bold,
             VerticalAlignment = VerticalAlignment.Center
@@ -376,7 +377,7 @@ public partial class MainWindow
 
         host.Children.Add(new TextBlock
         {
-            Text = "Expand any section to answer directly, or open its Guided Assessment to run targeted read-only discovery & verification scripts. Anything left 'Unsure' stays on the report as something to verify.",
+            Text = "Open a section to answer it, or use its guided assessment to run read-only scripts and import the results. Anything left Unsure goes on the report as something to verify.",
             FontSize = 13,
             Foreground = (Brush)FindResource("Muted"),
             TextWrapping = TextWrapping.Wrap,
@@ -396,12 +397,27 @@ public partial class MainWindow
         var leftCol = new StackPanel();
         leftCol.Children.Add(BuildAssessEnvironmentStrip());
         leftCol.Children.Add(BuildAssessSection1CaInventory());
+        foreach (var key in _assessment.KeyObservations)
+            leftCol.Children.Add(new Expander
+            {
+                Header = Muted($"Key · {key.Status} · {key.Title}", 14),
+                Margin = new Thickness(0, 0, 0, 8),
+                IsExpanded = key.Risk,
+                Content = Muted(key.Summary + "\n\n" + key.Details, 13)
+            });
         leftCol.Children.Add(BuildAssessSection2Revocation());
         leftCol.Children.Add(BuildAssessSection3DisasterResiliency(scorecard));
         leftCol.Children.Add(BuildAssessSection4HostControls());
         leftCol.Children.Add(BuildAssessSection5Governance());
 
         var rightCol = new StackPanel();
+        if (_project?.Hardened != null && CaPreflight.Applies(_project))
+        {
+            var compare = new Button { Content = (_compareHardened ? "Hide" : "Compare") + " separate Hardened lab · " + _project.Name };
+            compare.Click += (_, _) => { _compareHardened = !_compareHardened; RenderAssess(); };
+            rightCol.Children.Add(compare);
+            if (scorecard.Hardened != null) rightCol.Children.Add(PolicyPanel(scorecard.Hardened));
+        }
         rightCol.Children.Add(BuildAssessLiveScorecardCard(scorecard));
 
         if (wide)
@@ -552,6 +568,7 @@ public partial class MainWindow
                 Foreground = Freeze(statusInkHex)
             }
         };
+        AutomationProperties.SetAutomationId(statusPill.Child, "AssessStatus_" + sectionId);
         DockPanel.SetDock(statusPill, Dock.Right);
         header.Children.Add(statusPill);
 
@@ -612,6 +629,8 @@ public partial class MainWindow
         });
         leftDock.Children.Add(titleStack);
         toggleBtn.Content = leftDock;
+        AutomationProperties.SetAutomationId(toggleBtn, "AssessToggle_" + sectionId);
+        AutomationProperties.SetName(toggleBtn, title + (expanded ? ", expanded" : ", collapsed"));
         toggleBtn.Click += (_, _) =>
         {
             if (!_assessExpandedSections.Remove(sectionId))
@@ -661,7 +680,7 @@ public partial class MainWindow
             }
             footer.Children.Add(new TextBlock
             {
-                Text = reviewed ? "Section marked reviewed — click the header to collapse or edit any answer above." : "Done with this section? Mark it reviewed to collapse and advance.",
+                Text = reviewed ? "Reviewed. You can still change any answer above." : "Done with this section? Mark it reviewed to go to the next one.",
                 FontSize = 11,
                 Foreground = (Brush)FindResource("Muted"),
                 VerticalAlignment = VerticalAlignment.Center
@@ -707,7 +726,7 @@ public partial class MainWindow
                 Margin = new Thickness(0, 0, 0, 8),
                 Child = new TextBlock
                 {
-                    Text = $"Shadow SubCA Alert: Offline Root CA ledger has {_assessment.RootIssuedSubCas.Count} active unrevoked SubCA cert(s), but only {_assessment.ExpectedActiveSubCaCount} expected active Issuing CA(s) are published in AD ({_assessment.UnaccountedRootSubCaCount} unaccounted). Open Guided assessment to inspect.",
+                    Text = $"The root CA issued {Words.Count(_assessment.RootIssuedSubCas.Count, "CA certificate")} that nobody revoked, but AD publishes {Words.Count(_assessment.ExpectedActiveSubCaCount, "active issuing CA")}. {_assessment.UnaccountedRootSubCaCount} unaccounted for. Open the guided assessment to see them.",
                     FontSize = 12,
                     Foreground = Freeze("#991B1B"),
                     TextWrapping = TextWrapping.Wrap
@@ -727,7 +746,7 @@ public partial class MainWindow
                 Margin = new Thickness(0, 0, 0, 8),
                 Child = new TextBlock
                 {
-                    Text = $"AD Trust Store Alert: {_assessment.TrustHygieneRiskCount} published CA certificate(s) have SHA-1, weak-key, expired, or decommissioned-still-in-AD risk flags. Open Guided assessment to triage.",
+                    Text = $"AD trusts {Words.Count(_assessment.TrustHygieneRiskCount, "CA certificate")} that may be a risk: SHA-1, a weak key, expired, or retired. Open the guided assessment to sort them.",
                     FontSize = 12,
                     Foreground = Freeze("#991B1B"),
                     TextWrapping = TextWrapping.Wrap
@@ -747,7 +766,7 @@ public partial class MainWindow
                 Margin = new Thickness(0, 0, 0, 8),
                 Child = new TextBlock
                 {
-                    Text = $"Template Crypto-Floor Finding: {_assessment.FlaggedTemplates.Count} of {Math.Max(_assessment.PublishedTemplateTotal, _assessment.FlaggedTemplates.Count)} published AD certificate template(s) allow weak keys, SHA-1/legacy CSPs, or keys below CNSA 1.0.",
+                    Text = $"{_assessment.FlaggedTemplates.Count} of {Words.Count(Math.Max(_assessment.PublishedTemplateTotal, _assessment.FlaggedTemplates.Count), "published template")} can issue certificates below CNSA 1.0: weak keys, SHA-1, or an old provider.",
                     FontSize = 12,
                     Foreground = Freeze("#92400E"),
                     TextWrapping = TextWrapping.Wrap
@@ -760,11 +779,11 @@ public partial class MainWindow
         if (uniqueAdCas > 0)
         {
             var pills = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
-            pills.Children.Add(MiniPill($"{uniqueAdCas} unique AD CA(s)", "#E0F2FE", "#075985"));
+            pills.Children.Add(MiniPill(Words.Count(uniqueAdCas, "CA") + " in AD", "#E0F2FE", "#075985"));
             if (_assessment.PublishedTemplateTotal > 0)
                 pills.Children.Add(MiniPill($"{_assessment.PublishedTemplateTotal} published templates ({_assessment.FlaggedTemplates.Count} flagged)", _assessment.FlaggedTemplates.Count > 0 ? "#FEF3C7" : "#DCFCE7", _assessment.FlaggedTemplates.Count > 0 ? "#92400E" : "#166534"));
             if (_assessment.RootIssuedSubCas.Count > 0)
-                pills.Children.Add(MiniPill($"Root ledger: {_assessment.RootIssuedSubCas.Count} unrevoked SubCA(s)", _assessment.UnaccountedRootSubCaCount > 0 ? "#FEE2E2" : "#DCFCE7", _assessment.UnaccountedRootSubCaCount > 0 ? "#991B1B" : "#166534"));
+                pills.Children.Add(MiniPill("Root CA: " + Words.Count(_assessment.RootIssuedSubCas.Count, "CA certificate") + " not revoked", _assessment.UnaccountedRootSubCaCount > 0 ? "#FEE2E2" : "#DCFCE7", _assessment.UnaccountedRootSubCaCount > 0 ? "#991B1B" : "#166534"));
             pills.Children.Add(MiniPill($"{_assessment.KeyAlgorithm} · {_assessment.RootValidityYears}y/{_assessment.IssuingValidityYears}y", "#F1F5F9", "#475569"));
             body.Children.Add(pills);
         }
@@ -780,7 +799,7 @@ public partial class MainWindow
                 Margin = new Thickness(0, 0, 0, 8),
                 Child = new TextBlock
                 {
-                    Text = "Answer Yes / No / Unsure below, or open 'Guided assessment' to scan AD trust stores, published leaf templates, and your Offline Root CA's issued-SubCA ledger to verify assumptions.",
+                    Text = "Answer below, or open the guided assessment to read AD, your templates and the root CA's records.",
                     FontSize = 11.5,
                     Foreground = Freeze("#075985"),
                     TextWrapping = TextWrapping.Wrap
@@ -790,7 +809,7 @@ public partial class MainWindow
 
         // Pure Yes / No / Unsure posture questions (details & collection live in the Guided Popup — zero duplicate dropdowns!)
         body.Children.Add(AssessTriStateRow(
-            "Offline Root CA isolates trust anchor keys (2-tier or 3-tier)",
+            "The root CA is offline",
             _assessment.OfflineRootIsolation,
             _assessment.IsObserved("offlineRootIsolation"),
             v =>
@@ -800,17 +819,17 @@ public partial class MainWindow
                 else if (v == AssessAnswer.No && _assessment.Hierarchy is "ad-2" or "ad-3") _assessment.Hierarchy = "ad-1";
                 RenderAssess();
             },
-            "Trust anchor signing keys live on a workgroup, offline Standalone Root CA rather than a domain-joined online Enterprise Root CA."));
+            "The root key is on a standalone workgroup server with no network, in a 2-tier or 3-tier PKI."));
 
         body.Children.Add(AssessTriStateRow(
-            "Offline Root SubCA ledger matches expected active CAs",
+            "Every CA the root signed is accounted for",
             _assessment.RootSubCaLedgerReconciled,
             _assessment.IsObserved("rootSubCaLedgerReconciled"),
             v => { _assessment.RootSubCaLedgerReconciled = v; RenderAssess(); },
-            "Running certutil -view -restrict Disposition=20 (-Scope RootAudit) on the Standalone Root CA confirms zero unexpected or unrevoked shadow Subordinate CA certificates."));
+            "The root CA's own database lists no CA certificate you do not recognize. The RootAudit scope reads it for you."));
 
         body.Children.Add(AssessTriStateRow(
-            "Active CAs & leaf templates meet CNSA 1.0 floor (RSA ≥ 3072 / P-384)",
+            "CAs and templates use RSA-3072 or ECDSA P-384 at least",
             _assessment.Cnsa10CryptoFloor,
             _assessment.IsObserved("meetsCnsa10Floor"),
             v =>
@@ -822,23 +841,23 @@ public partial class MainWindow
             "Every active CA and published leaf template is at least RSA-3072 or ECDSA P-384. CNSA 1.0 also asks for SHA-384. RSA-2048 leaves are a compatibility limit, not a pass."));
 
         body.Children.Add(AssessTriStateRow(
-            "Post-quantum / CNSA 2.0 ML-DSA hierarchy deployed or piloted",
+            "An ML-DSA hierarchy is deployed or piloted",
             _assessment.ParallelMlDsa,
             _assessment.IsObserved("hasParallelMlDsa"),
             v => { _assessment.ParallelMlDsa = v; RenderAssess(); },
-            "A Pure ML-DSA CA hierarchy (e.g., ML-DSA-87 root -> ML-DSA-65 issuing -> ML-DSA-44 leaf) is deployed or piloted alongside classical PKI ahead of NIST IR 8547 (2030/2035)."));
+            "A post-quantum hierarchy runs beside the classical one. NIST IR 8547 plans to deprecate classical signatures from 2030 and disallow them after 2035."));
 
         body.Children.Add(AssessTriStateRow(
-            "Zero legacy SHA-1, expired, or orphaned CAs trusted in AD",
+            "AD trusts no SHA-1, expired or retired CA",
             _assessment.CleanAdTrustStores,
             _assessment.IsObserved("cleanAdTrustStores"),
             v => { _assessment.CleanAdTrustStores = v; RenderAssess(); },
-            "AD Trusted Root (CN=Certification Authorities), NTAuth, AIA, and Enrollment Services contain no forgotten SHA-1 roots, weak keys, expired certs, or retired CAs."));
+            "Covers the Certification Authorities, NTAuth, AIA and Enrollment Services containers."));
 
         body.Children.Add(AssessTriStateRow(
-            "Online Issuing CA private keys are hardware-protected (Quasi-Hardware or HSM)",
-            _assessment.HardwareKeyProtection,
-            _assessment.IsObserved("hardwareKeyProtection"),
+            "Online issuing CA keys are in hardware",
+            _assessment.KeyProtection(false).Answer,
+            _assessment.KeyObservations.Any(k => !k.Root) || _assessment.IsObserved("hardwareKeyProtection"),
             v =>
             {
                 _assessment.HardwareKeyProtection = v;
@@ -850,12 +869,12 @@ public partial class MainWindow
                     _assessment.KspMode = "";
                 RenderAssess();
             },
-            "Online Enterprise Issuing CA keys face off-host exfiltration risk (Risk 2) when stored in Pure Software KSP (-10 pt deduction). Answer Yes for FIPS 140-3 HSM or Quasi-Hardware (Smart Card / vTPM), No for Pure Software, or open Guided assessment Step D to classify each Issuing CA."));
+            "A software key can be copied off the server and used elsewhere, so it costs 10 points. Answer Yes for an HSM, smart card or vTPM. The guided assessment, step D, takes each issuing CA on its own."));
 
         body.Children.Add(AssessTriStateRow(
-            "Offline Root CA key custody confirmed (air-gapped ceremony, Quasi-Hardware, or HSM)",
-            _assessment.OfflineRootKeyProtection,
-            _assessment.IsObserved("offlineRootKspMode"),
+            "The offline root key's custody is confirmed",
+            _assessment.KeyProtection(true).Answer,
+            _assessment.KeyObservations.Any(k => k.Root) || _assessment.IsObserved("offlineRootKspMode"),
             v =>
             {
                 _assessment.OfflineRootKeyProtection = v;
@@ -865,24 +884,24 @@ public partial class MainWindow
                     _assessment.OfflineRootKeyMode = "";
                 RenderAssess();
             },
-            "Software with no ceremony is 1/4 once the root is air-gapped, and 0/4 if it is not. A ceremony makes software 2/4, which is 1 point under hardware. Quasi-hardware is 3/4. A key minted in the device or an HSM is 4/4."));
+            "Out of 4 points: 0 for a software key on a networked root, 1 once it is offline, 2 with a witnessed ceremony, 3 for a software key moved into hardware, 4 for one created in hardware."));
 
         body.Children.Add(AssessTriStateRow(
-            "CA lifetimes aligned with NIST 2030/2035 (Issuing < Root)",
+            "CA lifetimes fit the NIST 2030 and 2035 dates",
             _assessment.ValidityAligned,
             _assessment.IsObserved("validityAligned"),
             v => { _assessment.ValidityAligned = v; RenderAssess(); },
-            "Issuing CA lifetime is shorter than Root CA lifetime (e.g., 10y Root / 5y Issuing) and no RSA-2048 CA extends past 2030. Open Guided assessment to inspect/edit exact years."));
+            "Each issuing CA expires before its root, and no RSA-2048 CA runs past 2030. The guided assessment shows the exact dates."));
 
         string statusText, statusBg, statusInk;
         if (_assessment.UnaccountedRootSubCaCount > 0)
         {
-            statusText = $"{_assessment.UnaccountedRootSubCaCount} shadow SubCA(s)";
+            statusText = _assessment.UnaccountedRootSubCaCount + " unaccounted for";
             statusBg = "#FEE2E2"; statusInk = "#991B1B";
         }
         else if (_assessment.TrustHygieneRiskCount > 0 || _assessment.HighRiskTemplateCount > 0)
         {
-            statusText = $"{_assessment.TrustHygieneRiskCount + _assessment.HighRiskTemplateCount} hygiene risk(s)";
+            statusText = Words.Count(_assessment.TrustHygieneRiskCount + _assessment.HighRiskTemplateCount, "risk");
             statusBg = "#FEE2E2"; statusInk = "#991B1B";
         }
         else
@@ -890,18 +909,18 @@ public partial class MainWindow
             var sec1Answers = new[]
             {
                 _assessment.OfflineRootIsolation, _assessment.RootSubCaLedgerReconciled, _assessment.Cnsa10CryptoFloor,
-                _assessment.ParallelMlDsa, _assessment.CleanAdTrustStores, _assessment.HardwareKeyProtection,
-                _assessment.OfflineRootKeyProtection, _assessment.ValidityAligned
+                _assessment.ParallelMlDsa, _assessment.CleanAdTrustStores, _assessment.KeyProtection(false).Answer,
+                _assessment.KeyProtection(true).Answer, _assessment.ValidityAligned
             };
-            (statusText, statusBg, statusInk) = SectionAnswerBadge(sec1Answers, uniqueAdCas > 0 ? $"{uniqueAdCas} AD CA(s)" : null);
+            (statusText, statusBg, statusInk) = SectionAnswerBadge(sec1Answers, uniqueAdCas > 0 ? Words.Count(uniqueAdCas, "CA") + " in AD" : null);
         }
 
         return BuildCollapsibleSectionCard(
             "sec-ca", "1",
-            "CA Inventory, Trust Hygiene & CNSA Crypto Floor",
-            "Confirm offline Root isolation, Root SubCA ledger, AD trust-store hygiene (SHA-1/orphaned CAs), and CNSA 1.0/2.0 CA + leaf floors.",
+            "CAs, trust and algorithms",
+            "Which CAs you have, what AD trusts, and how strong their keys are.",
             statusText, statusBg, statusInk,
-            "Guided assessment...",
+            "Guided assessment…",
             OpenAssessSection1Dialog,
             body);
     }
@@ -924,7 +943,7 @@ public partial class MainWindow
                 Margin = new Thickness(0, 0, 0, 8),
                 Child = new TextBlock
                 {
-                    Text = $"Revocation probes imported: {passCount} of {_assessment.RevocationProbes.Count} URL/certutil check(s) reachable. Open Guided Assessment to view probe details or run off-network checks.",
+                    Text = $"{passCount} of {Words.Count(_assessment.RevocationProbes.Count, "revocation check")} passed. Open the guided assessment for details, or to check from outside your network.",
                     FontSize = 12,
                     Foreground = allOk ? Freeze("#065F46") : Freeze("#991B1B"),
                     TextWrapping = TextWrapping.Wrap
@@ -933,52 +952,52 @@ public partial class MainWindow
         }
 
         body.Children.Add(AssessTriStateRow(
-            "External HTTP CDP/AIA endpoint (plain HTTP, space-free URLs)",
+            "CRLs and CA certificates are on a plain HTTP address",
             _assessment.HttpCdp,
             _assessment.IsObserved("hasHttpCdp"),
             v => { _assessment.HttpCdp = v; RenderAssess(); },
-            "CRLs and CA certificates are published over plain HTTP on an external endpoint (e.g., Azure Blob Storage/CDN, AWS S3/CloudFront, reverse proxy, or dedicated web server) with space-free URLs."));
+            "The CDP and AIA addresses have no spaces and don't need HTTPS. Any web server, object storage or CDN works."));
         body.Children.Add(AssessTriStateRow(
-            "Online Responder (OCSP) deployed for Issuing CA",
+            "The issuing CAs have an Online Responder (OCSP)",
             _assessment.Ocsp,
             _assessment.IsObserved("hasOcsp"),
             v => { _assessment.Ocsp = v; RenderAssess(); },
-            "Active Online Responder (OCSP) infrastructure serving signed, low-latency revocation responses."));
+            "OCSP answers for one certificate at a time, so clients don't download the whole CRL."));
         if (_assessment.ParallelMlDsa == AssessAnswer.Yes && _assessment.Ocsp == AssessAnswer.Yes)
             body.Children.Add(AssessTriStateRow(
-                "Dedicated PQC ML-DSA Online Responder",
+                "ML-DSA certificates have their own Online Responder",
                 _assessment.PqcOcsp,
                 _assessment.IsObserved("hasPqcOcsp"),
                 v => { _assessment.PqcOcsp = v; RenderAssess(); },
-                "A separate Online Responder signing ML-DSA responses with NoHash, distinct from classical RSA/ECDSA OCSP."));
+                "It signs with ML-DSA, apart from the RSA or ECDSA responder."));
         body.Children.Add(AssessTriStateRow(
-            "Resilient CRL schedule & automated publishing sync",
+            "CRLs overlap and publish automatically",
             _assessment.CrlAutomation,
             _assessment.IsObserved("hasCrlAutomation"),
             v => { _assessment.CrlAutomation = v; RenderAssess(); },
-            "Defined Base/Delta CRL overlap cadence plus automated, retry-capable publishing (e.g., Blob/S3 upload pipeline, Event-driven Robocopy, or scheduled sync) rather than fragile direct SMB-only publishing."));
+            "A new CRL is out well before the old one expires, and a failed upload is tried again."));
         body.Children.Add(AssessTriStateRow(
-            "On-network CRL/OCSP verified (certutil -verify -urlfetch)",
+            "Revocation works from inside the network",
             _assessment.OnNetworkRevocationVerified,
             _assessment.IsObserved("onNetworkRevocationVerified"),
             v => { _assessment.OnNetworkRevocationVerified = v; RenderAssess(); },
-            "Verified from a domain-joined workstation that both LDAP and HTTP CDP/AIA (and OCSP if enabled) resolve cleanly with zero revocation errors."));
+            "certutil -verify -urlfetch on a domain computer reached every LDAP, HTTP and OCSP address with no error."));
         body.Children.Add(AssessTriStateRow(
-            "Off-network HTTP CRL/OCSP reachability verified",
+            "Revocation works from outside the network",
             _assessment.OffNetworkRevocationVerified,
             _assessment.IsObserved("offNetworkRevocationVerified"),
             v => { _assessment.OffNetworkRevocationVerified = v; RenderAssess(); },
-            "Verified from a non-domain / off-VPN machine that plain HTTP CDP/AIA and OCSP endpoints are reachable without stalling on unreachable LDAP URLs."));
+            "A computer off the domain and the VPN reached the HTTP and OCSP addresses, without waiting on LDAP ones."));
 
         var answers = new[] { _assessment.HttpCdp, _assessment.Ocsp, _assessment.CrlAutomation, _assessment.OnNetworkRevocationVerified, _assessment.OffNetworkRevocationVerified };
-        var (stText, stBg, stInk) = SectionAnswerBadge(answers, _assessment.RevocationProbes.Count > 0 ? $"{_assessment.RevocationProbes.Count} probe(s)" : null);
+        var (stText, stBg, stInk) = SectionAnswerBadge(answers, _assessment.RevocationProbes.Count > 0 ? Words.Count(_assessment.RevocationProbes.Count, "check") : null);
 
         return BuildCollapsibleSectionCard(
             "sec-rev", "2",
-            "Revocation, CDP/AIA & Client Reachability",
-            "HTTP CDP/AIA hosting (Azure Blob, S3, CDN, proxy, or web server), OCSP, and on-network / off-network certutil verification.",
+            "Revocation",
+            "Where CRLs, CA certificates and OCSP are, and whether clients can reach them.",
             stText, stBg, stInk,
-            "Guided verify...",
+            "Guided assessment…",
             OpenAssessSection2Dialog,
             body);
     }
@@ -987,48 +1006,46 @@ public partial class MainWindow
     {
         var body = new StackPanel();
         body.Children.Add(AssessTriStateRow(
-            "Multi-site HTTP CRL / AIA survivability",
+            "CRLs stay reachable if a site fails",
             _assessment.RedundantHttpRevocation,
             _assessment.IsObserved("hasRedundantHttpRevocation"),
             v => { _assessment.RedundantHttpRevocation = v; RenderAssess(); },
-            "HTTP CDP/AIA endpoints survive a datacenter or region outage (e.g., geo-redundant Azure Blob/S3 + CDN, GSLB/load-balanced multi-site web servers, or redundant reverse proxies) so existing certificates keep validating."));
+            "Certificates already issued keep working. Replicated object storage, a CDN or web servers at two sites all do this."));
         if (_assessment.Ocsp == AssessAnswer.Yes)
             body.Children.Add(AssessTriStateRow(
-                "Multi-site OCSP responder redundancy",
+                "OCSP runs at more than one site",
                 _assessment.RedundantOcsp,
                 _assessment.IsObserved("hasRedundantOcsp"),
                 v => { _assessment.RedundantOcsp = v; RenderAssess(); },
-                "Multiple OCSP responders deployed across distinct sites or regions behind DNS/load balancing."));
+                "Two or more responders share one name through DNS or a load balancer."));
         body.Children.Add(AssessTriStateRow(
-            "Redundant multi-site Issuing CAs (active-active A/B)",
+            "Issuing CAs run at more than one site",
             _assessment.RedundantIssuingCa,
             _assessment.IsObserved("hasRedundantIssuingCa"),
             v => { _assessment.RedundantIssuingCa = v; RenderAssess(); },
-            "Two or more Issuing CAs across distinct sites/regions under the shared Offline Root CA so new issuance continues if one site fails."));
+            "Both are under the same offline root, so new certificates are still issued if one site fails."));
         body.Children.Add(AssessTriStateRow(
-            "Automated daily CA DB & registry backups",
+            "The CA database and registry are backed up every day",
             _assessment.AutomatedDbBackup,
             _assessment.IsObserved("hasAutomatedDbBackup"),
             v => { _assessment.AutomatedDbBackup = v; RenderAssess(); },
-            "Unattended nightly CA database and registry backups (e.g., gMSA + Task Scheduler or backup agent) without storing CA private key passwords."));
+            "It runs unattended, and stores no CA key password."));
         body.Children.Add(AssessTriStateRow(
-            "Practiced CA backup & recovery drill (past 12 mo)",
+            "You restored a CA from backup in the past year",
             _assessment.PracticedBackupDrill,
             false,
             v => { _assessment.PracticedBackupDrill = v; RenderAssess(); },
-            "Full CA database and key recovery tested in a non-production restore exercise within the last 12 months."));
+            "The database and the key, on a test server."));
 
-        var drPillar = scorecard.Pillars.FirstOrDefault(p => p.Name.StartsWith("Disaster", StringComparison.Ordinal));
-        var stText = drPillar is not null ? $"DR {drPillar.Earned}/{drPillar.Max} pts" : "Review DR";
-        var stBg = drPillar is not null && drPillar.Percent >= 75 ? "#DCFCE7" : drPillar is not null && drPillar.Percent >= 40 ? "#FEF3C7" : "#FEE2E2";
-        var stInk = drPillar is not null && drPillar.Percent >= 75 ? "#166534" : drPillar is not null && drPillar.Percent >= 40 ? "#92400E" : "#991B1B";
+        var (stText, stBg, stInk) = SectionAnswerBadge([_assessment.RedundantHttpRevocation, _assessment.RedundantIssuingCa,
+            .. _assessment.Ocsp == AssessAnswer.Yes ? new[] { _assessment.RedundantOcsp } : [], _assessment.AutomatedDbBackup, _assessment.PracticedBackupDrill]);
 
         return BuildCollapsibleSectionCard(
             "sec-dr", "3",
-            "Disaster Resiliency & Business Continuity",
-            "Datacenter/region failure survivability: HTTP revocation continuity, active-active Issuing CAs, backups, and restore drills.",
+            "Outages and backups",
+            "What still works when a site fails, and how you would get a CA back.",
             stText, stBg, stInk,
-            "Guided assessment...",
+            "Guided assessment…",
             OpenAssessSection3Dialog,
             body);
     }
@@ -1051,35 +1068,35 @@ public partial class MainWindow
         }
 
         body.Children.Add(AssessTriStateRow(
-            "AD CS role separation enforced (RoleSeparationEnabled=1)",
+            "AD CS role separation is on",
             _assessment.RoleSeparation,
             _assessment.IsObserved("hasRoleSeparation"),
             v => { _assessment.RoleSeparation = v; RenderAssess(); },
-            "Common Criteria role separation enabled with distinct CA Admin, Certificate Manager, Auditor, and Backup Operator groups (no overlapping membership)."));
+            "RoleSeparationEnabled is 1, and nobody is in two of the CA administrator, certificate manager, auditor and backup operator groups."));
         body.Children.Add(AssessTriStateRow(
-            "CA auditing enabled (AuditFilter = 127 + local auditpol)",
+            "CA auditing is on",
             _assessment.CaAuditing,
             _assessment.IsObserved("hasCaAuditing"),
             v => { _assessment.CaAuditing = v; RenderAssess(); },
-            "All 7 AD CS audit categories enabled (AuditFilter = 127) paired with OS Object Access / Certification Services auditing."));
+            "AuditFilter is 127, and Windows audits Certification Services events too. Both are needed."));
         body.Children.Add(AssessTriStateRow(
-            "Static RPC port pinning on Issuing CA / DCs",
+            "RPC uses fixed ports on CAs and domain controllers",
             _assessment.StaticRpc,
             _assessment.IsObserved("hasStaticRpc"),
             v => { _assessment.StaticRpc = v; RenderAssess(); },
-            "DCOM/RPC endpoints pinned to fixed ports on Issuing CAs and Domain Controllers so firewalls do not require wide dynamic port ranges."));
+            "Firewalls can then open one port in place of the whole dynamic range."));
         body.Children.Add(AssessTriStateRow(
-            "Proactive alerts for pending approvals & CRL expiry",
+            "Alerts for pending requests and expiring CRLs",
             _assessment.PkiAlerting,
             _assessment.IsObserved("hasPkiAlerting"),
             v => { _assessment.PkiAlerting = v; RenderAssess(); },
-            "Automated email, SIEM, or monitoring alerts for pending certificate approval requests and upcoming Issuing or Root CRL/CA expirations."));
+            "By email, SIEM or monitoring. Include CA certificates and the root CRL."));
 
         string stText, stBg, stInk;
         if (_assessment.DiscoveredCas.Count > 0)
         {
             var insp = _assessment.DiscoveredCas.Count(c => c.LocalInspected);
-            stText = $"{insp}/{_assessment.DiscoveredCas.Count} CA(s) inspected";
+            stText = $"{insp} of {Words.Count(_assessment.DiscoveredCas.Count, "CA")} inspected";
             stBg = insp == _assessment.DiscoveredCas.Count ? "#DCFCE7" : "#FEF3C7";
             stInk = insp == _assessment.DiscoveredCas.Count ? "#166534" : "#92400E";
         }
@@ -1091,10 +1108,10 @@ public partial class MainWindow
 
         return BuildCollapsibleSectionCard(
             "sec-host", "4",
-            "Per-CA Host Security Controls",
-            "Verify RoleSeparationEnabled, AuditFilter=127, static RPC, KSP, and alerting on each active Issuing CA (detects cross-CA drift).",
+            "Settings on each CA",
+            "Role separation, auditing, RPC ports, key provider and alerts, and where CAs differ from each other.",
             stText, stBg, stInk,
-            "Guided per-CA...",
+            "Guided assessment…",
             OpenAssessSection4Dialog,
             body);
     }
@@ -1103,59 +1120,59 @@ public partial class MainWindow
     {
         var body = new StackPanel();
         body.Children.Add(AssessTriStateRow(
-            "Dedicated Tier 0 PKI management jump host / PAW",
+            "Administrators use a jump server or privileged workstation",
             _assessment.JumpServer,
             false,
             v => { _assessment.JumpServer = v; RenderAssess(); },
-            "Admins manage Tier 0 PKI servers strictly from a hardened jump host or PAW with isolated RDP/WinRM/RSAT access."));
+            "PKI servers accept RDP, WinRM and remote tools only from there."));
         body.Children.Add(AssessTriStateRow(
-            "Tier 0 AD isolation & DC logon restriction GPO",
+            "Tier 0 accounts and logon limits are in place",
             _assessment.Tier0Hardening,
             false,
             v => { _assessment.Tier0Hardening = v; RenderAssess(); },
-            "Dedicated Tier 0 admin OU/accounts paired with Domain Controller interactive/RDP logon restriction GPOs."));
+            "Tier 0 has its own accounts, and a GPO limits who signs in to domain controllers."));
         body.Children.Add(AssessTriStateRow(
-            "Windows Security Baseline GPOs enforced",
+            "The Windows security baseline is applied",
             _assessment.SecurityBaseline,
             false,
             v => { _assessment.SecurityBaseline = v; RenderAssess(); },
-            "Hardened Windows Security Baselines applied across Domain Controllers and PKI servers (NTLMv2, SMB signing, LDAP signing/channel binding)."));
+            "On domain controllers and PKI servers. It covers NTLMv2, SMB signing and LDAP signing."));
         body.Children.Add(AssessTriStateRow(
-            "Host firewall deny-inbound segmentation",
+            "The host firewall blocks inbound traffic by default",
             _assessment.DenyInboundFirewall,
             false,
             v => { _assessment.DenyInboundFirewall = v; RenderAssess(); },
-            "Default-deny inbound host firewall policy scoped strictly to required PKI ports and management jump host IPs."));
+            "It opens only the PKI ports, and management only from the jump server."));
         body.Children.Add(AssessTriStateRow(
-            "Formal Key Ceremonies & physical custody records",
+            "Key ceremonies are documented",
             _assessment.KeyCeremony,
             false,
             v => { _assessment.KeyCeremony = v; RenderAssess(); },
-            "Documented Root/Issuing CA key ceremonies with signed transcripts, witness attestations, and tamper-evident custody logs."));
+            "There are signed records, witnesses and custody logs for the root and issuing CA keys."));
         if (_assessment.KeyCeremony == AssessAnswer.Yes)
         {
             var modeBox = AssessCombo("AssessCeremonyMode",
                 LabCeremony.Modes.Select(m => (m.Id, m.Title)).ToList(),
                 _assessment.CeremonyMode,
                 v => { _assessment.CeremonyMode = v; RenderAssess(); });
-            body.Children.Add(LabeledAssess("Key Ceremony protection mode", modeBox));
+            body.Children.Add(LabeledAssess("How the ceremony protects the key", modeBox));
         }
         body.Children.Add(AssessTriStateRow(
-            "Witnessed change ratification (separation of duties)",
+            "A second person approves PKI changes",
             _assessment.ChangeRatification,
             false,
             v => { _assessment.ChangeRatification = v; RenderAssess(); },
-            "Independent second-person review and sign-off required for PKI configuration, template, and ceremony changes."));
+            "For CA settings, templates and ceremonies."));
 
         var answers = new[] { _assessment.JumpServer, _assessment.Tier0Hardening, _assessment.SecurityBaseline, _assessment.DenyInboundFirewall, _assessment.KeyCeremony, _assessment.ChangeRatification };
         var (stText, stBg, stInk) = SectionAnswerBadge(answers);
 
         return BuildCollapsibleSectionCard(
             "sec-gov", "5",
-            "Tier 0 Isolation, Governance & Ceremonies",
-            "Human-verified controls that scripts alone cannot prove: PAW/jump host, Tier 0 GPOs, key ceremony transcripts, and witnessed changes.",
+            "Administration and ceremonies",
+            "What a script can't prove, so a person has to answer.",
             stText, stBg, stInk,
-            "Guided review...",
+            "Guided assessment…",
             OpenAssessSection5Dialog,
             body);
     }
@@ -1186,11 +1203,11 @@ public partial class MainWindow
     {
         var stack = new StackPanel();
         var telemetry = scorecard.Telemetry ?? _assessment.ComputeTelemetry();
-        var scoreColor = ScoreRingBrush(scorecard.Score);
+        var scoreColor = scorecard.Started ? ScoreRingBrush(scorecard.Score) : (Brush)FindResource("Ink");
 
         var top = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
         var ringPanel = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 16, 0) };
-        ringPanel.Children.Add(BuildScoreRing(scorecard.Score, 92, 8.5, "out of 100", "AssessScoreNumber"));
+        ringPanel.Children.Add(BuildScoreRing(scorecard.Score, 92, 8.5, "out of 100", "AssessScoreNumber", scored: scorecard.Started));
         ringPanel.Children.Add(new Border
         {
             Background = StepBadge,
@@ -1232,7 +1249,7 @@ public partial class MainWindow
                 Margin = new Thickness(0, 0, 0, 8),
                 Child = new TextBlock
                 {
-                    Text = $"Shadow SubCA Alert: Root CA ledger shows {_assessment.RootIssuedSubCas.Count} active unrevoked SubCA cert(s), vs. {_assessment.ExpectedActiveSubCaCount} expected active Issuing CA(s) in AD ({_assessment.UnaccountedRootSubCaCount} unaccounted).",
+                    Text = $"The root CA issued {Words.Count(_assessment.RootIssuedSubCas.Count, "CA certificate")} that nobody revoked, but AD publishes {Words.Count(_assessment.ExpectedActiveSubCaCount, "active issuing CA")}. {_assessment.UnaccountedRootSubCaCount} unaccounted for.",
                     FontSize = 11.5,
                     Foreground = Freeze("#991B1B"),
                     TextWrapping = TextWrapping.Wrap
@@ -1253,8 +1270,8 @@ public partial class MainWindow
                 Child = new TextBlock
                 {
                     Text = _assessment.Sha1TrustCount > 0
-                        ? $"AD Trust Store Alert: {_assessment.Sha1TrustCount} legacy SHA-1 CA certificate(s) ({_assessment.TrustHygieneRiskCount} total risk item(s)) are still published in AD. Open Section 1 to review & triage."
-                        : $"AD Trust Store Hygiene: {_assessment.TrustHygieneRiskCount} expired, weak-key, or decommissioned CA certificate(s) are still published in AD.",
+                        ? $"AD still trusts {Words.Count(_assessment.Sha1TrustCount, "SHA-1 CA certificate")}, out of {Words.Count(_assessment.TrustHygieneRiskCount, "risk")} found. Open section 1 to review them."
+                        : $"AD still trusts {Words.Count(_assessment.TrustHygieneRiskCount, "CA certificate")} that may be a risk: expired, a weak key, or retired.",
                     FontSize = 11.5,
                     Foreground = Freeze("#991B1B"),
                     TextWrapping = TextWrapping.Wrap
@@ -1274,7 +1291,7 @@ public partial class MainWindow
                 Margin = new Thickness(0, 0, 0, 8),
                 Child = new TextBlock
                 {
-                    Text = $"Exfiltration Risk Deduction (-{scorecard.PenaltyPoints} pts · base {scorecard.BaseScore} \u2192 {scorecard.Score}): {scorecard.PenaltyReason}",
+                    Text = $"Software key deduction (-{scorecard.PenaltyPoints} pts · base {scorecard.BaseScore} \u2192 {scorecard.Score}): {scorecard.PenaltyReason}",
                     FontSize = 11.5,
                     Foreground = Freeze("#991B1B"),
                     TextWrapping = TextWrapping.Wrap
@@ -1282,8 +1299,8 @@ public partial class MainWindow
             });
         }
 
-        // Disaster Resiliency Verdict
-        stack.Children.Add(new Border
+        // What a site outage takes down, once either question is answered
+        if (scorecard.DisasterResiliencyVerdict.Length > 0) stack.Children.Add(new Border
         {
             Background = Freeze("#F0FDFA"),
             BorderBrush = Freeze("#99F6E4"),
@@ -1363,10 +1380,10 @@ public partial class MainWindow
                 Margin = new Thickness(0, 10, 0, 4),
                 Child = new TextBlock
                 {
-                    Text = $"{telemetry.UnsureCount} control(s) marked 'Unsure' (0 credit until verified): "
+                    Text = Words.Count(telemetry.UnsureCount, "answer") + " marked Unsure, with no points until verified: "
                         + string.Join(", ", telemetry.UnsureItems.Take(4).Select(i => i.Title))
                         + (telemetry.UnsureCount > 4 ? $" +{telemetry.UnsureCount - 4} more" : "")
-                        + ". Full verification checklist is included in the exported report.",
+                        + ". The exported report has the whole checklist.",
                     FontSize = 11.5,
                     Foreground = Freeze("#92400E"),
                     TextWrapping = TextWrapping.Wrap
@@ -1375,7 +1392,7 @@ public partial class MainWindow
         }
 
         // Top prioritized remediation gaps — compact expandable point cards with hover tooltips
-        if (scorecard.NextTimeRecommendations.Count > 0)
+        if (scorecard.Started && scorecard.NextTimeRecommendations.Count > 0)
         {
             var prioHead = new DockPanel { Margin = new Thickness(0, 12, 0, 6) };
             if (scorecard.NextTimeRecommendations.Count > 6)
@@ -1394,7 +1411,7 @@ public partial class MainWindow
             }
             prioHead.Children.Add(new TextBlock
             {
-                Text = "TOP PRIORITIES TO STRENGTHEN THIS PKI",
+                Text = "WHAT TO DO FIRST",
                 FontSize = 11,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = (Brush)FindResource("Muted"),
@@ -1527,7 +1544,7 @@ public partial class MainWindow
         var actions = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
         var exportBtn = new Button
         {
-            Content = "Export Assessment Report (HTML + MD)...",
+            Content = "Export report…",
             Style = Chip("ChipButtonPrimary"),
             Margin = new Thickness(0, 0, 8, 6)
         };
@@ -1537,10 +1554,10 @@ public partial class MainWindow
 
         var buildBtn = new Button
         {
-            Content = "Build a Remediation Lab  \u203A",
+            Content = "Try the fixes in a lab  \u203A",
             Style = Chip("ChipButtonAccent"),
             Margin = new Thickness(0, 0, 0, 6),
-            ToolTip = "Carry this assessed PKI posture into the Lab Designer to build and test improvements in an isolated lab."
+            ToolTip = "Start a lab design from these answers, to test improvements before you make them."
         };
         AutomationProperties.SetAutomationId(buildBtn, "AssessToBuildButton");
         buildBtn.Click += (_, _) =>
@@ -1548,6 +1565,7 @@ public partial class MainWindow
             var baseDesign = NewDesign();
             foreach (var pair in _assessment.ToDesignAnswers())
                 baseDesign[pair.Key] = pair.Value;
+            _startingKeys = null;
             _startDesign = LabDesigner.Resolve(_workspace.Catalog, baseDesign);
             ShowLabs();
         };
@@ -1586,9 +1604,9 @@ public partial class MainWindow
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(10, 0, 0, 0)
         };
-        seg.Children.Add(TriStateButton("Yes", value == AssessAnswer.Yes, "#DCFCE7", "#166534", "#86EFAC", () => onChanged(AssessAnswer.Yes)));
-        seg.Children.Add(TriStateButton("No", value == AssessAnswer.No, "#FEE2E2", "#991B1B", "#FCA5A5", () => onChanged(AssessAnswer.No)));
-        seg.Children.Add(TriStateButton("Unsure", value == AssessAnswer.Unsure, "#FEF3C7", "#92400E", "#FCD34D", () => onChanged(AssessAnswer.Unsure)));
+        seg.Children.Add(TriStateButton(label, "Yes", value == AssessAnswer.Yes, "#DCFCE7", "#166534", "#86EFAC", () => onChanged(AssessAnswer.Yes)));
+        seg.Children.Add(TriStateButton(label, "No", value == AssessAnswer.No, "#FEE2E2", "#991B1B", "#FCA5A5", () => onChanged(AssessAnswer.No)));
+        seg.Children.Add(TriStateButton(label, "Unsure", value == AssessAnswer.Unsure, "#FEF3C7", "#92400E", "#FCD34D", () => onChanged(AssessAnswer.Unsure)));
         DockPanel.SetDock(seg, Dock.Right);
         row.Children.Add(seg);
 
@@ -1617,7 +1635,7 @@ public partial class MainWindow
         };
     }
 
-    private Button TriStateButton(string text, bool selected, string activeBg, string activeInk, string activeBorder, Action onClick)
+    private Button TriStateButton(string question, string text, bool selected, string activeBg, string activeInk, string activeBorder, Action onClick)
     {
         var btn = new Button
         {
@@ -1632,6 +1650,7 @@ public partial class MainWindow
             BorderThickness = new Thickness(1),
             Cursor = System.Windows.Input.Cursors.Hand
         };
+        AutomationProperties.SetName(btn, question + ": " + text + (selected ? ", selected" : ""));
         btn.Click += (_, _) =>
         {
             if (!selected)
@@ -1665,7 +1684,7 @@ public partial class MainWindow
             importedCount++;
         }
 
-        StatusText.Text = $"Merged {importedCount} JSON file(s) from {_assessment.CollectedSourceHost} ({_assessment.ObservedFields.Count} field(s) observed).";
+        StatusText.Text = $"Imported {Words.Count(importedCount, "file")} from {_assessment.CollectedSourceHost}. {Words.Count(_assessment.ObservedFields.Count, "answer")} filled in.";
         RenderAssess();
         return true;
     }
@@ -1684,7 +1703,7 @@ public partial class MainWindow
         if (!exists) return;
         var dlg = new SaveFileDialog
         {
-            Title = "Save Read-Only PKI Assessment Collector (recommended: C:\\Temp\\PkiFoundry)",
+            Title = "Save the read-only collector (C:\\Temp\\PkiFoundry works well)",
             FileName = "Get-PkiPostureAssessment.ps1",
             Filter = "PowerShell script (*.ps1)|*.ps1"
         };
@@ -1705,7 +1724,7 @@ public partial class MainWindow
     {
         var dlg = new SaveFileDialog
         {
-            Title = "Export PKI Assessment Scorecard",
+            Title = "Export the assessment report",
             FileName = "pki-assessment-scorecard.html",
             Filter = "HTML report (*.html)|*.html"
         };
@@ -1717,18 +1736,9 @@ public partial class MainWindow
         File.WriteAllText(dlg.FileName, html);
         var mdPath = Path.ChangeExtension(dlg.FileName, ".md");
         File.WriteAllText(mdPath, PkiAssessmentProfile.WriteMarkdownReport(_assessment, scorecard, now));
-        StatusText.Text = "Exported PKI Assessment Scorecard to " + dlg.FileName + " and " + Path.GetFileName(mdPath);
+        StatusText.Text = "Exported the assessment report to " + dlg.FileName + " and " + Path.GetFileName(mdPath);
         ShowSaved("Assessment exported", "Saved HTML and Markdown scorecard reports.");
     }
-
-    private static TextBlock AssessGroupHeader(string title) => new()
-    {
-        Text = title,
-        FontSize = 13,
-        FontWeight = FontWeights.SemiBold,
-        Foreground = TealInk,
-        Margin = new Thickness(0, 12, 0, 4)
-    };
 
     private static StackPanel LabeledAssess(string label, UIElement control, bool observed = false)
     {

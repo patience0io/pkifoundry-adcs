@@ -120,22 +120,14 @@ public sealed class AdTrustEntry
         : LabKeyStorage.CanonicalMode(KspMode) switch
         {
             LabKeyStorage.Software => "Software KSP",
-            LabKeyStorage.QuasiHardware => "Quasi-Hardware (vTPM / Smart Card)",
+            LabKeyStorage.QuasiHardware => "Software-then-hardware (vTPM / Smart Card)",
             LabKeyStorage.Custom => "Hardware / Custom HSM KSP",
+            LabKeyStorage.Native => "Declared device generation",
             _ => "KSP Unsure"
         };
 
     public bool HasHygieneRisk =>
         IsSha1 || IsWeakKey || IsExpired || LifecycleStatus == CaLifecycleStatus.DecommissionedStillTrusted;
-
-    public string StoreLabel => Store switch
-    {
-        "TrustedRoot" => "Trusted Root (AD)",
-        "NTAuth" => "NTAuth Store",
-        "IssuingCa" => "Enrollment Services",
-        "AIA" => "AD AIA",
-        _ => Store
-    };
 
     public static string StoreLabelOf(string store) => store switch
     {
@@ -148,10 +140,10 @@ public sealed class AdTrustEntry
 
     public static string StoreDescription(string store) => store switch
     {
-        "TrustedRoot" => "CN=Certification Authorities — pushed via AD/Group Policy into every domain member's Trusted Root Certification Authorities store. Any forgotten or legacy SHA-1 root left here is still trusted by every domain endpoint.",
-        "NTAuth" => "CN=NTAuthCertificates — authorizes certificates issued by this CA for Active Directory authentication (smart card logon, Kerberos/PKINIT, domain machine/user auth). Retired CAs left here remain trusted for AD sign-in.",
-        "IssuingCa" => "CN=Enrollment Services — advertises this Enterprise Issuing CA to domain clients for certificate enrollment and lists the certificate templates it publishes.",
-        "AIA" => "CN=AIA (Authority Information Access) — pushed via AD/Group Policy into every domain member's Intermediate Certification Authorities store so clients can build certificate chains without downloading intermediate certs.",
+        "TrustedRoot" => "CN=Certification Authorities. Pushed via AD/Group Policy into every domain member's Trusted Root Certification Authorities store. Any forgotten or legacy SHA-1 root left here is still trusted by every domain endpoint.",
+        "NTAuth" => "CN=NTAuthCertificates. Authorizes certificates issued by this CA for Active Directory authentication (smart card logon, Kerberos/PKINIT, domain machine/user auth). Retired CAs left here remain trusted for AD sign-in.",
+        "IssuingCa" => "CN=Enrollment Services. Advertises this Enterprise Issuing CA to domain clients for certificate enrollment and lists the certificate templates it publishes.",
+        "AIA" => "CN=AIA (Authority Information Access). Pushed via AD/Group Policy into every domain member's Intermediate Certification Authorities store so clients can build certificate chains without downloading intermediate certs.",
         _ => "Active Directory Public Key Services certificate container."
     };
 
@@ -159,7 +151,7 @@ public sealed class AdTrustEntry
     {
         CaLifecycleStatus.ActiveProduction => "Active production",
         CaLifecycleStatus.LegacyMigrating => "Legacy / migrating",
-        CaLifecycleStatus.DecommissionedStillTrusted => "Decommissioned — still in AD",
+        CaLifecycleStatus.DecommissionedStillTrusted => "Retired, but still in AD",
         _ => "Unsure / needs triage"
     };
 
@@ -236,6 +228,9 @@ public sealed record AssessmentTelemetry(
 /// </summary>
 public sealed class PkiAssessmentProfile
 {
+    /// <summary>How the note about CA certificates that the root issued begins.</summary>
+    public const string RootNote = "The root CA issued";
+
     public string Organization { get; set; } = "";
     public string EnvironmentName { get; set; } = "Existing Enterprise PKI";
 
@@ -326,11 +321,22 @@ public sealed class PkiAssessmentProfile
     public List<RevocationProbeResult> RevocationProbes { get; set; } = [];
     public List<string> ObservedFields { get; set; } = [];
     public List<string> RawNotes { get; set; } = [];
+    public List<AssessedCaKey> KeyObservations { get; set; } = [];
+
+    // Keep answers editable, but apply the same local findings in the dashboard, score and verification list.
+    public (AssessAnswer Answer, bool Software, bool Gap) KeyProtection(bool root)
+    {
+        var observations = KeyObservations.Where(k => k.Root == root).ToArray();
+        var software = observations.Any(k => k.Software);
+        var gap = observations.Any(k => k.Risk || k.Incomplete) && (root || !software);
+        var answer = root ? OfflineRootKeyProtection : HardwareKeyProtection;
+        if (!root && software) answer = AssessAnswer.No;
+        else if (gap) answer = observations.Any(k => k.Risk) ? AssessAnswer.No : AssessAnswer.Unsure;
+        return (answer, software, gap);
+    }
 
     public int TrustHygieneRiskCount => GroupedAdTrustCas().Count(g => g.Entries.Any(e => e.HasHygieneRisk));
     public int Sha1TrustCount => GroupedAdTrustCas().Count(g => g.Entries.Any(e => e.IsSha1));
-    public int DecommissionedOrExpiredCount => GroupedAdTrustCas().Count(g => g.Entries.Any(e => e.IsExpired || e.LifecycleStatus == CaLifecycleStatus.DecommissionedStillTrusted));
-
     /// <summary>
     /// Groups raw AD trust-store records by unique CA certificate (Thumbprint when known, else CA name + algorithm + expiry)
     /// so a CA published in Enrollment Services, NTAuth, and AIA appears once with all of its AD store badges, while two
@@ -387,7 +393,7 @@ public sealed class PkiAssessmentProfile
     /// <summary>
     /// Rolls up per-CA KSP classifications from active (non-decommissioned, non-expired) CAs in Step B / Step D
     /// into Online Issuing CA key protection and Offline Root CA key protection independently.
-    /// Uses conservative rollup across multiple online Issuing CAs (any Pure Software Issuing CA flags software).
+    /// Uses conservative rollup across multiple online Issuing CAs (any software Issuing CA flags software).
     /// </summary>
     public void SyncKeyProtectionFromPerCaInventory()
     {
@@ -495,40 +501,40 @@ public sealed class PkiAssessmentProfile
     {
         var controls = new List<(string Category, string Title, AssessAnswer Answer, string Verify)>
         {
-            ("CA Hierarchy & Isolation", "Offline Root CA isolates trust anchor keys", OfflineRootIsolation, "Confirm whether your Root CA is offline/standalone (2-tier or 3-tier) via -Scope AdInventory."),
-            ("CA Hierarchy & Isolation", "Offline Root CA unrevoked SubCA ledger matches active CAs", RootSubCaLedgerReconciled, "Run Get-PkiPostureAssessment.ps1 -Scope RootAudit (certutil -view -restrict Disposition=20) on the Standalone Root CA to verify no unexpected unrevoked SubCA certificates exist."),
-            ("CA Hierarchy & Isolation", "Dedicated Tier 0 PKI management jump host / PAW", JumpServer, "Confirm whether admins manage Tier 0 PKI hosts exclusively from a hardened jump host / PAW."),
-            ("Cryptography & Key Protection", "Active CAs and leaf templates meet RSA-3072 or ECDSA P-384 (CNSA 1.0 also requires SHA-384)", Cnsa10CryptoFloor, "Run -Scope AdInventory to audit published AD certificate templates and -Scope LocalCa to sample active issued leaf certs."),
-            ("Cryptography & Key Protection", "Zero legacy SHA-1, expired, or orphaned CAs trusted in AD", CleanAdTrustStores, "Run -Scope AdInventory to inspect AD Trusted Root, NTAuth, AIA, and Enrollment Services containers."),
-            ("Cryptography & Key Protection", "Post-quantum / CNSA 2.0 ML-DSA hierarchy deployed or piloted", ParallelMlDsa, "Run Get-PkiPostureAssessment.ps1 -Scope AdInventory to check AD Enrollment Services for ML-DSA CAs."),
-            ("Cryptography & Key Protection", "Online Issuing CA private keys are hardware-protected (Quasi-Hardware or HSM)", HardwareKeyProtection, "Run -Scope LocalCa on each active Issuing CA (or classify each CA in Section 1 Step D) to confirm FIPS 140-3 HSM or Quasi-Hardware key storage."),
-            ("Cryptography & Key Protection", "Offline Root CA key custody confirmed (air-gapped custody, Quasi-Hardware, or HSM)", OfflineRootKeyProtection, "Confirm how your air-gapped Offline Root CA key is protected (offline safe + witnessed ceremony custody, Quasi-Hardware Smart Card/vTPM, or FIPS 140-3 HSM) in Section 1 Step D or via -Scope RootAudit."),
-            ("Cryptography & Key Protection", "CA lifetimes aligned with NIST IR 8547 (2030/2035)", ValidityAligned, "Verify Issuing CA validity < Root CA validity and that no RSA-2048 certs extend past 2030 or classical CAs lack a 2035 PQC migration plan."),
-            ("Revocation & Availability", "External HTTP CDP/AIA endpoint", HttpCdp, "Inspect an issued certificate's CDP/AIA extensions or pkiview.msc to confirm plain HTTP URLs (object storage/CDN, reverse proxy, or web server)."),
-            ("Revocation & Availability", "Online Responder (OCSP) deployed", Ocsp, "Check AIA extensions for OCSP URLs and verify responder health."),
-            ("Revocation & Availability", "Resilient CRL schedule & automated publishing", CrlAutomation, "Confirm Base/Delta CRL overlap schedules and automated retry-capable publishing (Blob/S3 pipeline, Event-driven Robocopy, or scheduled sync)."),
-            ("Revocation & Availability", "On-network CRL/OCSP verification (certutil -verify -urlfetch)", OnNetworkRevocationVerified, "Run certutil -verify -urlfetch <sample.cer> (or -Scope RevocationVerify -NetworkContext OnNetwork) from a domain-joined workstation to confirm LDAP + HTTP CDP/OCSP resolve cleanly."),
-            ("Revocation & Availability", "Off-network HTTP CRL/OCSP verification", OffNetworkRevocationVerified, "Test HTTP CDP/AIA and OCSP URLs from an off-VPN/non-domain machine (-Scope RevocationVerify -NetworkContext OffNetwork) to confirm endpoints validate without stalling on LDAP."),
-            ("Disaster Resiliency & Business Continuity", "Multi-site HTTP CRL / AIA survivability", RedundantHttpRevocation, "Verify HTTP CDP/AIA hosting survives a datacenter/region outage (geo-redundant Azure Blob/S3 + CDN, GSLB/load-balanced web servers, or redundant proxies)."),
-            ("Disaster Resiliency & Business Continuity", "Redundant Site A / Site B Issuing CAs", RedundantIssuingCa, "Check AD Enrollment Services for multiple active Issuing CAs under the same Root CA."),
-            ("Disaster Resiliency & Business Continuity", "Automated daily CA DB backups", AutomatedDbBackup, "Check Task Scheduler or backup tooling on each active Issuing CA for unattended CA DB + registry backups."),
-            ("Disaster Resiliency & Business Continuity", "Practiced CA backup & recovery drill", PracticedBackupDrill, "Review DR exercise logs or schedule a non-production CA restore test."),
-            ("Hardening & Access Control", "Tier 0 AD isolation & DC logon hardening", Tier0Hardening, "Check Domain Controllers OU GPOs for Deny Logon Locally / RDP restrictions to Tier 0 accounts."),
-            ("Hardening & Access Control", "Windows Security Baseline GPOs", SecurityBaseline, "Review linked GPOs on Domain Controllers and PKI servers for NTLMv2, SMB signing, and LDAP signing."),
-            ("Hardening & Access Control", "AD CS role separation (RoleSeparationEnabled=1)", RoleSeparation, "Run Get-PkiPostureAssessment.ps1 -Scope LocalCa on each active Issuing CA or check certutil -getreg CA\\RoleSeparationEnabled."),
-            ("Hardening & Access Control", "Host firewall deny-inbound segmentation", DenyInboundFirewall, "Inspect Windows Defender Firewall inbound default action on CA and PKI web hosts."),
-            ("Hardening & Access Control", "Static RPC port pinning on CA / DCs", StaticRpc, "Inspect DCOM AppID {D99E6E74-FC88-11D0-B498-00A0C90312F3} Endpoints on each Issuing CA."),
-            ("Governance, Monitoring & Auditability", "Formal Key Ceremonies & physical custody", KeyCeremony, "Locate signed Root/Issuing CA key ceremony transcripts, witness attestations, and safe/envelope custody logs."),
-            ("Governance, Monitoring & Auditability", "Witnessed change ratification (separation of duties)", ChangeRatification, "Review PKI change control records for independent witness sign-off."),
-            ("Governance, Monitoring & Auditability", "CA auditing enabled (AuditFilter = 127)", CaAuditing, "Run Get-PkiPostureAssessment.ps1 -Scope LocalCa on each active Issuing CA or check certutil -getreg CA\\AuditFilter."),
-            ("Governance, Monitoring & Auditability", "Proactive alerting for pending approvals & CRL expiry", PkiAlerting, "Verify monitoring/SIEM or Scheduled Task alerts trigger on pending requests and CRL NextUpdate thresholds.")
+            ("Hierarchy and isolation", "The root CA is offline", OfflineRootIsolation, "Confirm that the root is a standalone server with no network."),
+            ("Hierarchy and isolation", "Every CA the root signed is accounted for", RootSubCaLedgerReconciled, "Run Get-PkiPostureAssessment.ps1 -Scope RootAudit on the root, and account for each CA certificate it lists."),
+            ("Hierarchy and isolation", "Administrators use a jump server or privileged workstation", JumpServer, "Ask where administrators connect from, and whether PKI servers refuse anything else."),
+            ("Cryptography and keys", "CAs and templates use RSA-3072 or ECDSA P-384 at least", Cnsa10CryptoFloor, "Run -Scope AdInventory to read the templates, and -Scope LocalCa to sample issued certificates. CNSA 1.0 also asks for SHA-384."),
+            ("Cryptography and keys", "AD trusts no SHA-1, expired or retired CA", CleanAdTrustStores, "Run -Scope AdInventory to read the AD containers."),
+            ("Cryptography and keys", "An ML-DSA hierarchy is deployed or piloted", ParallelMlDsa, "Run -Scope AdInventory, and look for an ML-DSA CA."),
+            ("Cryptography and keys", "Online issuing CA keys are in hardware", KeyProtection(false).Answer, "Run -Scope LocalCa on each issuing CA, and read its provider and export policy. How the key was first created needs a record of its own."),
+            ("Cryptography and keys", "The offline root key's custody is confirmed", KeyProtection(true).Answer, "Run -Scope RootAudit on the root, then find the ceremony and custody records."),
+            ("Cryptography and keys", "CA lifetimes fit the NIST 2030 and 2035 dates", ValidityAligned, "Check that each issuing CA expires before its root, that no RSA-2048 CA runs past 2030, and that there is a plan for 2035."),
+            ("Revocation and availability", "CRLs and CA certificates are on a plain HTTP address", HttpCdp, "Look at the CDP and AIA addresses in an issued certificate, or in pkiview.msc."),
+            ("Revocation and availability", "The issuing CAs have an Online Responder (OCSP)", Ocsp, "Look for an OCSP address in an issued certificate's AIA extension, and check that it answers."),
+            ("Revocation and availability", "CRLs overlap and publish automatically", CrlAutomation, "Check the overlap settings, and that a failed upload is tried again."),
+            ("Revocation and availability", "Revocation works from inside the network", OnNetworkRevocationVerified, "Run -Scope RevocationVerify -NetworkContext OnNetwork on a domain computer."),
+            ("Revocation and availability", "Revocation works from outside the network", OffNetworkRevocationVerified, "Run -Scope RevocationVerify -NetworkContext OffNetwork on a computer off the domain and the VPN."),
+            ("Outages and backups", "CRLs stay reachable if a site fails", RedundantHttpRevocation, "Find out where the CRLs are hosted, and what happens if that site fails."),
+            ("Outages and backups", "Issuing CAs run at more than one site", RedundantIssuingCa, "Look in Enrollment Services for more than one issuing CA under the same root, and find out where each one is."),
+            ("Outages and backups", "The CA database and registry are backed up every day", AutomatedDbBackup, "Look for a scheduled task or backup agent on each issuing CA, and check the last backup."),
+            ("Outages and backups", "You restored a CA from backup in the past year", PracticedBackupDrill, "Find the record of the last restore, or schedule one on a test server."),
+            ("Hardening and access", "Tier 0 accounts and logon limits are in place", Tier0Hardening, "Look at the GPOs on the Domain Controllers OU for the deny and allow logon rights."),
+            ("Hardening and access", "The Windows security baseline is applied", SecurityBaseline, "Look at the GPOs linked to domain controllers and PKI servers."),
+            ("Hardening and access", "AD CS role separation is on", RoleSeparation, "Run -Scope LocalCa on each issuing CA, or certutil -getreg CA\\RoleSeparationEnabled."),
+            ("Hardening and access", "The host firewall blocks inbound traffic by default", DenyInboundFirewall, "Check the default inbound action in Windows Defender Firewall on the CAs and web servers."),
+            ("Hardening and access", "RPC uses fixed ports on CAs and domain controllers", StaticRpc, "Look at the Endpoints value of DCOM AppID {D99E6E74-FC88-11D0-B498-00A0C90312F3} on each issuing CA."),
+            ("Governance and monitoring", "Key ceremonies are documented", KeyCeremony, "Find the signed ceremony records and the custody logs for each CA key."),
+            ("Governance and monitoring", "A second person approves PKI changes", ChangeRatification, "Look at recent PKI changes, and who approved them."),
+            ("Governance and monitoring", "CA auditing is on", CaAuditing, "Run -Scope LocalCa on each issuing CA, or certutil -getreg CA\\AuditFilter."),
+            ("Governance and monitoring", "Alerts for pending requests and expiring CRLs", PkiAlerting, "Find the alert, and check when it last fired.")
         };
 
         if (Ocsp == AssessAnswer.Yes)
         {
-            controls.Add(("Disaster Resiliency & Business Continuity", "Multi-site OCSP responder redundancy", RedundantOcsp, "Verify at least two OCSP responders serve your OCSP URL across distinct sites."));
+            controls.Add(("Outages and backups", "OCSP runs at more than one site", RedundantOcsp, "Check that two responders, at different sites, answer for the OCSP address."));
             if (ParallelMlDsa == AssessAnswer.Yes)
-                controls.Add(("Revocation & Availability", "Dedicated PQC ML-DSA Online Responder", PqcOcsp, "Confirm a separate OCSP responder signs ML-DSA responses with NoHash."));
+                controls.Add(("Revocation and availability", "ML-DSA certificates have their own Online Responder", PqcOcsp, "Check that a separate responder signs with ML-DSA."));
         }
 
         var yesCount = controls.Count(c => c.Answer == AssessAnswer.Yes);
@@ -636,9 +642,6 @@ public sealed class PkiAssessmentProfile
             int? Int(string name) => root.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out var v) ? v : null;
 
             var sourceHost = Str("collectedFromHost") ?? "unknown host";
-            if (!profile.CollectedHosts.Contains(sourceHost, StringComparer.OrdinalIgnoreCase))
-                profile.CollectedHosts.Add(sourceHost);
-
             var localCaInspected = Bool("localCaInspected")
                 ?? (Bool("hasRoleSeparation") is not null || Bool("hasCaAuditing") is not null || Str("kspMode") is { Length: > 0 });
             var localCaName = Str("localCaName") ?? "";
@@ -647,8 +650,30 @@ public sealed class PkiAssessmentProfile
                 ?? string.Equals(Str("collectionScope"), "RootAudit", StringComparison.OrdinalIgnoreCase);
             var incomingKspProvider = Str("kspProvider") ?? "";
             var incomingKspRaw = Str("kspMode");
+            if (root.TryGetProperty("keyObservation", out var observation))
+            {
+                if (Bool("localCaInspected") != true || Bool("synthetic") == true || Bool("localCaIsRoot") == null
+                    || sourceHost == "unknown host" || Str("collectionScope")?.ToLowerInvariant() is not ("rootaudit" or "localca" or "all")
+                    || !localCaIsRoot && string.Equals(Str("collectionScope"), "RootAudit", StringComparison.OrdinalIgnoreCase)
+                    || !DateTimeOffset.TryParse(Str("collectedAtUtc"), CultureInfo.InvariantCulture, DateTimeStyles.None, out var collected)
+                    || collected > DateTimeOffset.UtcNow.AddMinutes(5))
+                    throw new JsonException("Invalid local CA observation scope.");
+                var key = CaKeyEvidence.AssessmentObservation(observation, sourceHost, localCaName,
+                    localCaIsRoot, localCaThumbprint, incomingKspProvider, collected);
+                bool SameCa(AssessedCaKey k) => k.Name.Equals(key.Name, StringComparison.OrdinalIgnoreCase)
+                    && k.Host.Equals(key.Host, StringComparison.OrdinalIgnoreCase);
+                if (profile.KeyObservations.Any(k => SameCa(k) && k.Root != key.Root))
+                    throw new JsonException("The reported CA tier changed. Review the target before merging.");
+                if (profile.KeyObservations.Any(k => SameCa(k) && k.ObservedAt > key.ObservedAt))
+                    throw new JsonException("A newer observation already exists for this CA.");
+                profile.KeyObservations.RemoveAll(k => SameCa(k));
+                profile.KeyObservations.Add(key);
+                incomingKspRaw = CspKspCatalog.Classify(incomingKspProvider);
+            }
+            if (!profile.CollectedHosts.Contains(sourceHost, StringComparer.OrdinalIgnoreCase))
+                profile.CollectedHosts.Add(sourceHost);
             var priorLocalCount = profile.LocalCaHostsInspected.Count;
-            if (localCaInspected && !profile.LocalCaHostsInspected.Contains(sourceHost, StringComparer.OrdinalIgnoreCase))
+            if (localCaInspected && !localCaIsRoot && !profile.LocalCaHostsInspected.Contains(sourceHost, StringComparer.OrdinalIgnoreCase))
                 profile.LocalCaHostsInspected.Add(sourceHost);
 
             if (Str("forestDnsName") is { Length: > 0 } forest)
@@ -724,7 +749,7 @@ public sealed class PkiAssessmentProfile
                         var driftNote = $"Cross-CA KSP drift: {sourceHost} reported KSP '{(string.IsNullOrWhiteSpace(incomingKspProvider) ? canonicalKsp : incomingKspProvider)}' ({canonicalKsp}) while an earlier Issuing CA reported '{profile.KspMode}'.";
                         if (!profile.RawNotes.Contains(driftNote, StringComparer.Ordinal))
                             profile.RawNotes.Add(driftNote);
-                        // Conservative merge across online Issuing CAs: software overrides hardware; quasi-hardware overrides custom.
+                        // Conservative merge across online Issuing CAs: software overrides hardware; software-then-hardware overrides custom.
                         if (canonicalKsp == LabKeyStorage.Software || profile.KspMode == LabKeyStorage.Software)
                             profile.KspMode = LabKeyStorage.Software;
                         else
@@ -967,7 +992,7 @@ public sealed class PkiAssessmentProfile
                     if (profile.UnaccountedRootSubCaCount > 0)
                     {
                         profile.RootSubCaLedgerReconciled = AssessAnswer.No;
-                        var shadowNote = $"Shadow SubCA alert: Root CA database shows {profile.RootIssuedSubCas.Count} active unrevoked SubCA cert(s), but only {profile.ExpectedActiveSubCaCount} expected active Issuing CA(s) are published in AD ({profile.UnaccountedRootSubCaCount} unaccounted).";
+                        var shadowNote = $"{RootNote} {Words.Count(profile.RootIssuedSubCas.Count, "CA certificate")} that nobody revoked, but AD publishes {Words.Count(profile.ExpectedActiveSubCaCount, "active issuing CA")}. {profile.UnaccountedRootSubCaCount} unaccounted for.";
                         if (!profile.RawNotes.Contains(shadowNote, StringComparer.Ordinal))
                             profile.RawNotes.Add(shadowNote);
                     }
@@ -1056,25 +1081,22 @@ public sealed class PkiAssessmentProfile
             if (incomingKspRaw is { Length: > 0 } kspForCa)
             {
                 var canonical = LabKeyStorage.CanonicalMode(kspForCa);
-                var shortSrc = sourceHost.Split('.')[0];
-                foreach (var entry in profile.AdTrustEntries)
+                AttachProvider(localCaThumbprint, incomingKspProvider, canonical);
+            }
+            // Directory inventory may arrive after the local check. Never infer a key match from a shared host or CA name.
+            foreach (var key in profile.KeyObservations)
+                AttachProvider(key.Thumbprint, key.Configured, CspKspCatalog.Classify(key.Configured), onlyNew: true);
+
+            void AttachProvider(string thumbprint, string provider, string mode, bool onlyNew = false)
+            {
+                if (string.IsNullOrWhiteSpace(thumbprint) || string.IsNullOrEmpty(mode)) return;
+                foreach (var entry in profile.AdTrustEntries.Where(e => string.Equals(e.Thumbprint, thumbprint, StringComparison.OrdinalIgnoreCase)))
                 {
-                    var thumbMatch = !string.IsNullOrWhiteSpace(localCaThumbprint)
-                        && !string.IsNullOrWhiteSpace(entry.Thumbprint)
-                        && string.Equals(entry.Thumbprint, localCaThumbprint, StringComparison.OrdinalIgnoreCase);
-                    var nameMatch = !string.IsNullOrWhiteSpace(localCaName)
-                        && string.Equals(entry.CaName, localCaName, StringComparison.OrdinalIgnoreCase);
-                    var hostMatch = !string.IsNullOrWhiteSpace(entry.DnsHostName)
-                        && (string.Equals(entry.DnsHostName, sourceHost, StringComparison.OrdinalIgnoreCase)
-                            || string.Equals(entry.DnsHostName.Split('.')[0], shortSrc, StringComparison.OrdinalIgnoreCase));
-                    if (thumbMatch || nameMatch || hostMatch)
-                    {
-                        entry.KspMode = canonical;
-                        if (!string.IsNullOrWhiteSpace(incomingKspProvider))
-                            entry.KspProvider = incomingKspProvider;
-                        entry.KspObserved = true;
-                        entry.LocalInspected = true;
-                    }
+                    if (onlyNew && entry.LocalInspected) continue;
+                    entry.KspMode = mode;
+                    entry.KspProvider = provider;
+                    entry.KspObserved = true;
+                    entry.LocalInspected = true;
                 }
                 profile.SyncKeyProtectionFromPerCaInventory();
             }
@@ -1108,7 +1130,7 @@ public sealed class PkiAssessmentProfile
         var groupedCas = profile.GroupedAdTrustCas();
         var sb = new StringBuilder();
         sb.AppendLine("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">");
-        sb.AppendLine("<title>PKI Assessment Scorecard — " + H(profile.EnvironmentName) + "</title>");
+        sb.AppendLine("<title>PKI assessment: " + H(profile.EnvironmentName) + "</title>");
         sb.AppendLine("<style>");
         sb.AppendLine("*{box-sizing:border-box}body{font-family:'Segoe UI',system-ui,sans-serif;background:#F8FAFC;color:#0F172A;margin:0;padding:28px;line-height:1.5}");
         sb.AppendLine(".wrap{max-width:1040px;margin:0 auto}.card{background:#fff;border:1px solid #E2E8F0;border-radius:12px;padding:22px;margin-bottom:16px}");
@@ -1148,50 +1170,55 @@ public sealed class PkiAssessmentProfile
 
         // Always-visible Hero Score + Telemetry Card
         sb.AppendLine("<div class=\"card\"><div class=\"hero\">");
-        sb.AppendLine($"<div class=\"score-ring\"><svg width=\"116\" height=\"116\" viewBox=\"0 0 116 116\" role=\"img\" aria-label=\"PKI Security Posture {scorecard.Score} out of 100\">"
+        sb.AppendLine($"<div class=\"score-ring\"><svg width=\"116\" height=\"116\" viewBox=\"0 0 116 116\" role=\"img\" aria-label=\"PKI Security Posture {(scorecard.Started ? scorecard.Score + " out of 100" : "not yet scored")}\">"
             + "<circle cx=\"58\" cy=\"58\" r=\"48\" fill=\"none\" stroke=\"#E2E8F0\" stroke-width=\"10\"/>"
             + (scorecard.Score > 0
                 ? $"<circle cx=\"58\" cy=\"58\" r=\"48\" fill=\"none\" stroke=\"{gaugeColor}\" stroke-width=\"10\" stroke-linecap=\"round\" stroke-dasharray=\"{filledStr} {circStr}\" transform=\"rotate(-90 58 58)\"/>"
                 : "")
-            + $"<text x=\"58\" y=\"56\" text-anchor=\"middle\" font-size=\"30\" font-weight=\"700\" fill=\"#0F172A\">{scorecard.Score}</text>"
+            + $"<text x=\"58\" y=\"56\" text-anchor=\"middle\" font-size=\"30\" font-weight=\"700\" fill=\"#0F172A\">{(scorecard.Started ? scorecard.Score : "–")}</text>"
             + "<text x=\"58\" y=\"74\" text-anchor=\"middle\" font-size=\"11\" fill=\"#64748B\">of 100</text></svg></div>");
-        sb.AppendLine("<div style=\"flex:1;min-width:260px\"><span class=\"badge\">PKI Foundry for AD CS Assessment</span>");
+        sb.AppendLine("<div style=\"flex:1;min-width:260px\"><span class=\"badge\">PKI Foundry for AD CS · Assessment</span>");
         sb.AppendLine("<h1 style=\"margin:8px 0 4px;font-size:24px\">" + H(profile.EnvironmentName) + "</h1>");
         sb.AppendLine("<p style=\"margin:0;color:#475569;font-size:13px\">Band: <strong>" + H(scorecard.Band) + "</strong> · " + H(scorecard.Summary)
             + " · Generated " + H(generatedAt.ToString("yyyy-MM-dd HH:mm 'UTC'", CultureInfo.InvariantCulture))
-            + (profile.DataCollectionImported ? " · Scripted collection: " + H(profile.CollectedSourceHost) : " · Manual questionnaire") + "</p></div></div>");
+            + (profile.DataCollectionImported ? " · Read by script: " + H(profile.CollectedSourceHost) : " · Answered by hand") + "</p></div></div>");
 
         sb.AppendLine("<div class=\"tgrid\">");
-        sb.AppendLine($"<div class=\"tbox\"><div class=\"tval\" style=\"color:#0F766E\">{telemetry.ObservedFieldCount}</div><div class=\"tlbl\">Script-Observed Fields</div></div>");
-        sb.AppendLine($"<div class=\"tbox\"><div class=\"tval\" style=\"color:#166534\">{telemetry.ConfirmedYesCount}</div><div class=\"tlbl\">Confirmed Yes</div></div>");
-        sb.AppendLine($"<div class=\"tbox\"><div class=\"tval\" style=\"color:#991B1B\">{telemetry.ConfirmedNoCount}</div><div class=\"tlbl\">Confirmed No / Gaps</div></div>");
-        sb.AppendLine($"<div class=\"tbox\"><div class=\"tval\" style=\"color:#B45309\">{telemetry.UnsureCount}</div><div class=\"tlbl\">Unsure (Needs Verification)</div></div>");
+        sb.AppendLine($"<div class=\"tbox\"><div class=\"tval\" style=\"color:#0F766E\">{telemetry.ObservedFieldCount}</div><div class=\"tlbl\">Read by script</div></div>");
+        sb.AppendLine($"<div class=\"tbox\"><div class=\"tval\" style=\"color:#166534\">{telemetry.ConfirmedYesCount}</div><div class=\"tlbl\">Confirmed yes</div></div>");
+        sb.AppendLine($"<div class=\"tbox\"><div class=\"tval\" style=\"color:#991B1B\">{telemetry.ConfirmedNoCount}</div><div class=\"tlbl\">Confirmed no</div></div>");
+        sb.AppendLine($"<div class=\"tbox\"><div class=\"tval\" style=\"color:#B45309\">{telemetry.UnsureCount}</div><div class=\"tlbl\">Unsure</div></div>");
         sb.AppendLine("</div>");
 
         if (profile.TrustHygieneRiskCount > 0)
-            sb.AppendLine($"<div class=\"danger\"><strong>AD Trust Store Hygiene Alert:</strong> {profile.TrustHygieneRiskCount} CA certificate(s) published in Active Directory have legacy SHA-1 signatures, weak keys, expired validity, or decommissioned-but-still-trusted status. Review the AD Trust Store section in the Full Technical Report.</div>");
+            sb.AppendLine($"<div class=\"danger\"><strong>What AD trusts:</strong> {Words.Count(profile.TrustHygieneRiskCount, "CA certificate")} may be a risk: SHA-1, a weak key, expired, or retired. The technical report lists them.</div>");
 
         if (profile.UnaccountedRootSubCaCount > 0)
-            sb.AppendLine($"<div class=\"danger\"><strong>Unaccounted Subordinate CA Alert:</strong> Offline Root CA database shows {profile.RootIssuedSubCas.Count} active, unrevoked certificate(s) while only {profile.ExpectedActiveSubCaCount} active Issuing CA(s) are published in AD ({profile.UnaccountedRootSubCaCount} unaccounted). Audit and revoke any retired or shadow SubCAs.</div>");
+            sb.AppendLine($"<div class=\"danger\"><strong>What the root signed:</strong> {Words.Count(profile.RootIssuedSubCas.Count, "CA certificate")} not revoked, but AD publishes {Words.Count(profile.ExpectedActiveSubCaCount, "active issuing CA")}. {profile.UnaccountedRootSubCaCount} unaccounted for. Find out what each one is, and revoke any that is retired or unknown.</div>");
 
         if (profile.FlaggedTemplates.Count > 0)
-            sb.AppendLine($"<div class=\"warn\"><strong>Leaf Certificate Crypto-Floor Finding:</strong> {profile.FlaggedTemplates.Count} of {Math.Max(profile.PublishedTemplateTotal, profile.FlaggedTemplates.Count)} published AD certificate template(s) allow weak keys, SHA-1/legacy CSPs, or algorithms below CNSA 1.0.</div>");
+            sb.AppendLine($"<div class=\"warn\"><strong>Weak templates:</strong> {profile.FlaggedTemplates.Count} of {Words.Count(Math.Max(profile.PublishedTemplateTotal, profile.FlaggedTemplates.Count), "published template")} can issue certificates below CNSA 1.0: weak keys, SHA-1, or an old provider.</div>");
 
         if (scorecard.PenaltyPoints > 0 && !string.IsNullOrWhiteSpace(scorecard.PenaltyReason))
-            sb.AppendLine($"<div class=\"danger\"><strong>Online CA Software Key Exfiltration Deduction (-{scorecard.PenaltyPoints} pts · base {scorecard.BaseScore} &rarr; {scorecard.Score}):</strong> {H(scorecard.PenaltyReason)}</div>");
+            sb.AppendLine($"<div class=\"danger\"><strong>Software key deduction (-{scorecard.PenaltyPoints} pts · base {scorecard.BaseScore} &rarr; {scorecard.Score}):</strong> {H(scorecard.PenaltyReason)}</div>");
 
-        sb.AppendLine("<div class=\"dr\"><strong>Disaster Resiliency Verdict:</strong> " + H(scorecard.DisasterResiliencyVerdict) + "</div>");
+        if (scorecard.DisasterResiliencyVerdict.Length > 0)
+            sb.AppendLine("<div class=\"dr\"><strong>If a site fails:</strong> " + H(scorecard.DisasterResiliencyVerdict) + "</div>");
         if (!string.IsNullOrWhiteSpace(scorecard.ValidityAdvisory))
-            sb.AppendLine("<div class=\"warn\"><strong>CA Validity / NIST IR 8547 Advisory:</strong> " + H(scorecard.ValidityAdvisory) + "</div>");
+            sb.AppendLine("<div class=\"warn\"><strong>CA lifetimes and NIST IR 8547:</strong> " + H(scorecard.ValidityAdvisory) + "</div>");
         sb.AppendLine("</div>");
 
         // Build list of available technical sections for the Full Technical Report tab
         var techSections = new List<(string Id, string ShortLabel, string Title, string Badge, string BadgeClass, string BodyHtml)>();
+        if (profile.KeyObservations.Count > 0)
+            techSections.Add(("sec-keys", "CA keys", "CA key protection", "Local inspection", "pill",
+                string.Concat(profile.KeyObservations.Select(k => "<h3>" + H(k.Title) + " · " + H(k.Status)
+                    + "</h3><pre style='white-space:pre-wrap;overflow-wrap:anywhere'>" + H(k.Summary + "\n" + k.Details) + "</pre>"))));
 
         if (groupedCas.Count > 0)
         {
             var t = new StringBuilder();
-            t.AppendLine("<table><thead><tr><th>CA / Certificate Name</th><th>Published AD Stores</th><th>Key &amp; Hash</th><th>Validity (From &rarr; To) &amp; CNSA</th><th>CSP / KSP</th><th>Risk Flags</th><th>Disposition</th></tr></thead><tbody>");
+            t.AppendLine("<table><thead><tr><th>CA</th><th>AD stores</th><th>Key and hash</th><th>Valid from and to</th><th>CSP / KSP</th><th>Risks</th><th>Disposition</th></tr></thead><tbody>");
             foreach (var g in groupedCas)
             {
                 var entry = g.Primary;
@@ -1211,16 +1238,16 @@ public sealed class PkiAssessmentProfile
                     : "";
                 var kspLabel = entry.KspCategoryLabel();
                 var kspSub = !string.IsNullOrWhiteSpace(entry.KspProvider)
-                    ? "<br><span style=\"color:#64748B;font-size:11px\">" + H(entry.KspProvider) + (entry.KspObserved ? " (observed)" : "") + "</span>"
+                    ? "<br><span style=\"color:#64748B;font-size:11px\">" + H(entry.KspProvider) + (entry.KspObserved ? " (configured)" : " (declared classification)") + "</span>"
                     : "";
                 t.AppendLine($"<tr><td><strong>{H(entry.CaName)}</strong>{subHtml}</td><td>{storesHtml}</td><td>{H(keyInfo)}</td><td>{H(entry.ValidityRangeDisplay)}{cnsaHtml}</td><td>{H(kspLabel)}{kspSub}</td><td>{riskHtml}</td><td>{H(AdTrustEntry.LifecycleLabel(entry.LifecycleStatus))}</td></tr>");
             }
             t.AppendLine("</tbody></table>");
             techSections.Add((
                 "sec-trust",
-                $"AD Trust Stores ({groupedCas.Count})",
-                $"AD Published CAs &amp; Trust Store Hygiene ({groupedCas.Count} unique CA cert(s) across {profile.AdTrustEntries.Count} AD store entries)",
-                profile.TrustHygieneRiskCount > 0 ? $"{profile.TrustHygieneRiskCount} risk(s)" : $"{groupedCas.Count} clean",
+                $"AD ({groupedCas.Count})",
+                $"CAs that AD publishes ({groupedCas.Count})",
+                profile.TrustHygieneRiskCount > 0 ? Words.Count(profile.TrustHygieneRiskCount, "risk") : $"{groupedCas.Count} clean",
                 profile.TrustHygieneRiskCount > 0 ? "pill-red" : "pill-green",
                 t.ToString()));
         }
@@ -1228,16 +1255,16 @@ public sealed class PkiAssessmentProfile
         if (profile.RootIssuedSubCas.Count > 0)
         {
             var t = new StringBuilder();
-            t.AppendLine("<p style=\"color:#475569;font-size:13px;margin-top:0\">Expected active Issuing CAs in AD: <strong>" + profile.ExpectedActiveSubCaCount + "</strong> · Active unrevoked certificates in Root CA DB: <strong>" + profile.RootIssuedSubCas.Count + "</strong>.</p>");
-            t.AppendLine("<table><thead><tr><th>Req ID</th><th>Common Name</th><th>Algorithm</th><th>Valid Until</th><th>Serial Number</th></tr></thead><tbody>");
+            t.AppendLine("<p style=\"color:#475569;font-size:13px;margin-top:0\">Active issuing CAs in AD: <strong>" + profile.ExpectedActiveSubCaCount + "</strong> · CA certificates the root issued and nobody revoked: <strong>" + profile.RootIssuedSubCas.Count + "</strong>.</p>");
+            t.AppendLine("<table><thead><tr><th>Request</th><th>Common name</th><th>Algorithm</th><th>Valid until</th><th>Serial number</th></tr></thead><tbody>");
             foreach (var sub in profile.RootIssuedSubCas)
                 t.AppendLine($"<tr><td>{H(sub.RequestId)}</td><td><strong>{H(sub.CommonName)}</strong></td><td>{H(sub.Algorithm)}</td><td>{H(sub.NotAfter)}</td><td style=\"font-family:Consolas,monospace;font-size:11px\">{H(sub.SerialNumber)}</td></tr>");
             t.AppendLine("</tbody></table>");
             techSections.Add((
                 "sec-root",
-                $"Root SubCA Ledger ({profile.RootIssuedSubCas.Count})",
-                $"Offline Root CA — Unrevoked Issued SubCA Ledger ({profile.RootIssuedSubCas.Count})",
-                profile.UnaccountedRootSubCaCount > 0 ? $"{profile.UnaccountedRootSubCaCount} unaccounted" : "Reconciled",
+                $"Root CA ({profile.RootIssuedSubCas.Count})",
+                $"What the offline root signed ({profile.RootIssuedSubCas.Count})",
+                profile.UnaccountedRootSubCaCount > 0 ? $"{profile.UnaccountedRootSubCaCount} unaccounted for" : "Matches",
                 profile.UnaccountedRootSubCaCount > 0 ? "pill-red" : "pill-green",
                 t.ToString()));
         }
@@ -1245,14 +1272,14 @@ public sealed class PkiAssessmentProfile
         if (profile.FlaggedTemplates.Count > 0)
         {
             var t = new StringBuilder();
-            t.AppendLine("<table><thead><tr><th>Template</th><th>Algorithm / Min Key</th><th>Severity</th><th>Finding</th></tr></thead><tbody>");
+            t.AppendLine("<table><thead><tr><th>Template</th><th>Algorithm and smallest key</th><th>Severity</th><th>Finding</th></tr></thead><tbody>");
             foreach (var ft in profile.FlaggedTemplates)
                 t.AppendLine($"<tr><td><strong>{H(ft.Name)}</strong></td><td>{H(ft.Algorithm)}</td><td class=\"{(ft.Severity == "High" ? "st-Gap" : "st-Partial")}\">{H(ft.Severity)}</td><td>{H(ft.Issue)}</td></tr>");
             t.AppendLine("</tbody></table>");
             techSections.Add((
                 "sec-tpl",
-                $"Flagged Templates ({profile.FlaggedTemplates.Count})",
-                $"Published Certificate Template Crypto-Floor Findings ({profile.FlaggedTemplates.Count})",
+                $"Templates ({profile.FlaggedTemplates.Count})",
+                $"Weak certificate templates ({profile.FlaggedTemplates.Count})",
                 profile.HighRiskTemplateCount > 0 ? $"{profile.HighRiskTemplateCount} high-risk" : $"{profile.FlaggedTemplates.Count} advisory",
                 profile.HighRiskTemplateCount > 0 ? "pill-red" : "pill-amber",
                 t.ToString()));
@@ -1261,7 +1288,7 @@ public sealed class PkiAssessmentProfile
         if (profile.DiscoveredCas.Count > 0)
         {
             var t = new StringBuilder();
-            t.AppendLine("<table><thead><tr><th>CA Name</th><th>DNS Hostname</th><th>Algorithm</th><th>Validity</th><th>Local CA Inspected</th></tr></thead><tbody>");
+            t.AppendLine("<table><thead><tr><th>CA</th><th>Server</th><th>Algorithm</th><th>Validity</th><th>Settings read</th></tr></thead><tbody>");
             foreach (var ca in profile.DiscoveredCas)
                 t.AppendLine($"<tr><td>{H(ca.CaName)}</td><td>{H(ca.DnsHostName)}</td><td>{H(ca.Algorithm)}</td><td>{ca.ValidityYears}y</td><td>{(ca.LocalInspected ? "<span class=\"st-Strong\">Yes (scripted)</span>" : "<span class=\"st-Partial\">AD only</span>")}</td></tr>");
             t.AppendLine("</tbody></table>");
@@ -1269,8 +1296,8 @@ public sealed class PkiAssessmentProfile
             techSections.Add((
                 "sec-cas",
                 $"Issuing CAs ({profile.DiscoveredCas.Count})",
-                $"Discovered Enterprise Issuing CAs ({profile.DiscoveredCas.Count})",
-                $"{inspCount}/{profile.DiscoveredCas.Count} inspected",
+                $"Issuing CAs found ({profile.DiscoveredCas.Count})",
+                $"{inspCount} of {profile.DiscoveredCas.Count} read",
                 inspCount == profile.DiscoveredCas.Count ? "pill-green" : "pill-amber",
                 t.ToString()));
         }
@@ -1278,16 +1305,16 @@ public sealed class PkiAssessmentProfile
         if (profile.RevocationProbes.Count > 0)
         {
             var t = new StringBuilder();
-            t.AppendLine("<table><thead><tr><th>Context</th><th>Protocol</th><th>Target / URL</th><th>Result</th><th>Detail</th></tr></thead><tbody>");
+            t.AppendLine("<table><thead><tr><th>Context</th><th>Protocol</th><th>Address</th><th>Result</th><th>Detail</th></tr></thead><tbody>");
             foreach (var p in profile.RevocationProbes)
                 t.AppendLine($"<tr><td>{H(p.Scope)}</td><td>{H(p.Protocol)}</td><td style=\"word-break:break-all\">{H(p.Url)}</td><td class=\"{(p.Reachable ? "st-Strong" : "st-Gap")}\">{(p.Reachable ? "Reachable" : "Failed")}</td><td>{H(p.Detail)}</td></tr>");
             t.AppendLine("</tbody></table>");
             var okProbes = profile.RevocationProbes.Count(p => p.Reachable);
             techSections.Add((
                 "sec-probes",
-                $"Revocation Probes ({profile.RevocationProbes.Count})",
-                $"Revocation Reachability Verification Probes ({profile.RevocationProbes.Count})",
-                $"{okProbes}/{profile.RevocationProbes.Count} reachable",
+                $"Revocation ({profile.RevocationProbes.Count})",
+                $"Revocation checks ({profile.RevocationProbes.Count})",
+                $"{okProbes} of {profile.RevocationProbes.Count} passed",
                 okProbes == profile.RevocationProbes.Count ? "pill-green" : "pill-red",
                 t.ToString()));
         }
@@ -1295,16 +1322,16 @@ public sealed class PkiAssessmentProfile
         if (telemetry.UnsureItems.Count > 0)
         {
             var t = new StringBuilder();
-            t.AppendLine("<p style=\"color:#475569;font-size:13px;margin-top:0\">Controls marked <strong>Unsure</strong> receive 0 credit until verified so the score stays conservative and honest. Confirm each item below:</p>");
-            t.AppendLine("<table><thead><tr><th>Pillar</th><th>Control</th><th>How to Verify</th></tr></thead><tbody>");
+            t.AppendLine("<p style=\"color:#475569;font-size:13px;margin-top:0\">An answer marked <strong>Unsure</strong> scores nothing until you confirm it.</p>");
+            t.AppendLine("<table><thead><tr><th>Pillar</th><th>Control</th><th>How to check</th></tr></thead><tbody>");
             foreach (var item in telemetry.UnsureItems)
                 t.AppendLine($"<tr><td>{H(item.Category)}</td><td><strong>{H(item.Title)}</strong></td><td>{H(item.HowToVerify)}</td></tr>");
             t.AppendLine("</tbody></table>");
             techSections.Add((
                 "sec-unsure",
-                $"Unsure Checklist ({telemetry.UnsureItems.Count})",
-                $"Items Marked 'Unsure' — Follow-Up Verification Checklist ({telemetry.UnsureItems.Count})",
-                $"{telemetry.UnsureItems.Count} to verify",
+                $"To confirm ({telemetry.UnsureItems.Count})",
+                $"Answers to confirm ({telemetry.UnsureItems.Count})",
+                $"{telemetry.UnsureItems.Count} to confirm",
                 "pill-amber",
                 t.ToString()));
         }
@@ -1318,9 +1345,9 @@ public sealed class PkiAssessmentProfile
             t.AppendLine("</ul>");
             techSections.Add((
                 "sec-notes",
-                $"Collection Notes ({profile.RawNotes.Count})",
-                $"Collection &amp; Cross-CA Drift Notes ({profile.RawNotes.Count})",
-                $"{profile.RawNotes.Count} note(s)",
+                $"Notes ({profile.RawNotes.Count})",
+                $"Notes and differences between CAs ({profile.RawNotes.Count})",
+                Words.Count(profile.RawNotes.Count, "note"),
                 "pill",
                 t.ToString()));
         }
@@ -1328,35 +1355,35 @@ public sealed class PkiAssessmentProfile
         // Top View Switcher: Executive Summary vs Full Technical Report + Print/PDF button
         sb.AppendLine("<div class=\"tabbar no-print\">");
         sb.AppendLine("<div class=\"tabs\" role=\"tablist\">");
-        sb.AppendLine("<button id=\"tab-exec\" class=\"tab-btn active\" role=\"tab\" aria-selected=\"true\" onclick=\"showMainTab('exec')\">Executive Summary</button>");
-        sb.AppendLine($"<button id=\"tab-full\" class=\"tab-btn\" role=\"tab\" aria-selected=\"false\" onclick=\"showMainTab('full')\">Full Technical Report ({techSections.Count} evidence sections)</button>");
+        sb.AppendLine("<button id=\"tab-exec\" class=\"tab-btn active\" role=\"tab\" aria-selected=\"true\" onclick=\"showMainTab('exec')\">Summary</button>");
+        sb.AppendLine($"<button id=\"tab-full\" class=\"tab-btn\" role=\"tab\" aria-selected=\"false\" onclick=\"showMainTab('full')\">Technical report</button>");
         sb.AppendLine("</div>");
-        sb.AppendLine("<button class=\"btn-sec\" onclick=\"preparePrint()\">Print / Save PDF</button>");
+        sb.AppendLine("<button class=\"btn-sec\" onclick=\"preparePrint()\">Print or save as PDF</button>");
         sb.AppendLine("</div>");
 
         // =====================================================================
-        // TAB 1: EXECUTIVE SUMMARY (7-Pillar Breakdown open + Remediation collapsed)
+        // TAB 1: EXECUTIVE SUMMARY (The seven areas open + Remediation collapsed)
         // =====================================================================
         sb.AppendLine("<div id=\"pane-exec\" class=\"pane active\">");
 
-        sb.AppendLine("<div class=\"card\"><h2 style=\"margin-top:0;font-size:18px\">7-Pillar Breakdown</h2>");
+        sb.AppendLine("<div class=\"card\"><h2 style=\"margin-top:0;font-size:18px\">The seven areas</h2>");
         foreach (var pillar in scorecard.Pillars)
         {
             var barColor = pillar.Percent >= 80 ? "#15803D" : pillar.Percent >= 50 ? "#0F766E" : "#D97706";
             sb.AppendLine("<div style=\"margin-bottom:14px\"><div style=\"display:flex;justify-content:space-between;font-weight:600;font-size:14px\"><span>"
                 + H(pillar.Name) + "</span><span>" + pillar.Earned + " / " + pillar.Max + " (" + pillar.Percent + "%)</span></div>");
             sb.AppendLine($"<div class=\"bar\"><div class=\"fill\" style=\"width:{pillar.Percent}%;background:{barColor}\"></div></div>");
-            sb.AppendLine("<table><thead><tr><th>Control</th><th>Score</th><th>Status</th><th>Observed / Current State</th></tr></thead><tbody>");
+            sb.AppendLine("<table><thead><tr><th>Control</th><th>Score</th><th>Status</th><th>What was found</th></tr></thead><tbody>");
             foreach (var item in pillar.Items)
                 sb.AppendLine("<tr><td>" + H(item.Title) + "</td><td>" + item.Earned + "/" + item.Max + "</td><td class=\"st-" + item.Status + "\">" + item.Status + "</td><td>" + H(item.CurrentState) + "</td></tr>");
             sb.AppendLine("</tbody></table></div>");
         }
         sb.AppendLine("</div>");
 
-        if (scorecard.NextTimeRecommendations.Count > 0)
+        if (scorecard.Started && scorecard.NextTimeRecommendations.Count > 0)
         {
             sb.AppendLine("<details class=\"acc\">");
-            sb.AppendLine($"<summary><span><span class=\"chev\">&#x25B8;</span>Prioritized Remediation Roadmap</span><span class=\"pill pill-teal\">{scorecard.NextTimeRecommendations.Count} recommendation(s)</span></summary>");
+            sb.AppendLine($"<summary><span><span class=\"chev\">&#x25B8;</span>What to do first</span><span class=\"pill pill-teal\">{Words.Count(scorecard.NextTimeRecommendations.Count, "recommendation")}</span></summary>");
             sb.AppendLine("<div class=\"acc-body\">");
             foreach (var gap in scorecard.NextTimeRecommendations)
             {
@@ -1382,8 +1409,8 @@ public sealed class PkiAssessmentProfile
         if (techSections.Count > 0)
         {
             sb.AppendLine("<div class=\"card no-print\" style=\"display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:#F8FAFC\">");
-            sb.AppendLine($"<div style=\"font-size:13px;color:#334155\"><strong>Need the full technical details?</strong> Switch to <strong>Full Technical Report</strong> to inspect {techSections.Count} evidence appendix section(s) (AD trust stores, templates, probes, Unsure checklist, and drift notes).</div>");
-            sb.AppendLine("<button class=\"btn-sec\" onclick=\"showMainTab('full')\">Open Full Technical Report &rsaquo;</button>");
+            sb.AppendLine($"<div style=\"font-size:13px;color:#334155\">The <strong>technical report</strong> has the evidence: what AD trusts, templates, revocation checks, answers to confirm and differences between CAs.</div>");
+            sb.AppendLine("<button class=\"btn-sec\" onclick=\"showMainTab('full')\">Open the technical report &rsaquo;</button>");
             sb.AppendLine("</div>");
         }
 
@@ -1396,7 +1423,7 @@ public sealed class PkiAssessmentProfile
 
         sb.AppendLine("<div class=\"card\">");
         sb.AppendLine("<div style=\"display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px\">");
-        sb.AppendLine("<h2 style=\"margin:0;font-size:18px\">Technical Evidence &amp; Verification Appendices</h2>");
+        sb.AppendLine("<h2 style=\"margin:0;font-size:18px\">Evidence</h2>");
         sb.AppendLine("<div class=\"no-print\" style=\"display:flex;gap:6px\">");
         sb.AppendLine("<button class=\"btn-sec\" onclick=\"setAllTech(true)\">Expand all</button>");
         sb.AppendLine("<button class=\"btn-sec\" onclick=\"setAllTech(false)\">Collapse all</button>");
@@ -1404,12 +1431,12 @@ public sealed class PkiAssessmentProfile
 
         if (techSections.Count == 0)
         {
-            sb.AppendLine("<p style=\"color:#64748B;font-size:13px;margin:0\">No scripted technical appendices were imported for this assessment.</p>");
+            sb.AppendLine("<p style=\"color:#64748B;font-size:13px;margin:0\">No script results were imported.</p>");
         }
         else
         {
             sb.AppendLine("<div class=\"subtabs no-print\">");
-            sb.AppendLine("<button class=\"subtab active\" data-target=\"all\" onclick=\"selectTechSection('all',this)\">All Sections (Collapsed)</button>");
+            sb.AppendLine("<button class=\"subtab active\" data-target=\"all\" onclick=\"selectTechSection('all',this)\">All</button>");
             foreach (var sec in techSections)
                 sb.AppendLine($"<button class=\"subtab\" data-target=\"{sec.Id}\" onclick=\"selectTechSection('{sec.Id}',this)\">{H(sec.ShortLabel)}</button>");
             sb.AppendLine("</div>");
@@ -1423,9 +1450,9 @@ public sealed class PkiAssessmentProfile
         }
         sb.AppendLine("</div>");
 
-        // Also include collapsible 7-Pillar Breakdown & Roadmap inside Full Report view so Full Report is complete end-to-end
+        // Also include collapsible The seven areas & Roadmap inside Full Report view so Full Report is complete end-to-end
         sb.AppendLine("<details class=\"acc\">");
-        sb.AppendLine($"<summary><span><span class=\"chev\">&#x25B8;</span>7-Pillar Breakdown (Full Control Detail)</span><span class=\"pill pill-teal\">{scorecard.Score}/100</span></summary>");
+        sb.AppendLine($"<summary><span><span class=\"chev\">&#x25B8;</span>Every control</span><span class=\"pill pill-teal\">{scorecard.Score}/100</span></summary>");
         sb.AppendLine("<div class=\"acc-body\">");
         foreach (var pillar in scorecard.Pillars)
         {
@@ -1433,7 +1460,7 @@ public sealed class PkiAssessmentProfile
             sb.AppendLine("<div style=\"margin-bottom:14px\"><div style=\"display:flex;justify-content:space-between;font-weight:600;font-size:14px\"><span>"
                 + H(pillar.Name) + "</span><span>" + pillar.Earned + " / " + pillar.Max + " (" + pillar.Percent + "%)</span></div>");
             sb.AppendLine($"<div class=\"bar\"><div class=\"fill\" style=\"width:{pillar.Percent}%;background:{barColor}\"></div></div>");
-            sb.AppendLine("<table><thead><tr><th>Control</th><th>Score</th><th>Status</th><th>Observed / Current State</th></tr></thead><tbody>");
+            sb.AppendLine("<table><thead><tr><th>Control</th><th>Score</th><th>Status</th><th>What was found</th></tr></thead><tbody>");
             foreach (var item in pillar.Items)
                 sb.AppendLine("<tr><td>" + H(item.Title) + "</td><td>" + item.Earned + "/" + item.Max + "</td><td class=\"st-" + item.Status + "\">" + item.Status + "</td><td>" + H(item.CurrentState) + "</td></tr>");
             sb.AppendLine("</tbody></table></div>");
@@ -1448,6 +1475,7 @@ public sealed class PkiAssessmentProfile
         sb.AppendLine("function selectTechSection(id,el){document.querySelectorAll('.subtab').forEach(b=>b.classList.remove('active'));if(el)el.classList.add('active');document.querySelectorAll('.tech-sec').forEach(d=>{if(id==='all'){d.style.display='';d.open=false;}else if(d.id===id){d.style.display='';d.open=true;}else{d.style.display='none';d.open=false;}});}");
         sb.AppendLine("function preparePrint(){document.querySelectorAll('details.acc').forEach(d=>{d.style.display='';d.open=true;});window.print();}");
         sb.AppendLine("</script>");
+        sb.AppendLine(scorecard.Hardened?.Html);
         sb.AppendLine("</div></body></html>");
         return sb.ToString();
     }
@@ -1456,27 +1484,36 @@ public sealed class PkiAssessmentProfile
     {
         var telemetry = scorecard.Telemetry ?? profile.ComputeTelemetry();
         var sb = new StringBuilder();
-        sb.AppendLine("# AD CS PKI Assessment Scorecard — " + profile.EnvironmentName);
+        sb.AppendLine("# PKI assessment: " + profile.EnvironmentName);
         sb.AppendLine();
         sb.AppendLine("- **Score:** " + scorecard.Score + "/100 (" + scorecard.Band + ")"
             + (scorecard.PenaltyPoints > 0 ? $" [Base {scorecard.BaseScore} minus {scorecard.PenaltyPoints} pt Online CA Software Key Exfiltration Deduction]" : ""));
         if (scorecard.PenaltyPoints > 0 && !string.IsNullOrWhiteSpace(scorecard.PenaltyReason))
-            sb.AppendLine("- **Exfiltration Risk Deduction:** -" + scorecard.PenaltyPoints + " pts — " + scorecard.PenaltyReason);
+            sb.AppendLine("- **Software key deduction:** -" + scorecard.PenaltyPoints + " points. " + scorecard.PenaltyReason);
         sb.AppendLine("- **Summary:** " + scorecard.Summary);
-        sb.AppendLine("- **Assessment Mode:** " + (profile.DataCollectionImported ? "Guided sections with scripted collection (" + profile.CollectedSourceHost + ")" : "Guided questionnaire (manual)"));
-        sb.AppendLine($"- **Response Telemetry:** {telemetry.ObservedFieldCount} script-observed field(s) · {telemetry.ConfirmedYesCount} Yes · {telemetry.ConfirmedNoCount} No · {telemetry.UnsureCount} Unsure");
+        sb.AppendLine("- **How it was answered:** " + (profile.DataCollectionImported ? "By hand and by script (" + profile.CollectedSourceHost + ")" : "By hand"));
+        sb.AppendLine($"- **Answers:** {telemetry.ObservedFieldCount} read by script · {telemetry.ConfirmedYesCount} yes · {telemetry.ConfirmedNoCount} no · {telemetry.UnsureCount} unsure");
         sb.AppendLine("- **Generated:** " + generatedAt.ToString("yyyy-MM-dd HH:mm 'UTC'", CultureInfo.InvariantCulture));
-        sb.AppendLine("- **Disaster Resiliency Verdict:** " + scorecard.DisasterResiliencyVerdict);
+        if (scorecard.DisasterResiliencyVerdict.Length > 0)
+            sb.AppendLine("- **If a site fails:** " + scorecard.DisasterResiliencyVerdict);
         if (profile.TrustHygieneRiskCount > 0)
-            sb.AppendLine($"- **AD Trust Store Hygiene Alert:** {profile.TrustHygieneRiskCount} published CA certificate(s) have SHA-1, weak-key, expired, or decommissioned-still-trusted risk flags.");
+            sb.AppendLine($"- **What AD trusts:** {Words.Count(profile.TrustHygieneRiskCount, "CA certificate")} may be a risk: SHA-1, a weak key, expired, or retired.");
         if (!string.IsNullOrWhiteSpace(scorecard.ValidityAdvisory))
-            sb.AppendLine("- **CA Validity / NIST IR 8547 Advisory:** " + scorecard.ValidityAdvisory);
+            sb.AppendLine("- **CA lifetimes and NIST IR 8547:** " + scorecard.ValidityAdvisory);
         sb.AppendLine();
+
+        if (profile.KeyObservations.Count > 0)
+        {
+            sb.AppendLine("## CA key protection").AppendLine();
+            foreach (var k in profile.KeyObservations)
+                sb.AppendLine("    " + (k.Title + " · " + k.Status + "\n" + k.Summary + "\n" + k.Details)
+                    .Replace("\n", "\n    ")).AppendLine();
+        }
 
         var groupedMdCas = profile.GroupedAdTrustCas();
         if (groupedMdCas.Count > 0)
         {
-            sb.AppendLine("## AD Published CAs & Trust Store Hygiene");
+            sb.AppendLine("## CAs that AD publishes");
             sb.AppendLine();
             foreach (var g in groupedMdCas)
             {
@@ -1489,14 +1526,14 @@ public sealed class PkiAssessmentProfile
                 var kspNote = !string.IsNullOrWhiteSpace(entry.KspProvider)
                     ? $", KSP: {entry.KspProvider} ({entry.KspCategoryLabel()})"
                     : !string.IsNullOrWhiteSpace(entry.KspMode) ? $", KSP: {entry.KspCategoryLabel()}" : "";
-                sb.AppendLine($"- **{entry.CaName}** ({stores} · {entry.Algorithm} / {entry.SignatureHash}, valid {entry.ValidityRangeDisplay}{cnsaNote}{kspNote}{thumbNote}){risk} — {AdTrustEntry.LifecycleLabel(entry.LifecycleStatus)}");
+                sb.AppendLine($"- **{entry.CaName}** ({stores} · {entry.Algorithm} / {entry.SignatureHash}, valid {entry.ValidityRangeDisplay}{cnsaNote}{kspNote}{thumbNote}){risk}: {AdTrustEntry.LifecycleLabel(entry.LifecycleStatus)}");
             }
             sb.AppendLine();
         }
 
         if (profile.RootIssuedSubCas.Count > 0)
         {
-            sb.AppendLine("## Offline Root CA — Unrevoked Issued SubCA Ledger");
+            sb.AppendLine("## What the offline root signed");
             sb.AppendLine();
             sb.AppendLine($"- Expected active Issuing CAs in AD: **{profile.ExpectedActiveSubCaCount}** · Unrevoked in Root CA DB: **{profile.RootIssuedSubCas.Count}**");
             foreach (var sub in profile.RootIssuedSubCas)
@@ -1506,7 +1543,7 @@ public sealed class PkiAssessmentProfile
 
         if (profile.FlaggedTemplates.Count > 0)
         {
-            sb.AppendLine("## Published Certificate Template Crypto-Floor Findings");
+            sb.AppendLine("## Weak certificate templates");
             sb.AppendLine();
             foreach (var t in profile.FlaggedTemplates)
                 sb.AppendLine($"- **[{t.Severity}] {t.Name}** ({t.Algorithm}): {t.Issue}");
@@ -1515,25 +1552,25 @@ public sealed class PkiAssessmentProfile
 
         if (profile.DiscoveredCas.Count > 0)
         {
-            sb.AppendLine("## Discovered Enterprise Issuing CAs");
+            sb.AppendLine("## Issuing CAs found");
             sb.AppendLine();
             foreach (var ca in profile.DiscoveredCas)
-                sb.AppendLine($"- **{ca.CaName}** (`{ca.DnsHostName}`, {ca.Algorithm}, {ca.ValidityYears}y) — {(ca.LocalInspected ? "Local CA inspected" : "AD scan only")}");
+                sb.AppendLine($"- **{ca.CaName}** (`{ca.DnsHostName}`, {ca.Algorithm}, {ca.ValidityYears}y): {(ca.LocalInspected ? "settings read" : "AD only")}");
             sb.AppendLine();
         }
 
         if (profile.RevocationProbes.Count > 0)
         {
-            sb.AppendLine("## Revocation Reachability Verification Probes");
+            sb.AppendLine("## Revocation checks");
             sb.AppendLine();
             foreach (var p in profile.RevocationProbes)
-                sb.AppendLine($"- **[{p.Scope} · {p.Protocol}]** `{p.Url}` — **{(p.Reachable ? "Reachable" : "Failed")}** ({p.Detail})");
+                sb.AppendLine($"- **[{p.Scope} · {p.Protocol}]** `{p.Url}`: **{(p.Reachable ? "Reachable" : "Failed")}** ({p.Detail})");
             sb.AppendLine();
         }
 
         if (telemetry.UnsureItems.Count > 0)
         {
-            sb.AppendLine("## Items Marked 'Unsure' — Follow-Up Verification Checklist");
+            sb.AppendLine("## Answers to confirm");
             sb.AppendLine();
             foreach (var item in telemetry.UnsureItems)
                 sb.AppendLine($"- **[Unsure · {item.Category}] {item.Title}:** {item.HowToVerify}");
@@ -1542,7 +1579,7 @@ public sealed class PkiAssessmentProfile
 
         if (profile.RawNotes.Count > 0)
         {
-            sb.AppendLine("## Collection & Cross-CA Drift Notes");
+            sb.AppendLine("## Notes and differences between CAs");
             sb.AppendLine();
             foreach (var note in profile.RawNotes)
                 sb.AppendLine("- " + note);
@@ -1551,20 +1588,21 @@ public sealed class PkiAssessmentProfile
 
         foreach (var pillar in scorecard.Pillars)
         {
-            sb.AppendLine("## " + pillar.Name + " (" + pillar.Earned + "/" + pillar.Max + " — " + pillar.Percent + "%)");
+            sb.AppendLine("## " + pillar.Name + " (" + pillar.Earned + "/" + pillar.Max + ", " + pillar.Percent + "%)");
             sb.AppendLine();
             foreach (var item in pillar.Items)
                 sb.AppendLine("- **" + item.Title + "** [" + item.Status + ", " + item.Earned + "/" + item.Max + "]: " + item.CurrentState);
             sb.AppendLine();
         }
-        if (scorecard.NextTimeRecommendations.Count > 0)
+        if (scorecard.Started && scorecard.NextTimeRecommendations.Count > 0)
         {
-            sb.AppendLine("## Prioritized Remediation Roadmap");
+            sb.AppendLine("## What to do first");
             sb.AppendLine();
             var idx = 1;
             foreach (var gap in scorecard.NextTimeRecommendations)
                 sb.AppendLine($"{idx++}. **[{gap.Category}] {gap.Title}** (+{gap.Max - gap.Earned} pts): {gap.NextTime}");
         }
+        sb.AppendLine(scorecard.Hardened?.Markdown);
         return sb.ToString();
     }
 }

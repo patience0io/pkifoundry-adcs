@@ -14,29 +14,34 @@
       "options": [
         {
           "value": "choose",
-          "label": "Choose for me — AD integrated 2-tier",
+          "label": "Choose for me: AD integrated 2-tier",
           "retired": true
         },
         {
           "value": "ad-1",
-          "label": "AD integrated | 1 tier — online enterprise root CA"
+          "label": "AD integrated | 1 tier: online enterprise root CA"
         },
         {
           "value": "ad-2",
-          "label": "AD integrated | 2 tiers — offline root, one online enterprise issuing CA"
+          "label": "AD integrated | 2 tiers: offline root, one online enterprise issuing CA"
         },
         {
           "value": "ad-3",
-          "label": "AD integrated | 3 tiers — offline root, offline policy CA, one online enterprise issuing CA (planned: not generated yet)",
+          "label": "AD integrated | 3 tiers: offline root, offline policy CA, one online enterprise issuing CA (planned: not generated yet)",
           "note": "This version does not generate the scripts for this hierarchy, so a lab design cannot use it yet."
         },
         {
           "value": "standalone-1",
-          "label": "Standalone | 1 tier — online standalone root CA"
+          "label": "Standalone | 1 tier: online standalone root CA"
+        },
+        {
+          "value": "standalone-root",
+          "label": "Standalone | offline root only, for rehearsing a root key ceremony",
+          "note": "One offline machine. The root signs a sample request and a CRL, and its key is destroyed at the end."
         },
         {
           "value": "standalone-2",
-          "label": "Standalone | 2 tiers — offline root, one online standalone issuing CA (planned: not generated yet)",
+          "label": "Standalone | 2 tiers: offline root, one online standalone issuing CA (planned: not generated yet)",
           "note": "This version does not generate the scripts for this hierarchy, so a lab design cannot use it yet."
         }
       ],
@@ -176,12 +181,27 @@
       "id": "ca-root-validity-years",
       "section": "ca",
       "prompt": "Root CA certificate validity (years)",
-      "hint": "Defaults to 10 years. NIST deprecates RSA-2048 after 2030 and disallows RSA after 2035.",
+      "hint": "Defaults to 10 years. Hardened RSA-2048 must expire by 2030-12-31.",
       "details": "Sets -ValidityYears on the Root CA certificate. Typical enterprise offline roots use 10 to 20 years (renewed at half-life). When choosing RSA or ECDSA, check the projected expiry year against NIST IR 8547: RSA-2048 is deprecated after 2030 and all classical RSA/ECDSA algorithms are disallowed after 2035 — long-lived classical roots created today will cross both milestones before expiry.",
       "type": "single",
       "required": false,
       "sensitivity": "low",
       "options": [
+        {
+          "value": "2",
+          "label": "2 years",
+          "note": "Short-lived lab. Review renewal and the final CRL before deployment."
+        },
+        {
+          "value": "3",
+          "label": "3 years",
+          "note": "Short-lived lab. Review renewal and the final CRL before deployment."
+        },
+        {
+          "value": "4",
+          "label": "4 years",
+          "note": "Short-lived lab. Review renewal and the final CRL before deployment."
+        },
         {
           "value": "5",
           "label": "5 years",
@@ -216,6 +236,11 @@
       "sensitivity": "low",
       "options": [
         {
+          "value": "1",
+          "label": "1 year",
+          "note": "Short-lived lab. Review renewal and the final CRL before deployment."
+        },
+        {
           "value": "2",
           "label": "2 years",
           "note": "High-agility issuing CA lifetime; requires frequent CA certificate renewal."
@@ -224,6 +249,11 @@
           "value": "3",
           "label": "3 years",
           "note": "Tight lifecycle; keeps RSA-2048 issuing CAs close to or before the 2030 deprecation cutoff."
+        },
+        {
+          "value": "4",
+          "label": "4 years",
+          "note": "Short-lived lab. Review renewal and the final CRL before deployment."
         },
         {
           "value": "5",

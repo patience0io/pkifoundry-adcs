@@ -10,7 +10,9 @@ public sealed record LabSubnet(uint Network, int PrefixLength)
     /// <summary>The address at an offset from the network address, such as .10.</summary>
     public string Address(int offset) => LabNetwork.Format(Network + (uint)offset);
 
-    /// <summary>The Hyper-V host's address on the internal switch: the first usable address.</summary>
+    public string SubnetMask => LabNetwork.Format(uint.MaxValue << (32 - PrefixLength));
+
+    /// <summary>First usable address, reserved for the host on the lab network.</summary>
     public string HostAddress => Address(1);
 }
 
@@ -23,7 +25,10 @@ public static class LabNetwork
     public const string DefaultCidr = "10.10.10.0/24";
 
     /// <summary>The internal switch the Hyper-V script creates. The host gets the first address on it.</summary>
-    public const string SwitchName = "P0-LabNet";
+    public const string SwitchName = "PKI-LabNet";
+
+    /// <summary>The switch a lab from 0.27.0 already has. Its next VM joins the same one.</summary>
+    public const string EarlierSwitchName = "P0-LabNet";
 
     /// <summary>The name the Hyper-V script gives each VM's internal adapter. The guest sees it through device naming.</summary>
     public const string AdapterName = "Lab";
@@ -41,7 +46,10 @@ public static class LabNetwork
     /// <summary>A /26 has 62 usable addresses, enough for the highest planned offset.</summary>
     public const int MaxPrefix = 26;
 
-    /// <summary>The planned host part of each machine's address, by machine key. Offline machines get none.</summary>
+    /// <summary>
+    /// The planned host part also identifies the server within a project's VMware MAC block.
+    /// Keep assignments stable and unique in the usable /26 range, even for machines with custom IPs.
+    /// </summary>
     public static int? Offset(string key) => key switch
     {
         LabNames.DomainController => 10,
@@ -63,6 +71,7 @@ public static class LabNetwork
         LabNames.SmtpRelay => 36,
         LabNames.PkiWebDr => 37,
         LabNames.OcspDr => 38,
+        LabNames.HsmSimulator => 39,
         LabNames.Member => 40,
         LabNames.Client => 50,
         _ => null
@@ -122,7 +131,7 @@ public static class LabNetwork
         if (address == (subnet.Network | ~mask))
             return text.Trim() + " is the broadcast address of " + subnet.Cidr + ".";
         if (Format(address) == subnet.HostAddress)
-            return text.Trim() + " is the Hyper-V host's address on the lab network.";
+            return text.Trim() + " is reserved for the lab host.";
         return null;
     }
 

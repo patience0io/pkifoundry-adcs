@@ -35,10 +35,12 @@ public sealed record LabScorecardResult(
     IReadOnlyList<ScorePillar> Pillars,
     IReadOnlyList<ScoreItem> NextTimeRecommendations)
 {
+    public HardenedAssessment? Hardened { get; init; }
+
     /// <summary>Raw 7-pillar score before any explicit exfiltration-risk deduction.</summary>
     public int BaseScore { get; init; }
 
-    /// <summary>Explicit negative risk deduction applied (e.g., 10 pts for Online Enterprise Issuing CA on Pure Software keys).</summary>
+    /// <summary>Explicit negative risk deduction applied (e.g., 10 pts for Online Enterprise Issuing CA on software keys).</summary>
     public int PenaltyPoints { get; init; }
 
     /// <summary>Plain-English explanation of any applied deduction, or null when none applies.</summary>
@@ -50,6 +52,21 @@ public sealed record LabScorecardResult(
     /// <summary>NIST IR 8547 (2030/2035) CA certificate lifetime advisory when applicable, or null.</summary>
     public string? ValidityAdvisory { get; init; }
 
+    /// <summary>False when nothing is answered, recorded or imported yet, so there is nothing to score.</summary>
+    public bool Started { get; init; } = true;
+
+    /// <summary>A lab with a working chain can be compared with a production PKI. Before that, a report shows its progress.</summary>
+    public bool Comparable { get; init; } = true;
+
+    /// <summary>The lab's parts and how far each is. Empty for an assessment.</summary>
+    public IReadOnlyList<LabPart> Parts { get; init; } = [];
+
+    /// <summary>What this lab planned and has not recorded yet.</summary>
+    public IReadOnlyList<ScoreItem> StillToDo => NextTimeRecommendations.Where(item => item.Category == LabScorecard.Execution).ToList();
+
+    /// <summary>What a production PKI would add to this design.</summary>
+    public IReadOnlyList<ScoreItem> ForProduction => NextTimeRecommendations.Where(item => item.Category != LabScorecard.Execution).ToList();
+
     /// <summary>Response and script-collection telemetry for Assessment Mode (null for Build labs).</summary>
     public AssessmentTelemetry? Telemetry { get; init; }
 }
@@ -59,15 +76,23 @@ public sealed record LabScorecardResult(
 /// separate Online Issuing CA vs. Offline Root CA private key protection, Disaster Resiliency (datacenter/region
 /// failure survivability), and NIST IR 8547 CA lifetime alignment.
 /// Scores strictly award 0 for 'Unsure' in Assessment mode (so fresh assessments start at 0/100) and apply an
-/// explicit -10 pt exfiltration deduction when an Online CA is confirmed on Pure Software keys (never deducted
+/// explicit -10 pt exfiltration deduction when an Online CA is confirmed on software keys (never deducted
 /// for an air-gapped Offline Root CA).
 /// </summary>
 public static class LabScorecard
 {
     public const int OnlineSoftwareKeyPenalty = 10;
 
-    public static LabScorecardResult Evaluate(LabProject project, IReadOnlyList<PlannedModule> journey)
+    public const string Execution = "Build and tests";
+
+    /// <summary>The heading above what a report compares with production, and the sentence before a lab has a chain.</summary>
+    public const string ProductionHeading = "For a production PKI";
+
+    public const string NotComparedYet = "The comparison with a production PKI starts when this lab has a working chain.";
+
+    public static LabScorecardResult Evaluate(LabProject project, IReadOnlyList<PlannedModule> journey, DateTimeOffset? at = null)
     {
+        var now = at ?? DateTimeOffset.UtcNow;
         var design = DesignAnswers.Latest(project.Answers);
         var plan = LabInventory.Plan(project);
         var hierarchies = LabHierarchies.All(design);
@@ -75,10 +100,31 @@ public static class LabScorecard
         var hierarchy = JourneyPlanner.EffectiveHierarchy(JourneyPlanner.HierarchyAnswer(project), forest);
         var revocation = DesignAnswers.Value(project, DesignAnswers.QuestionRevocation);
         var kspChoice = LabKeyStorage.CanonicalMode(LabKeyStorage.Choice(design));
-
+        var assigned = LabCaChoices.HasProviders(design);
+        var cas = CaState.All(project, now);
+        var online = cas.Where(c => !c.Offline).ToArray();
+        var offline = cas.Where(c => c.Offline).ToArray();
+        var recorded = online.Where(c => c.Install != null).ToArray();
+        string Weakest(IEnumerable<CaState> group) => group.Where(c => c.Install != null)
+            .Select(c => LabCaChoices.Mode(c.Identity.Provider)).OrderBy(mode => mode == LabKeyStorage.Software ? 0 : 1)
+            .FirstOrDefault() ?? LabKeyStorage.Software;
+        if (assigned) kspChoice = Weakest(online);
+        var terms = CaPreflight.Applies(project) && project.Hardened != null || LabCaChoices.Applies(design)
+            ? hierarchies.Select(h => (h.KeyAlgorithm, h.IsClassical, Term: CaTerm.For(project, new(h.Family, CaTier.Root)))).ToList()
+            : [];
+        var primaryTerm = terms.FirstOrDefault().Term;
+        var classical = cas.Where(c => c.Classical).ToArray();
+        var last = classical.OrderByDescending(c => c.Expiry).FirstOrDefault();
+        var advisory = last?.Expiry.Year > 2030
+            ? $"{last.Identity.Host} · {(last.Observed ? "Observed" : "Projected")} expiry {last.Expiry:yyyy-MM-dd}. Review the 2030 and 2035 classical transition milestones."
+            : null;
+        var complete = cas.Length > 0 && cas.All(c => c.Install != null);
+        var onlineComplete = recorded.Length > 0 && recorded.Length == online.Length;
+        var unknownProvider = assigned && recorded.Any(c => c.Identity.Provider is not { } p
+            || p.Device == KeyDevice.Unknown && LabCaChoices.Mode(p) == LabKeyStorage.Software);
+        var knownSoftware = recorded.Any(c => c.Identity.Provider?.Device is KeyDevice.Software or KeyDevice.Simulator);
         var hasDr = LabDesigner.Has(LabDesigner.DisasterResiliency, design);
-        var caRecorded = project.CaInstalls.Count > 0
-            || journey.Any(step => step.Availability == ModuleAvailability.Recorded && LabCa.IsCaStep(step.Module.Id));
+        var caRecorded = cas.Any(c => c.Install != null);
         var realLabFile = project.Observations.Any(item =>
             ObservationStore.IsCurrent(item)
             && !item.Synthetic
@@ -89,21 +135,32 @@ public static class LabScorecard
         {
             Hierarchy = hierarchy,
             HierarchyConfirmed = caRecorded || realLabFile,
-            CryptoConfirmed = caRecorded,
-            ValidityConfirmed = caRecorded,
-            OnlineKspConfirmed = kspChoice == LabKeyStorage.QuasiHardware ? bindRecorded : caRecorded,
+            CryptoConfirmed = complete,
+            ValidityConfirmed = complete,
+            PendingOffline = offline.Any(c => c.Install == null),
+            PendingOnline = online.Length - recorded.Length,
+            SoftwareApi = recorded.FirstOrDefault(c => c.Identity.Provider?.Device == KeyDevice.Software)?.Identity.Provider?.Api.ToUpperInvariant(),
+            OnlineKspConfirmed = kspChoice == LabKeyStorage.QuasiHardware ? onlineComplete && bindRecorded : (onlineComplete && !unknownProvider) || knownSoftware,
             HasActiveDirectory = forest != JourneyPlanner.ForestNone,
             HasJumpServer = LabDesigner.Has(LabDesigner.Tier0Jump, design),
             PrimaryKeyAlgorithm = DesignAnswers.LabKeyAlgorithm(design) ?? "",
             HasMlDsa = hierarchies.Any(h => h.IsMlDsa),
             HasClassical = hierarchies.Any(h => h.IsClassical),
-            ClassicalAlgorithmsSummary = string.Join(", ", hierarchies.Where(h => h.IsClassical).Select(h => h.KeyAlgorithm)),
-            RootValidityYears = LabCa.RootValidityYears(design),
-            IssuingValidityYears = LabCa.IssuingValidityYears(design),
-            ValidityAdvisory = LabCa.ValidityAdvisory(design),
+            ClassicalAlgorithmsSummary = string.Join(", ", hierarchies.Where(h => h.IsClassical).Select(h => h.KeyAlgorithm).Order(StringComparer.Ordinal)),
+            ClassicalBelowFloor = classical.Any(c => c.Identity.Algorithm is "RSA-2048" or "ECDSA-P256"),
+            RootValidityYears = primaryTerm?.RootYears ?? LabCa.RootValidityYears(design),
+            IssuingValidityYears = primaryTerm?.IssuingYears ?? LabCa.IssuingValidityYears(design),
+            ValidityAdvisory = advisory,
+            FamilyTerms = terms.Count == 0 ? null : string.Join(" · ", terms.Select(t =>
+                $"{t.KeyAlgorithm} root {t.Term.RootYears}y" + (t.Term.IssuingYears is { } years ? $" / issuing {years}y" : ""))),
+            ValidityAlignedFailed = cas.Any(c => c.Problem != null),
+            Rsa2048BeyondLimit = classical.Any(c => c.Identity.Algorithm == "RSA-2048" && c.Expiry > CaTerm.Rsa2048Limit),
             KspMode = kspChoice,
-            OfflineRootKspMode = kspChoice,
-            CustomKspName = LabKeyStorage.Name(project),
+            OfflineRootKspMode = assigned ? Weakest(offline) : LabHsm.IsOn(design) ? LabKeyStorage.Software : kspChoice,
+            CustomKspName = assigned ? string.Join(", ", recorded.Select(c => c.Identity.Provider?.Name).Distinct())
+                : LabKeyStorage.Name(project),
+            KeysInHsmSimulator = kspChoice == LabKeyStorage.Custom && LabHsm.IsOn(design),
+            MlDsaKeysInSoftware = !assigned && LabKeyStorage.MlDsaInSoftwareNote(design) is not null,
             HasHttpCdp = plan.Machines.Any(m => m.ReadinessRole == "publication"),
             HttpCdpUrl = LabUrls.Http(project),
             HasOcsp = revocation == "crl-ocsp" && plan.Machines.Any(m => m.Key == LabNames.Ocsp),
@@ -118,18 +175,21 @@ public static class LabScorecard
             HasTier0Hardening = LabDesigner.Has(LabDesigner.Tier0Hardening, design),
             HasSecurityBaseline = LabDesigner.Has(LabDesigner.Baseline, design),
             HasRoleSeparation = LabDesigner.Has(LabDesigner.Roles, design),
-            HasDenyInboundFirewall = design.TryGetValue(LabFirewall.QuestionPosture, out var fw) && fw == LabFirewall.DenyInbound,
-            HasStaticRpc = (design.TryGetValue(LabFirewall.QuestionCaRpc, out var caRpc) && caRpc == LabFirewall.Static)
-                || (design.TryGetValue(LabFirewall.QuestionDcRpc, out var dcRpc) && dcRpc == LabFirewall.Static),
+            HasDenyInboundFirewall = LabFirewall.NeedsScript(design) && LabFirewall.IsDenyInbound(design),
+            HasStaticRpc = LabFirewall.NeedsScript(design) && ((design.TryGetValue(LabFirewall.QuestionCaRpc, out var caRpc) && caRpc == LabFirewall.Static)
+                || (design.TryGetValue(LabFirewall.QuestionDcRpc, out var dcRpc) && dcRpc == LabFirewall.Static)),
             HasKeyCeremony = LabDesigner.Has(LabDesigner.KeyCeremony, design),
             CeremonyMode = LabCeremony.DesignMode(design),
             RatificationRequired = LabRatification.IsRequired(project),
+            KeyStepsWitnessed = LabSeals.IsOn(design) && LabSeals.KeyStepsOnly(design),
             RatifiedStepCount = project.StepRatifications.Count,
             SoloDrillCount = project.StepRatifications.Count(r => r.SoloDrill),
-            HasCaAuditing = project.CaInstalls.Any(c => c.AuditLines),
+            HasCaAuditing = complete && cas.All(c => c.Install!.AuditLines),
             HasPkiAlerting = LabDesigner.Has(LabDesigner.PkiAlerts, design),
             JumpServerName = plan.Machines.FirstOrDefault(m => m.Key == LabNames.JumpServer)?.Name ?? "PKIJMP01"
         };
+
+        var parts = LabStops.Parts(journey, design);
 
         // 7. Execution & Verification Coverage (10 pts) for Build Labs
         var execItems = new List<ScoreItem>();
@@ -138,13 +198,13 @@ public static class LabScorecard
         var pctSteps = totalSteps == 0 ? 0 : (double)recordedSteps / totalSteps;
         var stepEarned = (int)Math.Round(pctSteps * 6.0, MidpointRounding.AwayFromZero);
         execItems.Add(new ScoreItem(
-            "Execution & Verification",
-            "Planned build & test step completion",
+            Execution,
+            "Planned steps recorded",
             stepEarned,
             6,
             stepEarned >= 6 ? ScoreStatus.Strong : stepEarned >= 3 ? ScoreStatus.Partial : ScoreStatus.Gap,
             recordedSteps + " of " + totalSteps + " planned lab steps recorded (" + (int)Math.Round(pctSteps * 100) + "%).",
-            recordedSteps < totalSteps ? "Complete and record the remaining " + (totalSteps - recordedSteps) + " step(s) so the as-built record is 100% attested." : null));
+            recordedSteps < totalSteps ? "Finish and record the last " + Words.Count(totalSteps - recordedSteps, "step") + "." : null));
 
         var realObs = project.Observations.Count(o => ObservationStore.IsCurrent(o) && !o.Synthetic);
         var syntheticObs = project.Observations.Count(o => ObservationStore.IsCurrent(o) && o.Synthetic);
@@ -152,19 +212,26 @@ public static class LabScorecard
         var recordedTests = testSteps.Count(s => s.Availability == ModuleAvailability.Recorded);
         var evEarned = (realObs > 0 ? 2 : 0) + (testSteps.Count > 0 && recordedTests == testSteps.Count ? 2 : recordedTests > 0 ? 1 : 0);
         execItems.Add(new ScoreItem(
-            "Execution & Verification",
-            "Real server evidence & end-to-end validation tests",
+            Execution,
+            "Server evidence and tests",
             evEarned,
             4,
             evEarned == 4 ? ScoreStatus.Strong : evEarned > 0 ? ScoreStatus.Partial : ScoreStatus.Gap,
-            realObs + " real observation file(s) imported"
+            Words.Count(realObs, "file") + " imported from your servers"
                 + (syntheticObs > 0 ? " (" + syntheticObs + " synthetic)" : "")
-                + "; " + recordedTests + " of " + testSteps.Count + " validation test step(s) recorded.",
+                + "; " + recordedTests + " of " + Words.Count(testSteps.Count, "test") + " recorded.",
             evEarned == 4
                 ? null
-                : "Import real readiness/directory check JSON from your VMs (no synthetic fixtures) and complete all Finish & Test exercises (KDC, Server TLS, ML-DSA chain, Smart Card, DR)."));
+                : "Import a readiness or directory check from your own servers, and finish the tests."));
 
-        return EvaluateCore(profile, new ScorePillar("Execution & Verification", execItems.Sum(i => i.Earned), execItems.Sum(i => i.Max), execItems), isAssessment: false);
+        return EvaluateCore(profile, new ScorePillar(Execution, execItems.Sum(i => i.Earned), execItems.Sum(i => i.Max), execItems), isAssessment: false, hardened: CaPreflight.Applies(project),
+                started: recordedSteps > 0 || caRecorded || realLabFile)
+            with
+            {
+                Hardened = CaPreflight.Applies(project) ? HardenedAssessment.Evaluate(project, now) : null,
+                Parts = parts,
+                Comparable = parts.FirstOrDefault(part => part.Stop == LabStop.Chain) is not { Reached: false }
+            };
     }
 
     /// <summary>
@@ -172,8 +239,9 @@ public static class LabScorecard
     /// disaster resiliency, hardening, and governance criteria as Design &amp; Build labs, paired with an
     /// Evidence Confidence pillar. Every 'Unsure' control scores 0 so untouched assessments start cleanly at 0/100.
     /// </summary>
-    public static LabScorecardResult EvaluateAssessment(PkiAssessmentProfile assessment)
+    public static LabScorecardResult EvaluateAssessment(PkiAssessmentProfile assessment, LabProject? scope = null)
     {
+        if (scope != null && !CaPreflight.Applies(scope)) scope = null;
         var designMap = assessment.ToDesignAnswers();
         var primaryAlg = DesignAnswers.LabKeyAlgorithm(designMap) ?? assessment.KeyAlgorithm;
         var isMlDsa = primaryAlg.StartsWith("ML-DSA", StringComparison.OrdinalIgnoreCase) || assessment.HasParallelMlDsa;
@@ -209,6 +277,15 @@ public static class LabScorecard
             ? LabKeyStorage.CanonicalMode(assessment.OfflineRootKeyMode)
             : LabKeyStorage.Software;
 
+        var online = assessment.KeyProtection(false);
+        var roots = assessment.KeyProtection(true);
+        if (online.Software)
+        {
+            effectiveKsp = LabKeyStorage.Software;
+            onlineKspConfirmed = true;
+        }
+        if (roots.Software) effectiveOfflineRootKsp = LabKeyStorage.Software;
+
         var offlineRootKeyConfirmed = assessment.OfflineRootKeyProtection != AssessAnswer.Unsure
             || !string.IsNullOrWhiteSpace(assessment.OfflineRootKeyMode)
             || assessment.HasKeyCeremony;
@@ -224,6 +301,8 @@ public static class LabScorecard
             CryptoConfirmed = cryptoConfirmed,
             ValidityConfirmed = validityConfirmed,
             OnlineKspConfirmed = onlineKspConfirmed,
+            OnlineKeyGap = online.Gap,
+            RootKeyGap = roots.Gap,
             HasActiveDirectory = assessment.Hierarchy.StartsWith("ad-", StringComparison.OrdinalIgnoreCase),
             HasJumpServer = assessment.HasJumpServer,
             PrimaryKeyAlgorithm = primaryAlg,
@@ -241,7 +320,7 @@ public static class LabScorecard
                 ? (string.IsNullOrWhiteSpace(assessment.KspMode) ? "custom provider" : "named custom provider")
                 : null,
             HasHttpCdp = assessment.HasHttpCdp,
-            HttpCdpUrl = string.IsNullOrWhiteSpace(assessment.HttpCdpUrl) ? "HTTP CDP/AIA configured" : assessment.HttpCdpUrl,
+            HttpCdpUrl = string.IsNullOrWhiteSpace(assessment.HttpCdpUrl) ? "address not given" : assessment.HttpCdpUrl,
             HasOcsp = assessment.HasOcsp,
             HasPqcOcsp = assessment.HasPqcOcsp,
             NeedsPqcOcsp = isMlDsa && isClassical && assessment.HasOcsp,
@@ -263,7 +342,7 @@ public static class LabScorecard
             SoloDrillCount = 0,
             HasCaAuditing = assessment.HasCaAuditing,
             HasPkiAlerting = assessment.HasPkiAlerting,
-            JumpServerName = "Tier 0 PKI jump host",
+            JumpServerName = "a jump server or privileged workstation",
             Sha1TrustCount = assessment.Sha1TrustCount,
             TrustHygieneRiskCount = assessment.TrustHygieneRiskCount + (assessment.CleanAdTrustStores == AssessAnswer.No && assessment.TrustHygieneRiskCount == 0 ? 1 : 0),
             OnNetworkRevocationFailed = assessment.OnNetworkRevocationVerified == AssessAnswer.No,
@@ -292,61 +371,102 @@ public static class LabScorecard
         {
             evEarned = 10;
             evStatus = ScoreStatus.Strong;
-            evState = "Verified via read-only script collection across AD and local CA host(s) ("
-                + assessment.CollectedSourceHost + "; " + telemetry.UnsureCount + " control(s) marked Unsure).";
+            evState = "Read by script from AD and every CA found ("
+                + assessment.CollectedSourceHost + "; " + telemetry.UnsureCount + " marked Unsure).";
             evNext = telemetry.UnsureCount > 0
-                ? "Verify the " + telemetry.UnsureCount + " governance/operational item(s) marked 'Unsure' (see Verification Checklist)."
+                ? "Check the " + Words.Count(telemetry.UnsureCount, "answer") + " marked Unsure. The report lists how."
                 : null;
         }
         else if (hasLocalCa)
         {
             evEarned = 8;
             evStatus = ScoreStatus.Partial;
-            evState = $"AD + {assessment.LocalCaHostsInspected.Count} of {assessment.DiscoveredCas.Count} discovered Issuing CA(s) inspected locally ({assessment.CollectedSourceHost}).";
-            evNext = "Run Get-PkiPostureAssessment.ps1 on the remaining uninspected Issuing CA(s) and import their JSON to detect cross-CA configuration drift.";
+            evState = $"Read by script from AD and {assessment.LocalCaHostsInspected.Count} of {Words.Count(assessment.DiscoveredCas.Count, "issuing CA")} ({assessment.CollectedSourceHost}).";
+            evNext = "Run Get-PkiPostureAssessment.ps1 on the other issuing CAs and import the results, to see where they differ.";
         }
         else if (hasAdScan)
         {
             evEarned = 7;
             evStatus = ScoreStatus.Partial;
-            evState = "Forest-wide AD scan imported (" + assessment.CollectedSourceHost + "), but local CA host settings (RoleSeparation, AuditFilter, KSP, Tasks) were not collected directly from a CA.";
-            evNext = "Optionally run Get-PkiPostureAssessment.ps1 on each discovered Issuing CA to verify local CA settings objectively, or answer them manually.";
+            evState = "AD was read by script (" + assessment.CollectedSourceHost + "). No CA's own settings were.";
+            evNext = "Run Get-PkiPostureAssessment.ps1 on each issuing CA, or answer for it by hand.";
         }
         else if (hasAnyManualAnswer)
         {
             evEarned = 4;
             evStatus = ScoreStatus.Partial;
             evState = $"Manual answers only ({telemetry.ConfirmedYesCount} Yes, {telemetry.ConfirmedNoCount} No, {telemetry.UnsureCount} Unsure).";
-            evNext = "Open Section 1 (AD CA Inventory), Section 2 (Revocation Verify), or Section 4 (Per-CA Host Controls) to run targeted read-only scripts and import objective JSON evidence.";
+            evNext = "Sections 1, 2 and 4 have read-only scripts that can confirm the answers.";
         }
         else
         {
             evEarned = 0;
             evStatus = ScoreStatus.Gap;
-            evState = $"Not yet started (0 Yes, 0 No, {telemetry.UnsureCount} Unsure — every 'Unsure' control scores 0 until confirmed).";
-            evNext = "Answer the Yes / No controls or open Section 1 (Guided assessment) to run the read-only AD inventory script and begin scoring.";
+            evState = "Not started.";
+            evNext = "Answer what you know, or run the read-only AD script in section 1.";
         }
 
         evItems.Add(new ScoreItem(
-            "Assessment Evidence Confidence",
-            "Scripted collection depth & response certainty",
+            "Evidence behind the answers",
+            "How the answers were checked",
             evEarned,
             10,
             evStatus,
             evState,
             evNext));
 
-        var result = EvaluateCore(snapshot, new ScorePillar("Assessment Evidence Confidence", evEarned, 10, evItems), isAssessment: true);
-        return result with { Telemetry = telemetry };
+        var started = hasAnyManualAnswer || hasAdScan || hasLocalCa || telemetry.ObservedFieldCount > 0;
+        var result = EvaluateCore(snapshot, new ScorePillar("Evidence behind the answers", evEarned, 10, evItems), isAssessment: true, hardened: scope != null, started: started);
+        return result with
+        {
+            Started = started,
+            Summary = Answered(result, telemetry, started),
+            DisasterResiliencyVerdict = SiteLoss(assessment.RedundantHttpRevocation, assessment.RedundantIssuingCa),
+            Telemetry = telemetry,
+            Hardened = scope == null ? null : HardenedAssessment.Evaluate(scope, DateTimeOffset.UtcNow)
+        };
     }
 
-    private static LabScorecardResult EvaluateCore(PkiPostureSnapshot s, ScorePillar seventhPillar, bool isAssessment)
+    /// <summary>An unanswered control is not a finding, so the summary counts answers and says what the rest score.</summary>
+    private static string Answered(LabScorecardResult result, AssessmentTelemetry telemetry, bool started)
+    {
+        if (!started)
+            return "Nothing is answered yet. Answer the controls you know, or import a read-only collection.";
+        var answered = telemetry.ConfirmedYesCount + telemetry.ConfirmedNoCount;
+        var total = answered + telemetry.UnsureCount;
+        return FormattableString.Invariant($"Score {result.Score}/100 ({result.Band}){Penalty(result.BaseScore, result.PenaltyPoints)}. {answered} of {total} controls answered: {telemetry.ConfirmedYesCount} yes, {telemetry.ConfirmedNoCount} no.")
+            + (telemetry.UnsureCount > 0 ? " An unsure control scores 0 until it is answered." : "");
+    }
+
+    private static string Penalty(int baseScore, int points) =>
+        points > 0 ? FormattableString.Invariant($" (base {baseScore} minus {points} for an online CA key in software)") : "";
+
+    /// <summary>What a site outage takes down, from the answers given. Nothing is said about what nobody answered.</summary>
+    private static string SiteLoss(AssessAnswer http, AssessAnswer issuing) => (http, issuing) switch
+    {
+        (AssessAnswer.Unsure, AssessAnswer.Unsure) => "",
+        (AssessAnswer.Unsure, AssessAnswer.Yes) => "A second site can issue certificates. Whether CRLs and OCSP survive a site outage is not answered.",
+        (AssessAnswer.Unsure, _) => "Issuance stops if the issuing CA's site fails. Whether CRLs and OCSP survive a site outage is not answered.",
+        (AssessAnswer.Yes, AssessAnswer.Unsure) => "Existing certificates keep validating if one site fails. Whether new ones can be issued is not answered.",
+        (_, AssessAnswer.Unsure) => "CRLs and OCSP are in one site, so its failure breaks validation. Whether new certificates can be issued is not answered.",
+        _ => SiteLoss(http == AssessAnswer.Yes, issuing == AssessAnswer.Yes)
+    };
+
+    private static string SiteLoss(bool http, bool issuing) => (http, issuing) switch
+    {
+        (true, true) => "High survivability: CRLs, OCSP and new certificates all survive the loss of one site.",
+        (true, false) => "Existing certificates keep validating if site A fails. New certificates wait until the only issuing CA is back.",
+        (false, true) => "Site B can issue certificates, but CRLs and OCSP are in one site, so its failure breaks validation.",
+        _ => "Single-site exposure: if the site fails, CRLs, OCSP and new certificates all stop."
+    };
+
+    private static LabScorecardResult EvaluateCore(PkiPostureSnapshot s, ScorePillar seventhPillar, bool isAssessment, bool hardened, bool started)
     {
         // =========================================================================
         // 1. CA Hierarchy & Isolation (15 pts)
         // =========================================================================
         var hierarchyItems = new List<ScoreItem>();
-        var isTieredOffline = s.HierarchyConfirmed && s.Hierarchy is "ad-2" or "ad-3" or "standalone-2";
+        var isTieredOffline = s.HierarchyConfirmed && s.Hierarchy is "ad-2" or "ad-3" or "standalone-2" or LabRootCeremony.Hierarchy;
         int rootEarned;
         ScoreStatus rootStatus;
         string rootState;
@@ -356,7 +476,7 @@ public static class LabScorecard
             rootEarned = 0;
             rootStatus = ScoreStatus.Gap;
             rootState = isAssessment
-                ? "Unsure — an Active Directory hierarchy string does not show that the root is air-gapped."
+                ? "Unsure. A hierarchy read from AD does not show that the root is offline."
                 : "Not recorded. The design hierarchy is not counted until a CA step is recorded or a real readiness or directory file is imported.";
             rootNext = isAssessment
                 ? "Attest the air gap in the assessment. Importing ad-2 or ad-3 does not prove the root is offline."
@@ -366,46 +486,46 @@ public static class LabScorecard
         {
             rootEarned = 3;
             rootStatus = ScoreStatus.Gap;
-            rootState = "Single-tier online CA keeps root signing keys on a network-connected host (" + s.Hierarchy + ").";
-            rootNext = "Move to a two-tier hierarchy with a workgroup, air-gapped Offline Root CA so root keys stay off the network.";
+            rootState = "The root key is on a networked server (" + s.Hierarchy + ").";
+            rootNext = "Move to two tiers, with the root on a workgroup server that has no network.";
         }
         else if (isAssessment && s.RootLedgerMismatch)
         {
             rootEarned = 7;
             rootStatus = ScoreStatus.Partial;
             rootState = s.UnaccountedRootSubCaCount > 0
-                ? $"Offline Root CA ({s.Hierarchy}), but Root DB ledger shows {s.UnaccountedRootSubCaCount} unaccounted unrevoked SubCA certificate(s) beyond active AD Issuing CAs."
-                : $"Offline Root CA ({s.Hierarchy}), but issued SubCA ledger has not been reconciled against active Issuing CAs.";
-            rootNext = "Audit the Offline Root CA database (certutil -view -restrict Disposition=20 / -Scope RootAudit) and revoke any retired, duplicate, or unaccounted Subordinate CA certificates.";
+                ? $"The root is offline ({s.Hierarchy}), but it signed {Words.Count(s.UnaccountedRootSubCaCount, "CA certificate")} that nobody accounted for or revoked."
+                : $"The root is offline ({s.Hierarchy}), but nobody checked what it signed against the CAs in use.";
+            rootNext = "Run -Scope RootAudit on the root. Find out what each CA certificate is, and revoke any that is retired or unknown.";
         }
         else
         {
             rootEarned = 10;
             rootStatus = ScoreStatus.Strong;
-            rootState = "Offline Root CA isolates trust anchor keys from the network (" + s.Hierarchy + ").";
+            rootState = "The root CA is offline (" + s.Hierarchy + ").";
             rootNext = null;
         }
-        hierarchyItems.Add(new ScoreItem("CA Hierarchy & Isolation", "Offline Root CA tier", rootEarned, 10, rootStatus, rootState, rootNext));
+        hierarchyItems.Add(new ScoreItem("Hierarchy and isolation", "Offline root CA", rootEarned, 10, rootStatus, rootState, rootNext));
 
         hierarchyItems.Add(new ScoreItem(
-            "CA Hierarchy & Isolation",
-            "Dedicated Tier 0 PKI management jump server",
+            "Hierarchy and isolation",
+            "Jump server for administrators",
             s.HasJumpServer ? 5 : 0,
             5,
             s.HasJumpServer ? ScoreStatus.Strong : ScoreStatus.Gap,
             s.HasJumpServer
-                ? "Dedicated Desktop Experience jump server (" + s.JumpServerName + ") isolates GUI/RSAT admin traffic to Tier 0 PKI hosts."
-                : "No dedicated Tier 0 PKI jump server configured or confirmed.",
+                ? "Administrators manage PKI servers from " + s.JumpServerName + "."
+                : "No jump server.",
             s.HasJumpServer
                 ? null
-                : "Add a Tier 0 PKI jump server (Desktop Experience) and run Tier 0 servers on Server Core with inbound RDP/WinRM/RSAT scoped strictly to its IP."));
+                : "Add a jump server, and accept RDP, WinRM and remote tools only from its address. The CAs can then run Server Core."));
 
         // =========================================================================
         // 2. Cryptography & Key Protection (22 pts)
         //    - CA & leaf cryptographic floor (CNSA 1.0 / 2.0): 6 pts
         //    - CA validity, NIST 2030/2035 longevity & AD trust hygiene: 4 pts
         //    - Online Issuing CA private key protection (exfiltration resistance): 8 pts
-        //    - Offline Root CA key protection & custody: 4 pts (software plus ceremony is 2; quasi-hardware is 1 under a key minted in hardware)
+        //    - Offline Root CA key protection & custody: 4 pts (software plus ceremony is 2; software-then-hardware is 1 under a key minted in hardware)
         // =========================================================================
         var cryptoItems = new List<ScoreItem>();
         int algEarned;
@@ -417,35 +537,42 @@ public static class LabScorecard
             algEarned = 0;
             algStatus = ScoreStatus.Gap;
             algState = isAssessment
-                ? "Unsure — CA algorithms and published leaf template crypto floors have not been confirmed yet."
-                : "Not recorded. The design algorithm is not counted until a CA install is recorded.";
+                ? "Unsure. CA and template algorithms are not confirmed."
+                : "Not recorded. Pending matching installations for all CAs.";
             algNext = isAssessment
                 ? "Confirm active CA and template cryptography, or run -Scope AdInventory. CNSA 1.0 is RSA 3072 or larger, ECDSA P-384, and SHA-384. CNSA 2.0 signatures are ML-DSA-87."
                 : "Record the CA install. RSA-2048 leaves and SHA-256 RSA signatures are a compatibility limit, not a CNSA 1.0 pass.";
         }
         else
         {
-            if (s.HasMlDsa && s.HasClassical)
+            if (s.ClassicalBelowFloor)
+            {
+                algEarned = 1;
+                algStatus = ScoreStatus.Gap;
+                algState = $"Classical CA keys ({s.ClassicalAlgorithmsSummary}) include a baseline algorithm.";
+                algNext = "Review the RSA-2048 or ECDSA P-256 hierarchy against client requirements and the transition plan.";
+            }
+            else if (s.HasMlDsa && s.HasClassical)
             {
                 algEarned = 6;
                 algStatus = ScoreStatus.Strong;
-                algState = "Parallel classical (" + s.ClassicalAlgorithmsSummary
-                    + ") + Pure ML-DSA pilot (ML-DSA-87 root -> ML-DSA-65 issuing -> ML-DSA-44 leaf).";
+                algState = "Classical CAs (" + s.ClassicalAlgorithmsSummary
+                    + ") beside an ML-DSA pilot: ML-DSA-87 root, ML-DSA-65 issuing CA, ML-DSA-44 certificates.";
                 algNext = null;
             }
             else if (s.HasMlDsa)
             {
                 algEarned = 5;
                 algStatus = ScoreStatus.Strong;
-                algState = "Pure ML-DSA post-quantum hierarchy (" + s.PrimaryKeyAlgorithm + ").";
-                algNext = "For enterprise migration drills, pair ML-DSA beside a classical ECDSA/RSA hierarchy so AD sign-in and legacy clients remain supported.";
+                algState = "An ML-DSA hierarchy (" + s.PrimaryKeyAlgorithm + ").";
+                algNext = "Run it beside an RSA or ECDSA hierarchy, so domain sign-in and older clients still work.";
             }
             else if (s.PrimaryKeyAlgorithm is "ECDSA-P384" or "ECDSA-P521" or "RSA-4096" or "RSA-3072")
             {
                 algEarned = 4;
                 algStatus = ScoreStatus.Partial;
-                algState = "Strong classical CA cryptography (" + s.PrimaryKeyAlgorithm + "), no post-quantum hierarchy yet.";
-                algNext = "Add a parallel Pure ML-DSA pilot hierarchy (Windows Server 2025 + KB5087539+) ahead of NIST IR 8547's 2030/2035 transition deadlines.";
+                algState = "Strong classical CAs (" + s.ClassicalAlgorithmsSummary + "), and no post-quantum hierarchy yet.";
+                algNext = "Pilot an ML-DSA hierarchy beside it, before the NIST IR 8547 dates in 2030 and 2035. It needs Windows Server 2025 with KB5087539 or later.";
             }
             else
             {
@@ -461,7 +588,7 @@ public static class LabScorecard
                 {
                     algEarned = Math.Min(algEarned, 1);
                     algStatus = ScoreStatus.Gap;
-                    algState = $"Leaf crypto-floor violation: CA uses {s.PrimaryKeyAlgorithm}, but {s.HighRiskLeafCryptoCount} published template(s)/sampled leaf cert(s) allow weak (<2048) keys or SHA-1/legacy CSPs.";
+                    algState = $"The CA uses {s.PrimaryKeyAlgorithm}, but {Words.Count(s.HighRiskLeafCryptoCount, "template or certificate", "templates or certificates")} allow keys under 2048 bits, SHA-1 or an old provider.";
                     algNext = "Unpublish or upgrade legacy or weak leaf templates. CNSA 1.0 asks for RSA 3072 or larger, or ECDSA P-384, with SHA-384. RSA-2048 leaves are a compatibility limit.";
                 }
                 else
@@ -469,13 +596,13 @@ public static class LabScorecard
                     algEarned = Math.Min(algEarned, 3);
                     algStatus = ScoreStatus.Partial;
                     algState = s.FlaggedTemplateCount > 0
-                        ? $"CA uses {s.PrimaryKeyAlgorithm}, but {s.FlaggedTemplateCount} published template(s) fall below the CNSA 1.0 leaf floor (RSA-2048 or ECDSA P-256)."
+                        ? $"The CA uses {s.PrimaryKeyAlgorithm}, but {Words.Count(s.FlaggedTemplateCount, "published template")} can issue RSA-2048 or ECDSA P-256, below CNSA 1.0."
                         : "CA or leaf cryptography does not meet the CNSA 1.0 floor (RSA 3072 or larger, ECDSA P-384, SHA-384) across active templates.";
                     algNext = "Raise published templates toward RSA 3072 or ECDSA P-384 with SHA-384. CNSA 2.0 signatures are ML-DSA-87, not every ML-DSA size. RSA-2048 leaves remain a compatibility limit.";
                 }
             }
         }
-        cryptoItems.Add(new ScoreItem("Cryptography & Key Protection", "CA & leaf cryptographic floor (CNSA 1.0 / 2.0)", algEarned, 6, algStatus, algState, algNext));
+        cryptoItems.Add(new ScoreItem("Cryptography and keys", "CA and certificate algorithms", algEarned, 6, algStatus, algState, algNext));
 
         // CA Lifetime & NIST IR 8547 alignment + AD Trust Hygiene (4 pts)
         int valEarned;
@@ -487,8 +614,8 @@ public static class LabScorecard
             valEarned = 0;
             valStatus = ScoreStatus.Gap;
             valState = isAssessment
-                ? "Unsure — CA certificate lifetimes and AD trust-store hygiene have not been confirmed yet."
-                : "Not recorded. Design lifetimes are not counted until a CA install is recorded.";
+                ? "Unsure. CA lifetimes and what AD trusts are not confirmed."
+                : "Not recorded. Pending matching installations for all CA lifetimes.";
             valNext = isAssessment
                 ? "Confirm CA lifetimes and run -Scope AdInventory. NIST IR 8547 Table 2 deprecates RSA and ECDSA at 112 bits or more after 2030 and disallows them after 2035."
                 : "Record the CA install before this design's lifetimes are counted.";
@@ -496,26 +623,28 @@ public static class LabScorecard
         else
         {
             var validRatio = !isTieredOffline || s.IssuingValidityYears < s.RootValidityYears;
-            var hasRsa2048 = string.Equals(s.PrimaryKeyAlgorithm, "RSA-2048", StringComparison.OrdinalIgnoreCase);
+            var lifetimes = s.FamilyTerms ?? $"Root {s.RootValidityYears}y / Issuing {s.IssuingValidityYears}y";
+            var hasRsa2048 = s.FamilyTerms != null ? s.Rsa2048BeyondLimit :
+                string.Equals(s.PrimaryKeyAlgorithm, "RSA-2048", StringComparison.OrdinalIgnoreCase);
             if (!validRatio || s.ValidityAlignedFailed)
             {
                 valEarned = 1;
                 valStatus = ScoreStatus.Gap;
-                valState = $"Root ({s.RootValidityYears}y) / Issuing ({s.IssuingValidityYears}y): CA validity ratio or NIST 2030/2035 lifecycle is not aligned.";
-                valNext = "Set Issuing CA validity shorter than Root CA validity (default: 10-year Root, 5-year Issuing CA) and retire RSA-2048 before 2030.";
+                valState = $"{lifetimes} · Review the CA lifetime ratio and transition dates.";
+                valNext = "Keep the issuer shorter than its root. Plan RSA and ECDSA expiry by the end of 2035 and Hardened RSA-2048 by the end of 2030.";
             }
             else if (s.ValidityAdvisory is not null && hasRsa2048)
             {
                 valEarned = 1;
                 valStatus = ScoreStatus.Gap;
-                valState = $"Root {s.RootValidityYears}y / Issuing {s.IssuingValidityYears}y with RSA-2048 crosses NIST IR 8547's 2030 deprecation milestone.";
+                valState = $"{lifetimes} with RSA-2048 crosses NIST IR 8547's 2030 deprecation milestone.";
                 valNext = "Eliminate RSA-2048 before 2030 (use RSA-3072/4096 or ECDSA P-384 and plan ML-DSA before NIST's 2035 classical disallowance).";
             }
             else if (s.ValidityAdvisory is not null && !s.HasMlDsa)
             {
                 valEarned = 3;
                 valStatus = ScoreStatus.Partial;
-                valState = $"Root {s.RootValidityYears}y / Issuing {s.IssuingValidityYears}y: healthy tier ratio, but classical CA lifetime extends past NIST's 2035 disallowance milestone.";
+                valState = $"{lifetimes} · Review the classical certificate transition window.";
                 valNext = "Plan a parallel ML-DSA hierarchy or shorter classical transition window before NIST IR 8547 disallows all RSA/ECDSA after 2035.";
             }
             else
@@ -523,8 +652,8 @@ public static class LabScorecard
                 valEarned = 4;
                 valStatus = ScoreStatus.Strong;
                 valState = isTieredOffline
-                    ? $"Root {s.RootValidityYears}y / Issuing {s.IssuingValidityYears}y aligned with lifecycle & NIST IR 8547 transition planning."
-                    : $"CA validity {s.RootValidityYears}y aligned with NIST IR 8547 transition planning.";
+                    ? $"{lifetimes} fits the NIST IR 8547 dates."
+                    : $"CA validity {s.RootValidityYears}y fits the NIST IR 8547 dates.";
                 valNext = null;
             }
 
@@ -533,14 +662,14 @@ public static class LabScorecard
                 valEarned = s.Sha1TrustCount > 0 ? Math.Min(valEarned, 1) : Math.Max(1, valEarned - 2);
                 valStatus = s.Sha1TrustCount > 0 ? ScoreStatus.Gap : ScoreStatus.Partial;
                 valState = s.Sha1TrustCount > 0
-                    ? $"AD Trust Store Alert: {s.Sha1TrustCount} legacy SHA-1 CA certificate(s) ({s.TrustHygieneRiskCount} total risk item(s)) are still published/trusted in Active Directory."
-                    : $"AD Trust Store Hygiene: {s.TrustHygieneRiskCount} expired, weak-key, or decommissioned CA certificate(s) remain published in Active Directory.";
-                valNext = "Audit and remove stale SHA-1, expired, or decommissioned CA certificates from AD Trusted Root (CN=Certification Authorities) and NTAuth stores after confirming zero active dependent endpoints.";
+                    ? $"AD still trusts {Words.Count(s.Sha1TrustCount, "SHA-1 CA certificate")}, out of {Words.Count(s.TrustHygieneRiskCount, "risk")} found."
+                    : $"AD still trusts {Words.Count(s.TrustHygieneRiskCount, "CA certificate")} that may be a risk: expired, a weak key, or retired.";
+                valNext = "Remove them from the Certification Authorities and NTAuth containers, once you know that nothing depends on them.";
             }
         }
-        cryptoItems.Add(new ScoreItem("Cryptography & Key Protection", s.TrustHygieneRiskCount > 0 ? "CA validity, NIST longevity & AD trust hygiene" : "CA validity & NIST 2030/2035 longevity", valEarned, 4, valStatus, valState, valNext));
+        cryptoItems.Add(new ScoreItem("Cryptography and keys", s.TrustHygieneRiskCount > 0 ? "CA lifetimes and what AD trusts" : "CA lifetimes", valEarned, 4, valStatus, valState, valNext));
 
-        // Online Issuing CA Private Key Protection (Exfiltration Resistance) — 8 pts (+ explicit -10 pt deduction if confirmed Pure Software!)
+        // Online Issuing CA Private Key Protection (Exfiltration Resistance) — 8 pts (+ explicit -10 pt deduction if confirmed software!)
         int onlineKeyEarned;
         ScoreStatus onlineKeyStatus;
         string onlineKeyState;
@@ -548,16 +677,30 @@ public static class LabScorecard
         int penaltyPoints = 0;
         string? penaltyReason = null;
 
-        if (!s.OnlineKspConfirmed)
+        if (hardened)
+        {
+            onlineKeyEarned = 0;
+            onlineKeyStatus = ScoreStatus.Gap;
+            onlineKeyState = "Online custody is assessed separately under Hardened.";
+            onlineKeyNext = "Review matched custody evidence.";
+        }
+        else if (s.OnlineKeyGap)
+        {
+            onlineKeyEarned = 0;
+            onlineKeyStatus = ScoreStatus.Gap;
+            onlineKeyState = "Local CA key inspection is incomplete or found a conflict or unsafe export policy.";
+            onlineKeyNext = "Review CA key protection and repeat LocalCa after resolving the finding.";
+        }
+        else if (!s.OnlineKspConfirmed)
         {
             onlineKeyEarned = 0;
             onlineKeyStatus = ScoreStatus.Gap;
             onlineKeyState = isAssessment
                 ? "Unsure. A Yes without a named provider is not scored as an HSM, and an unrecognized provider is not scored as software or hardware."
-                : "Not recorded. Quasi-hardware credit waits until the bind step is recorded. Software or a named custom provider is counted only after a CA install is recorded. ML-DSA stays on the software KSP.";
+                : "Not recorded. Software-then-hardware credit waits until the bind step is recorded. Software or a named custom provider is counted only after a CA install is recorded. ML-DSA stays on the software KSP.";
             onlineKeyNext = isAssessment
-                ? "Name the provider from -Scope LocalCa. A catalog HSM is pure hardware. A smart card or TPM provider starts as quasi-hardware until you record that the key was minted in the device. Any other name stays unrecognized."
-                : "Record the CA install. For quasi-hardware, also record Protect-LabCaKeyInHardware.ps1. That script starts from a software key.";
+                ? "Name the provider from -Scope LocalCa. A catalog HSM is hardware. A smart card or TPM provider starts as software-then-hardware until you record that the key was minted in the device. Any other name stays unrecognized."
+                : "Record the online CA installations. For a later hardware bind, also record the binding step.";
         }
         else
         {
@@ -566,8 +709,26 @@ public static class LabScorecard
             {
                 onlineKeyEarned = 8;
                 onlineKeyStatus = ScoreStatus.Strong;
-                onlineKeyState = "The online CA key was marked as minted in a vTPM, smart card, or YubiKey. Foundry did not verify that it was never a software key first.";
-                onlineKeyNext = "A software key bound to the device afterward is quasi-hardware and scores 5/8. A named HSM is the same 8/8.";
+                onlineKeyState = "Online hardware storage was recorded. An installation record alone cannot verify in-device key generation.";
+                onlineKeyNext = "A software key bound to the device afterward is software-then-hardware and scores 5/8. A named HSM is the same 8/8.";
+            }
+            else if (canonicalOnline == LabKeyStorage.Custom && s.KeysInHsmSimulator)
+            {
+                onlineKeyEarned = 0;
+                onlineKeyStatus = ScoreStatus.Gap;
+                onlineKeyState = "The online CA keys are in Utimaco's HSM simulator. It behaves like the HSM but is software on a lab server, with no physical protection, and its ADMIN key is the same on every install. It is scored as a software key.";
+                onlineKeyNext = "A real HSM with the same provider earns 8/8. The setup steps are the same.";
+                penaltyPoints = OnlineSoftwareKeyPenalty;
+                penaltyReason = "The online CA key is in an HSM simulator, which is software. The online software-key deduction applies.";
+            }
+            else if (canonicalOnline == LabKeyStorage.Custom && s.MlDsaKeysInSoftware)
+            {
+                onlineKeyEarned = 0;
+                onlineKeyStatus = ScoreStatus.Gap;
+                onlineKeyState = "The classical CA keys use " + (s.CustomKspName ?? "the named provider") + ", but it does not hold ML-DSA, so the online ML-DSA CA key stays in the Microsoft Software Key Storage Provider.";
+                onlineKeyNext = "Use a provider that holds ML-DSA keys through CNG and mark it so, or leave ML-DSA out of a design meant to keep every CA key in hardware.";
+                penaltyPoints = OnlineSoftwareKeyPenalty;
+                penaltyReason = "An online ML-DSA CA remains on the Microsoft Software Key Storage Provider. The named hardware provider does not cover it.";
             }
             else if (canonicalOnline == LabKeyStorage.Custom)
             {
@@ -580,59 +741,75 @@ public static class LabScorecard
             {
                 onlineKeyEarned = 0;
                 onlineKeyStatus = ScoreStatus.Gap;
-                onlineKeyState = "A classical quasi-hardware bind does not cover ML-DSA. Those keys stay in the software KSP, so the online software-key deduction still applies.";
+                onlineKeyState = "A classical software-then-hardware bind does not cover ML-DSA. Those keys stay in the software KSP, so the online software-key deduction still applies.";
                 onlineKeyNext = "Use a PQC-capable HSM before treating an ML-DSA online CA as hardware-backed. A vTPM key also travels with the VM.";
                 penaltyPoints = OnlineSoftwareKeyPenalty;
-                penaltyReason = "An online ML-DSA CA remains on the Microsoft Software Key Storage Provider. The classical quasi-hardware bind does not remove the software-key deduction.";
+                penaltyReason = "An online ML-DSA CA remains on the Microsoft Software Key Storage Provider. The classical software-then-hardware bind does not remove the software-key deduction.";
             }
             else if (canonicalOnline == LabKeyStorage.QuasiHardware)
             {
                 onlineKeyEarned = 5;
                 onlineKeyStatus = ScoreStatus.Partial;
-                onlineKeyState = "Quasi-hardware was recorded for a classical key: a software ceremony archive, then a smart-card bind or a vTPM provider check. A vTPM key travels with the VM. This is not an HSM, and it does not mean the key never entered host memory.";
+                onlineKeyState = "Software-then-hardware protection recorded for a classical key. A provider check alone cannot establish how the key was generated.";
                 onlineKeyNext = "A FIPS 140-3 HSM is a separate choice. Foundry does not install the vendor provider.";
             }
             else
             {
                 onlineKeyEarned = 0;
                 onlineKeyStatus = ScoreStatus.Gap;
-                onlineKeyState = "Pure Software KSP on an online CA (DPAPI on disk): vulnerable to off-host private key exfiltration (Risk 2 — loss of all signing audit visibility). Triggers -" + OnlineSoftwareKeyPenalty + " pt exfiltration deduction.";
-                onlineKeyNext = "Move online Issuing CA keys to Quasi-Hardware (Smart Card / TPM Virtual Smart Card via Protect-LabCaKeyInHardware.ps1, or native Hyper-V vTPM for disposable Issuing CAs) or a FIPS 140-3 HSM to remove the -" + OnlineSoftwareKeyPenalty + " pt deduction and earn +5 to +8 pts.";
+                onlineKeyState = "Software " + (s.SoftwareApi ?? "KSP") + " on an online CA. The key file can be copied off the server and used elsewhere, with no record. " + OnlineSoftwareKeyPenalty + " points are taken off.";
+                onlineKeyNext = "Use an HSM, smart card or vTPM for the issuing CA keys. That scores 5 to 8 points here, and removes the " + OnlineSoftwareKeyPenalty + "-point deduction.";
                 penaltyPoints = OnlineSoftwareKeyPenalty;
-                penaltyReason = "Online CA private key uses Pure Software KSP (DPAPI on disk), leaving the key exposed to off-host exfiltration (Risk 2 — forging certificates off-box with zero CA audit logs). Switching to Quasi-Hardware (Smart Card / vTPM) or a FIPS 140-3 HSM removes this deduction immediately. An offline root is scored on its own 4-point custody item: software with a ceremony is 2/4, one point under a hardware root.";
+                penaltyReason = "An online CA key is in software (" + (s.SoftwareApi ?? "KSP") + "), so it can be copied and used to sign certificates that the CA never records. A smart card, vTPM or HSM removes the deduction. An offline root's key is scored on its own.";
             }
         }
-        cryptoItems.Add(new ScoreItem("Cryptography & Key Protection", "Online CA key protection (exfiltration resistance)", onlineKeyEarned, 8, onlineKeyStatus, onlineKeyState, onlineKeyNext));
+        if (!hardened && s.PendingOnline > 0)
+            onlineKeyState = $"{Words.Count(s.PendingOnline, "online CA")} not installed yet. " + (penaltyPoints > 0 ? onlineKeyState : "No hardware credit until all online installations match.");
+        cryptoItems.Add(new ScoreItem("Cryptography and keys", "Online CA keys", onlineKeyEarned, 8, onlineKeyStatus, onlineKeyState, onlineKeyNext));
 
-        // Offline Root CA Key Protection & Custody — 4 pts. Software with a ceremony is 2. Quasi-hardware is 1 under a key minted in the device or an HSM.
+        // Offline Root CA Key Protection & Custody — 4 pts. Software with a ceremony is 2. Software-then-hardware is 1 under a key minted in the device or an HSM.
         int offlineRootKeyEarned;
         ScoreStatus offlineRootKeyStatus;
         string offlineRootKeyState;
         string? offlineRootKeyNext;
-        if (!s.HierarchyConfirmed)
+        if (hardened)
+        {
+            offlineRootKeyEarned = 0;
+            offlineRootKeyStatus = ScoreStatus.Gap;
+            offlineRootKeyState = "Offline custody is assessed separately under Hardened.";
+            offlineRootKeyNext = "Review matched custody evidence.";
+        }
+        else if (!s.HierarchyConfirmed || s.PendingOffline)
         {
             offlineRootKeyEarned = 0;
             offlineRootKeyStatus = ScoreStatus.Gap;
             offlineRootKeyState = isAssessment
                 ? "Unsure. Offline root custody is not counted until the air gap is attested."
-                : "Not recorded. Offline root custody is not counted until the hierarchy is recorded.";
+                : "Pending matching offline root installations.";
             offlineRootKeyNext = isAssessment
                 ? "Attest the air gap, then record offline root key custody. An ad-2 hierarchy string is not that attestation."
-                : "Record the CA install or import a real readiness or directory file before offline root custody is counted.";
+                : "Record every current offline root installation.";
         }
         else if (!isTieredOffline)
         {
             offlineRootKeyEarned = 0;
             offlineRootKeyStatus = ScoreStatus.Gap;
-            offlineRootKeyState = "No air-gapped Offline Root. Software with no ceremony is 0/4 until the root is offline.";
+            offlineRootKeyState = "The root is not offline. Software with no ceremony is 0/4 until the root is offline.";
             offlineRootKeyNext = "Air-gap the root. Software with no ceremony is then 1/4, and a ceremony makes it 2/4, one point under hardware.";
+        }
+        else if (s.RootKeyGap)
+        {
+            offlineRootKeyEarned = 0;
+            offlineRootKeyStatus = ScoreStatus.Gap;
+            offlineRootKeyState = "Root key inspection is incomplete or found a conflict or unsafe export policy.";
+            offlineRootKeyNext = "Review CA key protection and repeat RootAudit after resolving the finding.";
         }
         else if (isAssessment && s.OfflineRootKeyUnprotected)
         {
             offlineRootKeyEarned = 0;
             offlineRootKeyStatus = ScoreStatus.Gap;
             offlineRootKeyState = "Offline root key custody was answered No.";
-            offlineRootKeyNext = "Air-gapped software with no ceremony is 1/4. A ceremony makes software 2/4. Quasi-hardware is 3/4. A key minted in the device or an HSM is 4/4.";
+            offlineRootKeyNext = "Air-gapped software with no ceremony is 1/4. A ceremony makes software 2/4. Software-then-hardware is 3/4. A key minted in the device or an HSM is 4/4.";
         }
         else
         {
@@ -642,14 +819,14 @@ public static class LabScorecard
             {
                 offlineRootKeyEarned = 4;
                 offlineRootKeyStatus = ScoreStatus.Strong;
-                offlineRootKeyState = "Air-gapped root. The key was minted in hardware (an HSM, or a vTPM, smart card, or YubiKey) and a ceremony is recorded.";
+                offlineRootKeyState = "Air-gapped root. Hardware custody and a ceremony are recorded. Generation requires independent evidence.";
                 offlineRootKeyNext = null;
             }
             else if (quasi && s.HasKeyCeremony)
             {
                 offlineRootKeyEarned = 3;
                 offlineRootKeyStatus = ScoreStatus.Partial;
-                offlineRootKeyState = "Air-gapped root. Quasi-hardware: the key was created in software and then bound. That is 1 point under a key minted in the device or an HSM.";
+                offlineRootKeyState = "Air-gapped root. Software-then-hardware provider or binding recorded. Original generation is unverified. That is 1 point under a key minted in the device or an HSM.";
                 offlineRootKeyNext = "Mint the key in the vTPM, smart card, or HSM instead of binding a software key if you want the last point.";
             }
             else if (s.HasKeyCeremony)
@@ -663,14 +840,14 @@ public static class LabScorecard
             {
                 offlineRootKeyEarned = 3;
                 offlineRootKeyStatus = ScoreStatus.Partial;
-                offlineRootKeyState = "Air-gapped root with a key minted in hardware, and no witnessed ceremony yet.";
+                offlineRootKeyState = "Air-gapped root with recorded hardware custody. No witnessed ceremony yet.";
                 offlineRootKeyNext = "Record the key ceremony. That is the last point.";
             }
             else if (quasi)
             {
                 offlineRootKeyEarned = 2;
                 offlineRootKeyStatus = ScoreStatus.Partial;
-                offlineRootKeyState = "Air-gapped quasi-hardware key, and no witnessed ceremony yet. Quasi-hardware is 1 point under a key minted in the device.";
+                offlineRootKeyState = "Air-gapped software-then-hardware key, and no witnessed ceremony yet. Software-then-hardware is 1 point under a key minted in the device.";
                 offlineRootKeyNext = "Record the ceremony, or mint the key in the device instead of binding a software key.";
             }
             else if (!isAssessment || s.OfflineRootKeyConfirmed)
@@ -685,10 +862,10 @@ public static class LabScorecard
                 offlineRootKeyEarned = 0;
                 offlineRootKeyStatus = ScoreStatus.Gap;
                 offlineRootKeyState = "The root is attested offline. Key custody is still Unsure.";
-                offlineRootKeyNext = "Choose software, quasi-hardware, or a key minted in the device. Software with no ceremony is 1/4.";
+                offlineRootKeyNext = "Choose software, software-then-hardware, or a key minted in the device. Software with no ceremony is 1/4.";
             }
         }
-        cryptoItems.Add(new ScoreItem("Cryptography & Key Protection", "Offline Root CA key protection & custody", offlineRootKeyEarned, 4, offlineRootKeyStatus, offlineRootKeyState, offlineRootKeyNext));
+        cryptoItems.Add(new ScoreItem("Cryptography and keys", "Offline root CA key", offlineRootKeyEarned, 4, offlineRootKeyStatus, offlineRootKeyState, offlineRootKeyNext));
 
         // =========================================================================
         // 3. Revocation & Availability (12 pts)
@@ -701,23 +878,23 @@ public static class LabScorecard
         var httpCdpEarned = !s.HasHttpCdp ? 0 : revReachFailed ? 3 : 6;
         var httpCdpStatus = httpCdpEarned == 6 ? ScoreStatus.Strong : httpCdpEarned > 0 ? ScoreStatus.Partial : ScoreStatus.Gap;
         var httpCdpState = !s.HasHttpCdp
-            ? (isAssessment ? "No external HTTP revocation endpoint confirmed yet." : "No external HTTP revocation publication endpoint configured.")
+            ? (isAssessment ? "No HTTP address confirmed." : "No HTTP address for CRLs.")
             : revReachFailed
-                ? $"HTTP CDP/AIA configured ({s.HttpCdpUrl}), but client reachability verification failed ("
-                    + string.Join(" & ", new[] { s.OnNetworkRevocationFailed ? "on-network" : null, s.OffNetworkRevocationFailed ? "off-network" : null }.Where(x => x is not null)) + ")."
+                ? $"CRLs and CA certificates are on HTTP ({s.HttpCdpUrl}), but a check failed ("
+                    + string.Join(" and ", new[] { s.OnNetworkRevocationFailed ? "inside the network" : null, s.OffNetworkRevocationFailed ? "outside the network" : null }.Where(x => x is not null)) + ")."
                 : (isAssessment
-                    ? "Plain HTTP CDP/AIA publication configured (" + s.HttpCdpUrl + ") so off-network and non-domain endpoints can validate CRLs and AIA."
-                    : "Dedicated PKI web server publishes HTTP-first, space-free CRLs and CA certificates (" + s.HttpCdpUrl + ").");
+                    ? "CRLs and CA certificates are on plain HTTP (" + s.HttpCdpUrl + "), so computers outside the domain and network can reach them."
+                    : "A web server publishes CRLs and CA certificates over HTTP (" + s.HttpCdpUrl + ").");
         var httpCdpNext = !s.HasHttpCdp
             ? (isAssessment
-                ? "Publish CRLs and AIA certificates over plain HTTP using a dedicated external endpoint (e.g., Azure Blob Storage/CDN, AWS S3/CloudFront, reverse proxy, or web server) with space-free URLs."
-                : "Add a dedicated IIS PKI web server so off-network and non-domain clients can validate CRLs and AIA over plain HTTP.")
+                ? "Publish CRLs and CA certificates at a plain HTTP address with no spaces. A web server, object storage or CDN works."
+                : "Add a PKI web server, so computers outside the domain and network can reach CRLs and CA certificates.")
             : revReachFailed
-                ? "Fix failing HTTP CDP/AIA reachability (verify DNS/CDN/firewall rules, ensure http:// precedes ldap:// in CDP extensions, and re-run certutil -verify -urlfetch on-network and off-network)."
+                ? "Check DNS, the CDN and firewall rules, and that HTTP comes before LDAP in the certificate. Then run the checks again, inside and outside the network."
                 : null;
         revItems.Add(new ScoreItem(
-            "Revocation & Availability",
-            isAssessment ? "External HTTP CDP/AIA endpoint" : "Dedicated HTTP CDP/AIA publication server",
+            "Revocation and availability",
+            isAssessment ? "CRLs and CA certificates over HTTP" : "CRLs and CA certificates over HTTP",
             httpCdpEarned,
             6,
             httpCdpStatus,
@@ -725,37 +902,37 @@ public static class LabScorecard
             httpCdpNext));
 
         revItems.Add(new ScoreItem(
-            "Revocation & Availability",
-            isAssessment ? "Resilient CRL schedule & automated publishing" : "Resilient CRL schedule & Robocopy sync",
+            "Revocation and availability",
+            "Automatic CRL publishing",
             s.HasCrlAutomation ? 4 : (s.HasHttpCdp ? 1 : 0),
             4,
             s.HasCrlAutomation ? ScoreStatus.Strong : s.HasHttpCdp ? ScoreStatus.Partial : ScoreStatus.Gap,
             s.HasCrlAutomation
                 ? (isAssessment
-                    ? "Defined Base/Delta CRL overlap cadence paired with automated, retry-capable CRL publishing (e.g., Blob/S3 upload pipeline, Event-driven Robocopy, or scheduled sync)."
-                    : "Explicit Base/Delta CRL overlap cadence (Practical PKI Part 2) + Event-driven/hourly Robocopy Scheduled Task mirroring to PKI web shares.")
-                : "Relies on default CertSvc direct SMB publishing without retry automation or documented Offline Root CRL cadence.",
+                    ? "CRLs overlap, and a failed upload is tried again."
+                    : "CRLs overlap, and a scheduled task copies them to the web servers after each publish and every hour.")
+                : "The CA copies CRLs itself, once, with no retry.",
             s.HasCrlAutomation
                 ? null
                 : (isAssessment
-                    ? "Implement a defined Base/Delta CRL overlap schedule and automated retry-capable publishing (e.g., cloud storage upload pipeline, Event-driven Robocopy, or scheduled sync) so transient outages never leave stale CRLs."
-                    : "Enable Resilient CRL schedule & Robocopy sync (CertSvc Event 64/65/72 + hourly fallback) so transient web server reboots never leave stale CRLs.")));
+                    ? "Publish each CRL well before the last one expires, and retry failed uploads, so a short outage never leaves an expired CRL."
+                    : "Turn on automatic CRL publishing, so a web server restart never leaves an expired CRL.")));
 
         int ocspEarned = s.HasOcsp ? (s.NeedsPqcOcsp && !s.HasPqcOcsp ? 1 : 2) : 0;
         var ocspStatus = ocspEarned == 2 ? ScoreStatus.Strong : ocspEarned > 0 ? ScoreStatus.Partial : ScoreStatus.Gap;
         var ocspState = s.HasOcsp
             ? (s.HasPqcOcsp
-                ? "Classical Online Responder (OCSP01) + dedicated PQC ML-DSA Online Responder (OCSP02, NoHash)."
-                : "Online Responder serves low-latency signed revocation responses.")
-            : "CRL-only or no Online Responder confirmed.";
+                ? "One Online Responder for RSA and ECDSA, and one for ML-DSA."
+                : "An Online Responder answers for one certificate at a time.")
+            : "No Online Responder. Clients use CRLs.";
         revItems.Add(new ScoreItem(
-            "Revocation & Availability",
-            "Online Responder (OCSP / PQC OCSP)",
+            "Revocation and availability",
+            "Online Responder (OCSP)",
             ocspEarned,
             2,
             ocspStatus,
             ocspState,
-            ocspEarned == 2 ? null : "Optionally add an Online Responder (OCSP) for low-latency revocation checks (with a dedicated PQC OCSP responder for ML-DSA hierarchies)."));
+            ocspEarned == 2 ? null : "Optional: add an Online Responder, and a separate one for ML-DSA."));
 
         // =========================================================================
         // 4. Disaster Resiliency & Business Continuity (15 pts)
@@ -767,14 +944,14 @@ public static class LabScorecard
         var revSurvStatus = revSurvEarned == 7 ? ScoreStatus.Strong : revSurvEarned >= 4 ? ScoreStatus.Partial : ScoreStatus.Gap;
         var revSurvState = s.HasRedundantHttpRevocation
             ? (isAssessment
-                ? "Multi-site HTTP CDP/AIA survivability configured" + (s.HasRedundantOcsp ? " alongside multi-site OCSP redundancy" : "") + "; existing endpoints keep validating during a datacenter/region failure."
-                : "Multi-site HTTP CDP/AIA redundancy configured (Site A + Site B PKI web" + (s.HasRedundantOcsp ? " and Site A + Site B OCSP" : "") + "); existing endpoints survive a site failure.")
+                ? "CRLs" + (s.HasRedundantOcsp ? " and OCSP" : "") + " are at more than one site, so certificates already issued keep working if one fails."
+                : "CRLs" + (s.HasRedundantOcsp ? " and OCSP" : "") + " are at site A and site B, so certificates already issued keep working if one fails.")
             : s.HasHttpCdp
-                ? "Single-site HTTP CDP/AIA only — a datacenter/region failure breaks CRL/OCSP revocation checks for existing certificates."
-                : "No HTTP revocation endpoints confirmed yet.";
+                ? "CRLs are at one site. If it fails, certificates already issued stop working."
+                : "No HTTP address for CRLs.";
         drItems.Add(new ScoreItem(
-            "Disaster Resiliency & Business Continuity",
-            "Multi-site HTTP CRL / OCSP survivability",
+            "Outages and backups",
+            "CRLs and OCSP at two sites",
             revSurvEarned,
             7,
             revSurvStatus,
@@ -782,34 +959,34 @@ public static class LabScorecard
             revSurvEarned == 7
                 ? null
                 : (isAssessment
-                    ? "Host HTTP CDP/AIA across multiple regions or sites (e.g., geo-redundant Azure Blob/AWS S3 + CDN, GSLB/load-balanced web servers, or redundant reverse proxies) and pair with multi-site OCSP if used — losing HTTP revocation impacts existing certificates far more severely than pausing new issuance."
-                    : "Deploy redundant Site B HTTP CDP/AIA (PKIWEB-B01) and OCSP (OCSP-B01) behind DNS/load-balancing — losing HTTP revocation impacts existing certificates much more severely than pausing new issuance.")));
+                    ? "Put CRLs, and OCSP if you use it, at more than one site. Replicated storage, a CDN or a second web server works. Losing them hurts more than pausing new certificates."
+                    : "Add a web server and OCSP responder at site B, behind DNS or a load balancer. Losing CRLs hurts more than pausing new certificates.")));
 
         drItems.Add(new ScoreItem(
-            "Disaster Resiliency & Business Continuity",
-            "Redundant Site A / Site B Issuing CAs",
+            "Outages and backups",
+            "Issuing CAs at two sites",
             s.HasRedundantIssuingCa ? 4 : 0,
             4,
             s.HasRedundantIssuingCa ? ScoreStatus.Strong : ScoreStatus.Gap,
             s.HasRedundantIssuingCa
-                ? "Active-Active Site A & Site B Issuing CAs under the shared Offline Root CA support seamless A/B template issuance and clean disposability."
-                : "Single Issuing CA only — new certificate issuance pauses during a datacenter/region outage (acceptable only if your RTO tolerates issuance downtime).",
+                ? "Issuing CAs at both sites share one offline root, so either can issue the same certificates."
+                : "One issuing CA. If its site fails, nothing new is issued until it is back.",
             s.HasRedundantIssuingCa
                 ? null
-                : "Add a secondary Site B Issuing CA (ISSCA-B01) signed by the same Offline Root CA and verify A/B issuance from common templates."));
+                : "Add an issuing CA at site B under the same root, and test that both issue from the same templates."));
 
         var drBackupEarned = (s.HasAutomatedDbBackup ? 2 : 0) + (s.HasPracticedBackupDrill ? 2 : 0);
         drItems.Add(new ScoreItem(
-            "Disaster Resiliency & Business Continuity",
-            "Automated CA DB backups (gMSA) & recovery drill",
+            "Outages and backups",
+            "Automatic CA backups and a restore test",
             drBackupEarned,
             4,
             drBackupEarned == 4 ? ScoreStatus.Strong : drBackupEarned > 0 ? ScoreStatus.Partial : ScoreStatus.Gap,
-            (s.HasAutomatedDbBackup ? "Daily gMSA Scheduled Task backs up CA DB + registry without storing key passwords" : "No automated daily CA DB backup task")
-                + "; " + (s.HasPracticedBackupDrill ? "backup/restore drill practiced." : "no backup/restore drill recorded."),
+            (s.HasAutomatedDbBackup ? "The CA database and registry are backed up every day" : "No daily CA backup")
+                + "; " + (s.HasPracticedBackupDrill ? "a restore was tested." : "no restore was tested."),
             drBackupEarned == 4
                 ? null
-                : "Configure nightly gMSA CA DB + registry backups (New-LabAutomatedCaBackup.ps1) and rehearse full CA key + DB recovery regularly."));
+                : "Turn on automatic CA backups, and test restoring a CA, with its key, regularly."));
 
         // =========================================================================
         // 5. Hardening & Access Control (14 pts)
@@ -817,67 +994,68 @@ public static class LabScorecard
         var hardenItems = new List<ScoreItem>();
         var tier0Earned = s.HasTier0Hardening ? 4 : (!isAssessment && !s.HasActiveDirectory ? 2 : 0);
         hardenItems.Add(new ScoreItem(
-            "Hardening & Access Control",
-            "Tier 0 Active Directory baseline & logon hardening",
+            "Hardening and access",
+            "Tier 0 accounts and logon limits",
             tier0Earned,
             4,
             s.HasTier0Hardening ? ScoreStatus.Strong : ScoreStatus.Gap,
-            s.HasTier0Hardening ? "Dedicated Tier 0 admin OU, Tier 0 admin account, and DC logon restriction GPO enabled." : "Tier 0 hardening GPO is not enabled or confirmed.",
-            s.HasTier0Hardening ? null : "Enable Tier 0 hardening to isolate administrative accounts and restrict interactive logon on Domain Controllers (critical defense against Risk 1 on-host abuse)."));
+            s.HasTier0Hardening ? "Tier 0 has its own OU and account, and a GPO limits who signs in to domain controllers." : "No Tier 0 accounts or logon limits.",
+            s.HasTier0Hardening ? null : "Give Tier 0 its own accounts, and limit who signs in to domain controllers. Someone who controls one controls the PKI."));
 
         hardenItems.Add(new ScoreItem(
-            "Hardening & Access Control",
-            "Windows Security Baseline (MSCT GPOs)",
+            "Hardening and access",
+            "Windows security baseline",
             s.HasSecurityBaseline ? 3 : 0,
             3,
             s.HasSecurityBaseline ? ScoreStatus.Strong : ScoreStatus.Gap,
-            s.HasSecurityBaseline ? "MSCT Domain, Domain Controller, and Member Server security baseline GPOs configured (NTLMv2, SMB/LDAP signing)." : "Security baseline GPOs are not included or confirmed.",
-            s.HasSecurityBaseline ? null : "Enable Windows Security Baseline GPOs for NTLMv2, SMB signing, LDAP signing, and server hardening."));
+            s.HasSecurityBaseline ? "The Microsoft baseline GPOs apply to the domain, domain controllers and member servers." : "No security baseline.",
+            s.HasSecurityBaseline ? null : "Apply the Microsoft baseline GPOs. They cover NTLMv2, SMB signing and LDAP signing."));
 
         hardenItems.Add(new ScoreItem(
-            "Hardening & Access Control",
-            "AD CS role separation (CA Admin vs. Cert Manager)",
+            "Hardening and access",
+            "AD CS role separation",
             s.HasRoleSeparation ? 3 : 0,
             3,
             s.HasRoleSeparation ? ScoreStatus.Strong : ScoreStatus.Gap,
-            s.HasRoleSeparation ? "RoleSeparationEnabled enforced with separate CA Admin and Certificate Manager groups." : "AD CS role separation is not enabled or confirmed (one admin can both configure the CA and approve/issue certificates).",
-            s.HasRoleSeparation ? null : "Enable AD CS Role Separation so no single account holds both CA Administrator and Certificate Manager privileges."));
+            s.HasRoleSeparation ? "Role separation is on, with separate groups for CA administrators and certificate managers." : "Role separation is off. One person can change the CA and approve certificates.",
+            s.HasRoleSeparation ? null : "Turn on role separation, so no account is both CA administrator and certificate manager."));
 
         var netEarned = (s.HasDenyInboundFirewall ? 2 : 0) + (s.HasStaticRpc ? 2 : 0);
         hardenItems.Add(new ScoreItem(
-            "Hardening & Access Control",
-            "Host firewall segmentation & static RPC ports",
+            "Hardening and access",
+            "Host firewall and fixed RPC ports",
             netEarned,
             4,
             netEarned == 4 ? ScoreStatus.Strong : netEarned > 0 ? ScoreStatus.Partial : ScoreStatus.Gap,
             s.HasDenyInboundFirewall
-                ? "Per-role deny-inbound Windows Firewall policy enabled" + (s.HasStaticRpc ? " with static RPC port pinning." : " (dynamic RPC ports).")
-                : "Default permissive host firewall rules (no per-role deny-inbound segmentation confirmed).",
-            netEarned == 4 ? null : "Turn on deny-inbound per-role Firewall rules and pin static CA/DC RPC ports so only required PKI traffic is permitted."));
+                ? "The host firewall blocks inbound traffic by default" + (s.HasStaticRpc ? ", and RPC uses fixed ports." : ". RPC still uses the dynamic range.")
+                : "The host firewall uses the Windows defaults.",
+            netEarned == 4 ? null : "Block inbound traffic by default, and give RPC fixed ports, so only PKI traffic gets in."));
 
         // =========================================================================
         // 6. Governance, Monitoring & Auditability (12 pts)
         // =========================================================================
         var govItems = new List<ScoreItem>();
         var (cerEarned, cerStatus, cerState, cerNext) = !s.HasKeyCeremony
-            ? (0, ScoreStatus.Gap, "No formal Key Ceremony sheets or physical custody controls enabled.", "Enable Key Ceremony mode (Witnessed, Dual-Control, Split-Knowledge, or M-of-N Quorum) to document custody, transcripts, and witness attestations.")
+            ? (0, ScoreStatus.Gap, "No key ceremony or custody records.", "Hold a key ceremony with at least one witness, and keep the signed records.")
             : s.CeremonyMode switch
             {
                 LabCeremony.ModeDualControl or LabCeremony.ModeSplitKnowledge or LabCeremony.ModeQuorum =>
-                    (5, ScoreStatus.Strong, LabCeremony.ModeInfo(s.CeremonyMode).Title + " ceremony governance configured.", (string?)null),
+                    (5, ScoreStatus.Strong, LabCeremony.ModeInfo(s.CeremonyMode).Title + " ceremony.", (string?)null),
                 LabCeremony.ModeWitnessed =>
-                    (4, ScoreStatus.Partial, "Witnessed ceremony configured.", "Consider Dual-Control or Split-Knowledge custody envelopes for offline Root CA backup media."),
+                    (4, ScoreStatus.Partial, "Witnessed ceremony.", "For the root key backup, consider dual control or split knowledge."),
                 _ =>
-                    (2, ScoreStatus.Partial, "Single-operator ceremony enabled.", "Upgrade to Witnessed or Dual-Control ceremonies for independent verification.")
+                    (2, ScoreStatus.Partial, "One person ran the ceremony.", "Add a witness.")
             };
-        govItems.Add(new ScoreItem("Governance, Monitoring & Auditability", "Key Ceremony & physical custody controls", cerEarned, 5, cerStatus, cerState, cerNext));
+        govItems.Add(new ScoreItem("Governance and monitoring", "Key ceremony and custody", cerEarned, 5, cerStatus, cerState, cerNext));
 
         int ratEarned = s.RatificationRequired
             ? (s.SoloDrillCount > 0 ? 1 : 3)
+            : s.KeyStepsWitnessed ? (s.SoloDrillCount > 0 ? 1 : 2)
             : (s.RatifiedStepCount > 0 ? 1 : 0);
         govItems.Add(new ScoreItem(
-            "Governance, Monitoring & Auditability",
-            "Witnessed change ratification (separation of duties)",
+            "Governance and monitoring",
+            "A second person approves changes",
             ratEarned,
             3,
             ratEarned == 3 ? ScoreStatus.Strong : ratEarned > 0 ? ScoreStatus.Partial : ScoreStatus.Gap,
@@ -885,28 +1063,31 @@ public static class LabScorecard
                 ? (s.SoloDrillCount > 0
                     ? "Step ratification enabled (" + s.RatifiedStepCount + " ratified; " + s.SoloDrillCount + " in Solo lab drill mode)."
                     : "Independent witness ratification required (" + s.RatifiedStepCount + " ratified).")
-                : "Change/step witness ratification is optional or not enforced.",
-            ratEarned == 3 ? null : "Enforce witnessed ratification with a distinct Operator and Independent Witness for separation of duties."));
+                : s.KeyStepsWitnessed ? (s.SoloDrillCount > 0
+                    ? "Solo dry run: one person took both roles, so nothing was independently witnessed."
+                    : "A witness seals the key steps (" + s.RatifiedStepCount + " so far). Other steps are recorded without one.")
+                : "Nobody else has to approve a change.",
+            ratEarned == 3 ? null : "Have a second person approve each change."));
 
         var monEarned = (s.HasCaAuditing ? 2 : 0) + (s.HasPkiAlerting ? 2 : 0);
         govItems.Add(new ScoreItem(
-            "Governance, Monitoring & Auditability",
-            "CA auditing (AuditFilter 127) & operational email alerts",
+            "Governance and monitoring",
+            "CA auditing and alerts",
             monEarned,
             4,
             monEarned == 4 ? ScoreStatus.Strong : monEarned > 0 ? ScoreStatus.Partial : ScoreStatus.Gap,
-            (s.HasCaAuditing ? "CA auditing (AuditFilter 127) enabled" : "CA auditing not enabled or confirmed")
-                + "; " + (s.HasPkiAlerting ? "proactive alerts configured for pending approvals & CRL expiry via IP-restricted SMTP relay." : "no automated alerts for pending approvals or expiring CRLs."),
-            monEarned == 4 ? null : "Enable full CA auditing (AuditFilter 127) and configure automated alerting for pending certificate approvals and upcoming Issuing/Root CRL expirations."));
+            (s.HasCaAuditing ? "CA auditing is on" : "CA auditing is off")
+                + "; " + (s.HasPkiAlerting ? "alerts cover pending requests and expiring CRLs." : "no alerts for pending requests or expiring CRLs."),
+            monEarned == 4 ? null : "Set AuditFilter to 127, and send alerts for pending requests and expiring CRLs."));
 
         var pillars = new List<ScorePillar>
         {
-            MakePillar("CA Hierarchy & Isolation", hierarchyItems),
-            MakePillar("Cryptography & Key Protection", cryptoItems),
-            MakePillar("Revocation & Availability", revItems),
-            MakePillar("Disaster Resiliency & Business Continuity", drItems),
-            MakePillar("Hardening & Access Control", hardenItems),
-            MakePillar("Governance, Monitoring & Auditability", govItems),
+            MakePillar("Hierarchy and isolation", hierarchyItems),
+            MakePillar("Cryptography and keys", cryptoItems),
+            MakePillar("Revocation and availability", revItems),
+            MakePillar("Outages and backups", drItems),
+            MakePillar("Hardening and access", hardenItems),
+            MakePillar("Governance and monitoring", govItems),
             seventhPillar
         };
 
@@ -915,21 +1096,15 @@ public static class LabScorecard
         var baseScore = totalMax == 0 ? 0 : (int)Math.Round(totalEarned * 100.0 / totalMax, MidpointRounding.AwayFromZero);
         var normalized = Math.Max(0, baseScore - penaltyPoints);
         var prefix = isAssessment ? "Questionnaire result: " : "Design projection: ";
-        var band = prefix + (normalized switch
+        var band = !started ? "Not yet scored" : prefix + (normalized switch
         {
             >= 85 => "High alignment",
             >= 70 => "Partial alignment",
             >= 45 => "Early",
-            _ => "Not yet scored"
+            _ => "Low alignment"
         });
 
-        var drVerdict = (s.HasRedundantHttpRevocation, s.HasRedundantIssuingCa) switch
-        {
-            (true, true) => "High survivability — both HTTP revocation (CRL/OCSP) and new certificate issuance survive a datacenter/region outage via Site B.",
-            (true, false) => "Revocation-resilient — existing certificates keep validating via redundant HTTP CDP/OCSP if Site A fails, while new certificate issuance pauses until the single Issuing CA recovers.",
-            (false, true) => "Issuance-redundant but revocation-exposed — Site B can issue certificates, but single-site HTTP CDP/OCSP risks breaking existing endpoints during a Site A outage.",
-            _ => "Single-site exposure — a datacenter/region failure takes down both HTTP CRL/OCSP revocation endpoints (breaking existing endpoints) and new certificate issuance."
-        };
+        var drVerdict = SiteLoss(s.HasRedundantHttpRevocation, s.HasRedundantIssuingCa);
 
         var gaps = pillars
             .SelectMany(p => p.Items)
@@ -937,18 +1112,10 @@ public static class LabScorecard
             .OrderByDescending(i => i.Max - i.Earned)
             .ToList();
 
-        var penaltyFragment = penaltyPoints > 0
-            ? $" (base {baseScore} minus {penaltyPoints} pt Online CA Software Key Exfiltration Deduction)"
-            : "";
-        var summary = string.Format(
-            CultureInfo.InvariantCulture,
-            "Score {0}/100 ({1}){2}. {3} strong control(s), {4} partial, {5} gap(s) identified.",
-            normalized,
-            band,
-            penaltyFragment,
-            pillars.SelectMany(p => p.Items).Count(i => i.Status == ScoreStatus.Strong),
-            pillars.SelectMany(p => p.Items).Count(i => i.Status == ScoreStatus.Partial),
-            pillars.SelectMany(p => p.Items).Count(i => i.Status == ScoreStatus.Gap));
+        int Count(ScoreStatus status) => pillars.SelectMany(p => p.Items).Count(i => i.Status == status);
+        var strong = Count(ScoreStatus.Strong);
+        var missing = Count(ScoreStatus.Gap);
+        var summary = FormattableString.Invariant($"Score {normalized}/100 ({band}){Penalty(baseScore, penaltyPoints)}. {strong} strong {(strong == 1 ? "control" : "controls")}, {Count(ScoreStatus.Partial)} partial, {missing} missing.");
 
         return new LabScorecardResult(normalized, 100, band, summary, pillars, gaps)
         {
@@ -956,6 +1123,7 @@ public static class LabScorecard
             PenaltyPoints = penaltyPoints,
             PenaltyReason = penaltyReason,
             DisasterResiliencyVerdict = drVerdict,
+            Started = started,
             ValidityAdvisory = s.ValidityAdvisory
         };
 
@@ -970,20 +1138,34 @@ public static class LabScorecard
         public bool CryptoConfirmed { get; init; }
         public bool ValidityConfirmed { get; init; }
         public bool OnlineKspConfirmed { get; init; }
+        public bool PendingOffline { get; init; }
+        public int PendingOnline { get; init; }
+        public string? SoftwareApi { get; init; }
+        public bool OnlineKeyGap { get; init; }
+        public bool RootKeyGap { get; init; }
         public bool HasActiveDirectory { get; init; } = true;
         public bool HasJumpServer { get; init; }
         public string PrimaryKeyAlgorithm { get; init; } = "";
         public bool HasMlDsa { get; init; }
         public bool HasClassical { get; init; }
+        public bool ClassicalBelowFloor { get; init; }
         public string ClassicalAlgorithmsSummary { get; init; } = "";
         public int RootValidityYears { get; init; } = LabCa.DefaultRootValidityYears;
         public int IssuingValidityYears { get; init; } = LabCa.DefaultIssuingValidityYears;
         public string? ValidityAdvisory { get; init; }
+        public string? FamilyTerms { get; init; }
+        public bool Rsa2048BeyondLimit { get; init; }
         public string KspMode { get; init; } = LabKeyStorage.Software;
         public string OfflineRootKspMode { get; init; } = LabKeyStorage.Software;
         public bool OfflineRootKeyConfirmed { get; init; }
         public bool OfflineRootKeyUnprotected { get; init; }
         public string? CustomKspName { get; init; }
+
+        /// <summary>The named provider is the Utimaco HSM simulator: software with no physical protection.</summary>
+        public bool KeysInHsmSimulator { get; init; }
+
+        /// <summary>A named hardware provider that does not hold ML-DSA, so the ML-DSA CA keys stay in the software KSP.</summary>
+        public bool MlDsaKeysInSoftware { get; init; }
         public bool HasHttpCdp { get; init; }
         public string HttpCdpUrl { get; init; } = "";
         public bool HasOcsp { get; init; }
@@ -1003,6 +1185,9 @@ public static class LabScorecard
         public bool HasKeyCeremony { get; init; }
         public string CeremonyMode { get; init; } = LabCeremony.ModeWitnessed;
         public bool RatificationRequired { get; init; }
+
+        /// <summary>A witnessed ceremony that covers only the steps that create, use or copy a CA key.</summary>
+        public bool KeyStepsWitnessed { get; init; }
         public int RatifiedStepCount { get; init; }
         public int SoloDrillCount { get; init; }
         public bool HasCaAuditing { get; init; }

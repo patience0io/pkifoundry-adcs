@@ -12,7 +12,7 @@ Disaster Resiliency for your PKI:
        - Verifies HTTP CRL & AIA reachability directly against BOTH Site A and Site B web servers
        - Verifies both certificates chain cleanly to the shared Root CA and pass certutil -verify -urlfetch
 
-1. Save this file in your working directory (such as D:\PkiFoundry) on a domain-joined test machine
+1. Save this file in your working directory (such as C:\PkiFoundry) on a domain-joined test machine
    (such as MEM01 or PKIJMP01) after both Site A and Site B Issuing CAs and PKI web servers are built.
 2. Compare the file hash with the one PKI Foundry for AD CS shows for this script:
 

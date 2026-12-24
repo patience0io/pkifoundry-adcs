@@ -13,6 +13,12 @@ public sealed class CeremonyPerson
 
     /// <summary>Optional operator-typed attestation note or sign-off time.</summary>
     public string? Attestation { get; set; }
+
+    /// <summary>
+    /// In a signing ceremony: the public certificate of the participant's ceremony key, base64 DER. The private key stays
+    /// in the Windows key store where it was created, behind its password. Never a private key.
+    /// </summary>
+    public string? SigningCertificate { get; set; }
 }
 
 /// <summary>One line of a ceremony checklist, as the operator left it.</summary>
@@ -79,6 +85,36 @@ public sealed class CustodyTransfer
     public string? Purpose { get; set; }
 }
 
+/// <summary>Documented physical security, storage arrangement, and facility controls for offline CA operations. Never holds combinations, PINs, or secrets.</summary>
+public sealed class CeremonyPhysicalSecurity
+{
+    /// <summary>home-lab-none, shared-safe, envelopes-shared-safe, separate-safes, or separate-facilities.</summary>
+    public string? StorageArrangement { get; set; }
+
+    /// <summary>Selected facility control IDs (e.g., restricted-room, escort-required, dual-entry, cctv-or-log, rf-airgap-check, tamper-seals).</summary>
+    public List<string> FacilityControls { get; set; } = [];
+
+    /// <summary>Primary physical storage location or safe identifier (e.g., "Home lab safe" or "HQ Vault Room B, Safe 2").</summary>
+    public string? PrimaryLocation { get; set; }
+
+    /// <summary>Who holds physical keys/access and what access restrictions apply (never record combinations or PINs).</summary>
+    public string? AccessRestrictions { get; set; }
+
+    /// <summary>Optional physical security notes, custodian summary, or home-lab equivalence notes.</summary>
+    public string? Notes { get; set; }
+}
+
+/// <summary>Metadata describing one physical storage arrangement and its procedural vs. enforced security boundary.</summary>
+public sealed record StorageArrangementInfo(
+    string Id,
+    string Title,
+    string ShortTitle,
+    string Summary,
+    string ProceduralVsEnforcedNote);
+
+/// <summary>Metadata describing one optional physical facility control for key ceremonies.</summary>
+public sealed record FacilityControlInfo(string Id, string Label, string Hint);
+
 /// <summary>Documented recovery procedure and optional recovery exercise result. Never holds secret values.</summary>
 public sealed class CeremonyRecovery
 {
@@ -138,7 +174,7 @@ public sealed class Ceremony
 {
     public required string Id { get; set; }
 
-    /// <summary>root-key, issuing-sign, crl-sign, or key-backup.</summary>
+    /// <summary>root-key, issuing-sign, crl-sign, key-backup, and in a rehearsal sample-sign and sample-crl.</summary>
     public required string Kind { get; set; }
 
     public required string ModuleId { get; set; }
@@ -184,16 +220,25 @@ public sealed class Ceremony
     /// <summary>Documented recovery procedure and optional recovery exercise record.</summary>
     public CeremonyRecovery? Recovery { get; set; }
 
+    /// <summary>Optional physical security, storage arrangement, and facility controls for offline CA operations.</summary>
+    public CeremonyPhysicalSecurity? PhysicalSecurity { get; set; }
+
     public DateTimeOffset RecordedAt { get; set; }
 }
 
-/// <summary>The four ceremony sheets, protection modes, custody records, and technical boundaries.</summary>
+/// <summary>The ceremony sheets, protection modes, custody records, and technical boundaries.</summary>
 public static class LabCeremony
 {
     public const string RootKey = "root-key";
     public const string IssuingSign = "issuing-sign";
     public const string CrlSign = "crl-sign";
     public const string KeyBackup = "key-backup";
+
+    /// <summary>A rehearsal root signs a sample subordinate request.</summary>
+    public const string SampleSign = "sample-sign";
+
+    /// <summary>A rehearsal root revokes the sample certificate and signs a CRL.</summary>
+    public const string SampleCrl = "sample-crl";
 
     /// <summary>Optional advanced design answer selecting the lab's default ceremony protection mode.</summary>
     public const string QuestionMode = "lab-ceremony-mode";
@@ -213,6 +258,73 @@ public static class LabCeremony
     public const string ExercisePlanned = "planned";
     public const string ExercisePassed = "passed";
     public const string ExerciseFailed = "failed";
+
+    public const string StorageHomeLab = "home-lab-none";
+    public const string StorageSharedSafe = "shared-safe";
+    public const string StorageEnvelopesSharedSafe = "envelopes-shared-safe";
+    public const string StorageSeparateSafes = "separate-safes";
+    public const string StorageSeparateFacilities = "separate-facilities";
+
+    public const string FacilityRestrictedRoom = "restricted-room";
+    public const string FacilityEscortRequired = "escort-required";
+    public const string FacilityDualEntry = "dual-entry";
+    public const string FacilityCctvOrLog = "cctv-or-log";
+    public const string FacilityRfAirgapCheck = "rf-airgap-check";
+    public const string FacilityTamperSeals = "tamper-seals";
+
+    public static readonly IReadOnlyList<StorageArrangementInfo> StorageArrangements =
+    [
+        new(StorageHomeLab,
+            "Home / virtual lab (no physical safe, virtual media only)",
+            "Home / virtual lab",
+            "Offline Root VM and transfer disk live on a single lab host without physical safes. Appropriate for learning and rehearsal.",
+            "Procedural rehearsal only: relies on host isolation and operator discipline rather than physical vault hardware."),
+        new(StorageSharedSafe,
+            "Shared lockbox or safe",
+            "Shared lockbox / safe",
+            "Offline CA backup media, transfer disk, or tokens are kept together in one locked container or safe.",
+            "Basic physical deterrence: protects against casual theft, but anyone who can open the single lockbox can reach all stored items unless a dual-lock safe is enforced."),
+        new(StorageEnvelopesSharedSafe,
+            "Separate sealed envelopes in a shared safe",
+            "Sealed envelopes in shared safe",
+            "Each custodian's component or token is sealed in its own tamper-evident envelope inside one shared safe.",
+            "Procedural tamper evidence: broken seals expose unauthorized access during audits, but physical co-location in one safe means a single safe compromise reaches every envelope."),
+        new(StorageSeparateSafes,
+            "Separate lockboxes or safes",
+            "Separate lockboxes / safes",
+            "Independent custodians store their sealed envelopes, backup media, or HSM cards in distinct safes with separate access controls.",
+            "Physically separated custody: no single safe compromise exposes all components. Cryptographic M-of-N enforcement still requires an HSM or external threshold secret-sharing tool."),
+        new(StorageSeparateFacilities,
+            "Separate secure facilities / vaults",
+            "Separate secure facilities",
+            "Custodian components, offline Root media, and HSM quorum tokens are distributed across physically separate buildings or secure vault sites.",
+            "Highest physical & disaster survivability: protects against both single-site physical compromise and facility disaster. Pair with HSM hardware quorum to enforce M-of-N cryptographically.")
+    ];
+
+    public static readonly IReadOnlyList<FacilityControlInfo> FacilityControlOptions =
+    [
+        new(FacilityRestrictedRoom, "Restricted-access ceremony room / locked area", "Badge, key, or locked room limits ceremony attendance to authorized participants."),
+        new(FacilityEscortRequired, "Visitor / vendor escort & sign-in log", "Non-custodians or observers are escorted and logged in and out."),
+        new(FacilityDualEntry, "Two-person room / safe entry (dual custody)", "Physical safe or ceremony area requires two authorized people to enter or unlock."),
+        new(FacilityCctvOrLog, "Ceremony video recording or physical access log", "Physical room access and ceremony actions are recorded for independent audit."),
+        new(FacilityRfAirgapCheck, "Air-gap & no-network physical verification", "Verified disconnected NICs / no wireless or unauthorized USB devices before key operations."),
+        new(FacilityTamperSeals, "Tamper-evident bags & seal IDs verified", "Tamper-evident seals inspected before opening and replacement seal IDs logged afterward.")
+    ];
+
+    public static StorageArrangementInfo StorageArrangementInfoOf(string? id) =>
+        StorageArrangements.FirstOrDefault(item => item.Id == id) ?? StorageArrangements[0];
+
+    public static string DefaultStorageForMode(string? mode) => mode switch
+    {
+        ModeQuorum => StorageSeparateFacilities,
+        ModeSplitKnowledge => StorageSeparateSafes,
+        ModeDualControl => StorageEnvelopesSharedSafe,
+        ModeWitnessed => StorageSharedSafe,
+        _ => StorageHomeLab
+    };
+
+    public static string FacilityControlLabel(string id) =>
+        FacilityControlOptions.FirstOrDefault(item => item.Id == id)?.Label ?? id;
 
     public const string NoSecretsNotice =
         "Record identifiers, roles, seal numbers, and storage locations only. Never type passwords, secret components, Shamir shares, PINs, or private key material into Foundry.";
@@ -355,6 +467,8 @@ public static class LabCeremony
         "lab-enterprise-ca" or "lab-enterprise-ca-2" or "lab-enterprise-ca-3" => IssuingSign,
         "lab-ca-publishing" or "lab-ca-publishing-2" or "lab-ca-publishing-3" => CrlSign,
         "lab-ca-backup" => KeyBackup,
+        LabRootCeremony.SignStep => SampleSign,
+        LabRootCeremony.CrlStep => SampleCrl,
         _ => null
     };
 
@@ -364,6 +478,8 @@ public static class LabCeremony
         IssuingSign => "Issuing CA signing",
         CrlSign => "Offline CRL signing",
         KeyBackup => "CA key backup",
+        SampleSign => "Subordinate CA signing",
+        SampleCrl => "CRL signing",
         _ => kind
     };
 
@@ -462,6 +578,28 @@ public static class LabCeremony
                     ("installed", "The issuing CA was installed from that certificate.")
                 ]);
                 break;
+            case SampleSign:
+                items.AddRange(
+                [
+                    ("request", "The request's SHA-256 matched the one written down before signing."),
+                    ("name", "The name in the request was read aloud before the root signed it."),
+                    ("signed", "The root signed that request and no other."),
+                    ("checked", "The check confirmed a CA certificate with path length 0."),
+                    ("witness", mode == ModeSingleOperator ? "The single operator recorded the signing step." : "A witness saw the signing."),
+                    ("time", "The sheet records when the root signed it.")
+                ]);
+                break;
+            case SampleCrl:
+                items.AddRange(
+                [
+                    ("serial", "The serial number revoked is the sample certificate's."),
+                    ("signed", "The root signed a new CRL."),
+                    ("listed", "The CRL lists that serial number."),
+                    ("dates", "The CRL's this-update and next-update dates were written down."),
+                    ("hash", "The CRL's SHA-256 was written down."),
+                    ("witness", mode == ModeSingleOperator ? "The single operator recorded the CRL signing." : "A witness saw the signing.")
+                ]);
+                break;
             case CrlSign:
                 items.AddRange(
                 [
@@ -552,22 +690,31 @@ public static class LabCeremony
     /// Non-blocking educational and technical-accuracy advisories for a ceremony sheet.
     /// Flags mismatches between claimed protection modes and software AD CS capabilities, or custody separation gaps.
     /// </summary>
-    public static IReadOnlyList<string> Advisories(Ceremony ceremony, IReadOnlyDictionary<string, string>? designAnswers = null)
+    public static IReadOnlyList<string> Advisories(Ceremony ceremony, IReadOnlyDictionary<string, string>? designAnswers = null, LabProject? project = null)
     {
         var list = new List<string>();
         var mode = EffectiveMode(ceremony);
         var mechanism = EffectiveMechanism(ceremony);
         var ksp = designAnswers is not null ? LabKeyStorage.Choice(designAnswers) : null;
 
-        if (mechanism == MechanismHsmQuorum && ksp is LabKeyStorage.Software or LabKeyStorage.QuasiHardware or LabKeyStorage.Tpm)
+        CaProvider? assigned = null;
+        if (designAnswers != null && (LabCaChoices.HasProviders(designAnswers) || project != null && CaPreflight.Applies(project))
+            && LabHierarchies.ByNumber(designAnswers, LabCa.Hierarchy(ceremony.ModuleId)) is { } h)
         {
-            var provider = ksp switch
+            var issuer = ceremony.Kind == IssuingSign;
+            assigned = HardenedLab.ProviderFor(designAnswers, project?.Hardened?.Design,
+                new(h.Family, issuer ? CaTier.Issuing : CaTier.Root), issuer ? h.IssuingKeyAlgorithm : h.RootKeyAlgorithm);
+            ksp = LabCaChoices.Mode(assigned);
+        }
+        if (mechanism == MechanismHsmQuorum && ksp is LabKeyStorage.Native or LabKeyStorage.Software or LabKeyStorage.QuasiHardware or LabKeyStorage.Tpm)
+        {
+            var provider = assigned?.Name ?? ksp switch
             {
-                LabKeyStorage.QuasiHardware => "Quasi-Hardware (Microsoft Software Key Storage Provider ceremony + Smart Card / vTPM)",
+                LabKeyStorage.QuasiHardware => "Software-then-hardware (Microsoft Software Key Storage Provider ceremony + Smart Card / vTPM)",
                 LabKeyStorage.Tpm => "Microsoft Platform Crypto Provider (TPM)",
                 _ => "Microsoft Software Key Storage Provider"
             };
-            list.Add("Technical boundary: this lab uses " + provider + ", not a FIPS 140-3 HSM. Windows KSPs cannot enforce HSM M-of-N quorum authorization. Use this sheet to plan or rehearse HSM custody procedures, or switch the design to Pure Hardware (HSM).");
+            list.Add("Technical boundary: this lab uses " + provider + ", not a FIPS 140-3 HSM. Windows KSPs cannot enforce HSM M-of-N quorum authorization. Use this sheet to plan or rehearse HSM custody procedures, or switch the design to hardware (HSM).");
         }
 
         if (mode == ModeQuorum && mechanism == MechanismConcatenation)
@@ -612,6 +759,22 @@ public static class LabCeremony
             if (ceremony.QuorumTotal is { } expectedTotal && ceremony.Envelopes.Count < expectedTotal)
             {
                 list.Add("Envelope count: " + ceremony.Envelopes.Count + " of " + expectedTotal + " expected sealed envelopes are documented.");
+            }
+        }
+
+        if (ceremony.PhysicalSecurity is { } phys)
+        {
+            if (mode is ModeSplitKnowledge or ModeQuorum && phys.StorageArrangement is StorageSharedSafe or StorageEnvelopesSharedSafe)
+            {
+                list.Add("Physical separation note: " + ModeInfo(mode).ShortTitle + " is paired with '"
+                    + StorageArrangementInfoOf(phys.StorageArrangement).ShortTitle
+                    + "'. Co-locating all shares or components in one safe gives procedural tamper evidence only. Use separate safes or separate facilities in production.");
+            }
+
+            if (mode == ModeDualControl && phys.StorageArrangement is not null and not StorageHomeLab
+                && !phys.FacilityControls.Contains(FacilityDualEntry, StringComparer.OrdinalIgnoreCase))
+            {
+                list.Add("Physical dual control: consider enabling 'Two-person room / safe entry (dual custody)' under Facility Controls so physical safe access matches dual-control ceremony policy.");
             }
         }
 
@@ -708,6 +871,7 @@ public static class LabCeremony
             })
             .ToList();
         ceremony.Recovery = NormalizeRecovery(ceremony.Recovery);
+        ceremony.PhysicalSecurity = NormalizePhysicalSecurity(ceremony.PhysicalSecurity);
         ceremony.Started = Blank(ceremony.Started);
         ceremony.Ended = Blank(ceremony.Ended);
         ceremony.Exceptions = Blank(ceremony.Exceptions);
@@ -732,7 +896,10 @@ public static class LabCeremony
             ("Transcript hash", ceremony.TranscriptHash),
             ("Recovery procedure", ceremony.Recovery?.Procedure),
             ("Recovery outcome", ceremony.Recovery?.Outcome),
-            ("Seals replaced", ceremony.Recovery?.SealsReplaced)
+            ("Seals replaced", ceremony.Recovery?.SealsReplaced),
+            ("Physical primary location", ceremony.PhysicalSecurity?.PrimaryLocation),
+            ("Physical access restrictions", ceremony.PhysicalSecurity?.AccessRestrictions),
+            ("Physical security notes", ceremony.PhysicalSecurity?.Notes)
         };
         foreach (var person in ceremony.People ?? [])
             fields.Add(("Participant " + person.Name, person.Attestation));
@@ -864,6 +1031,32 @@ public static class LabCeremony
             ExerciseParticipants = participants,
             SealsReplaced = seals,
             Outcome = outcome
+        };
+    }
+
+    private static CeremonyPhysicalSecurity? NormalizePhysicalSecurity(CeremonyPhysicalSecurity? phys)
+    {
+        if (phys is null)
+            return null;
+        var arrangement = Blank(phys.StorageArrangement);
+        if (arrangement is not null && StorageArrangements.All(item => item.Id != arrangement))
+            arrangement = StorageHomeLab;
+        var controls = (phys.FacilityControls ?? [])
+            .Where(id => FacilityControlOptions.Any(opt => opt.Id == id))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var location = Blank(phys.PrimaryLocation);
+        var access = Blank(phys.AccessRestrictions);
+        var notes = Blank(phys.Notes);
+        if (arrangement is null && controls.Count == 0 && location is null && access is null && notes is null)
+            return null;
+        return new CeremonyPhysicalSecurity
+        {
+            StorageArrangement = arrangement ?? StorageHomeLab,
+            FacilityControls = controls,
+            PrimaryLocation = location,
+            AccessRestrictions = access,
+            Notes = notes
         };
     }
 

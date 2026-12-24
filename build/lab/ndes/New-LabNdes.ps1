@@ -4,21 +4,21 @@ PKI Foundry for AD CS does not run this file. You do. It creates a group Managed
 then installs the Network Device Enrollment Service. It does not install a third-party policy module.
 No password is created or stored. Active Directory rotates the managed password.
 
-1. Join LAB-NDES01 to the lab domain, then save this file in D:\PkiFoundry.
+1. Join LAB-NDES01 to the lab domain, then save this file in C:\PkiFoundry.
 2. Compare the file hash with the one PKI Foundry for AD CS shows for this script:
 
-   Get-FileHash D:\PkiFoundry\New-LabNdes.ps1 -Algorithm SHA256
+   Get-FileHash C:\PkiFoundry\New-LabNdes.ps1 -Algorithm SHA256
 
 3. On the domain controller, as an Enterprise Admin, create the account. This reuses a KDS root key
    when one exists. The account is not a domain admin.
 
-   Set-Location D:\PkiFoundry
+   Set-Location C:\PkiFoundry
    .\New-LabNdes.ps1 -Lab -SetupGmsa -GmsaName gMSA-Ndes -AllowedNdesServer LAB-NDES01
 
 4. On LAB-NDES01, as an Enterprise Admin, install NDES. -TemplateName is the lab SCEP duplicate.
    The device URL stays HTTP. That is an isolated-lab choice. This script does not change the firewall.
 
-   Set-Location D:\PkiFoundry
+   Set-Location C:\PkiFoundry
    .\New-LabNdes.ps1 -Lab -Install -CAConfig "LAB-ISSCA01.corp.local\Lab Issuing CA" -TemplateName "Lab - SCEP (RSA-2048)" -GmsaName gMSA-Ndes
 
 5. Devices enroll at http://<this-server>/CertSrv/mscep.

@@ -7,14 +7,14 @@ The HTTPS certificate is enrolled from the lab enterprise CA. Authentication is 
 Key-based renewal and cross-forest enrollment are not configured.
 
 1. Join LAB-CES01 to the lab domain. ces.<domain> must resolve to this server, or pass this computer's own DNS name.
-2. Save this file in D:\PkiFoundry.
+2. Save this file in C:\PkiFoundry.
 3. Compare the file hash with the one PKI Foundry for AD CS shows for this script:
 
-   Get-FileHash D:\PkiFoundry\New-LabEnrollmentWeb.ps1 -Algorithm SHA256
+   Get-FileHash C:\PkiFoundry\New-LabEnrollmentWeb.ps1 -Algorithm SHA256
 
 4. Open Windows PowerShell as an Enterprise Admin and run:
 
-   Set-Location D:\PkiFoundry
+   Set-Location C:\PkiFoundry
    .\New-LabEnrollmentWeb.ps1 -Lab -CAConfig "LAB-ISSCA01.corp.local\Lab Issuing CA" -DnsName ces.corp.local
 
 5. TCP 443 is recorded in the lab design. This script does not change the firewall and does not restart the computer.

@@ -3,16 +3,16 @@ HOW TO USE
 PKI Foundry for AD CS does not run this file. You do. It changes Active Directory and one extra
 hierarchy's enterprise CA: it duplicates that hierarchy's templates and publishes them on this CA only.
 
-1. Save this file in D:\PkiFoundry on that hierarchy's enterprise CA, after that CA is installed
+1. Save this file in C:\PkiFoundry on that hierarchy's enterprise CA, after that CA is installed
    and its CRL is published.
 2. Compare the file hash with the one PKI Foundry for AD CS shows for this script:
 
-   Get-FileHash D:\PkiFoundry\New-LabMlDsaTemplates.ps1 -Algorithm SHA256
+   Get-FileHash C:\PkiFoundry\New-LabMlDsaTemplates.ps1 -Algorithm SHA256
 
 3. Open Windows PowerShell as an Enterprise Admin and run the command Foundry shows, such as:
 
-   Set-Location D:\PkiFoundry
-   .\New-LabMlDsaTemplates.ps1 -Lab -WebTemplate "P0 Lab - Web Server (ML-DSA-44)" -CodeSigningTemplate "P0 Lab - Code Signing (ML-DSA-44)" -LeafMlDsaAlgorithm ML-DSA:44 -OcspTemplate "P0 Lab - OCSP Response Signing (ML-DSA-65)" -OcspMlDsaAlgorithm ML-DSA:65
+   Set-Location C:\PkiFoundry
+   .\New-LabMlDsaTemplates.ps1 -Lab -WebTemplate "Lab - Web Server (ML-DSA-44)" -CodeSigningTemplate "Lab - Code Signing (ML-DSA-44)" -LeafMlDsaAlgorithm ML-DSA:44 -OcspTemplate "Lab - OCSP Response Signing (ML-DSA-65)" -OcspMlDsaAlgorithm ML-DSA:65
 
    A classical extra hierarchy passes -UserTemplate, -MachineTemplate and -WebTemplate instead.
 
@@ -50,6 +50,9 @@ hierarchy's enterprise CA: it duplicates that hierarchy's templates and publishe
 param(
     [Parameter(Mandatory = $true)]
     [switch] $Lab,
+
+    # Short Hardened lab. Preserve shorter template lifetimes.
+    [switch] $LimitLeafValidity,
 
     [ValidateLength(1, 64)]
     [string] $WebTemplate,
@@ -197,6 +200,13 @@ function Copy-LabTemplate([string] $Source, [string] $NewName, [string] $Algorit
         }
     }
 
+    if ($LimitLeafValidity -and $Source -notin @('OCSPResponseSigning', 'KeyRecoveryAgent')) {
+        $limit = -[TimeSpan]::FromDays(365).Ticks
+        if (-not $attrs.ContainsKey('pKIExpirationPeriod') -or
+            [BitConverter]::ToInt64([byte[]]$attrs['pKIExpirationPeriod'], 0) -lt $limit) {
+            $attrs['pKIExpirationPeriod'] = [BitConverter]::GetBytes([long]$limit)
+        }
+    }
     $attrs['displayName'] = [string]$NewName
     $attrs['msPKI-Cert-Template-OID'] = [string]$oid
     if ($attrs.ContainsKey('flags')) {

@@ -4,10 +4,10 @@ PKI Foundry for AD CS does not run this file. You do. It is a read-only check of
 the certificate the KDC uses for smart card logon and Windows Hello for Business key trust or
 certificate trust, the chain behind it, the CRL it names, and the root in NTAuth.
 
-1. Save this file in D:\PkiFoundry on each lab domain controller. Compare the file hash with the one
+1. Save this file in C:\PkiFoundry on each lab domain controller. Compare the file hash with the one
    PKI Foundry for AD CS shows:
 
-   Get-FileHash D:\PkiFoundry\Test-LabKdcCertificate.ps1 -Algorithm SHA256
+   Get-FileHash C:\PkiFoundry\Test-LabKdcCertificate.ps1 -Algorithm SHA256
 
 2. Run it in an elevated Windows PowerShell session on each domain controller:
 
@@ -98,7 +98,7 @@ Report ($ekus -contains $serverAuthentication) 'It has Server Authentication, fo
 $template = $certificate.Extensions | Where-Object { $_.Oid.Value -eq '1.3.6.1.4.1.311.21.7' } | ForEach-Object { $_.Format($false) }
 if ($null -ne $template) { Write-Host "      Template: $template" }
 
-$file = Join-Path $env:TEMP 'p0-kdc-check.cer'
+$file = Join-Path $env:TEMP 'lab-kdc-check.cer'
 [IO.File]::WriteAllBytes($file, $certificate.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
 $verify = & certutil.exe -verify -urlfetch $file 2>&1 | Out-String
 Remove-Item -Path $file -Force

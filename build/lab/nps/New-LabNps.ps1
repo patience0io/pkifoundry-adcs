@@ -8,10 +8,10 @@ really authenticates. The wired 802.1X policy is staged for a switch you may add
 
 1. Run the templates step first with -NpsTemplate, and publish the CRL. Join LAB-NPS01 to the domain.
    -Server adds LAB-NPS01 to RAS and IAS Servers when you run it as a domain administrator.
-2. Save this file in D:\PkiFoundry on each computer named below. Compare the file hash with the one
+2. Save this file in C:\PkiFoundry on each computer named below. Compare the file hash with the one
    PKI Foundry for AD CS shows:
 
-   Get-FileHash D:\PkiFoundry\New-LabNps.ps1 -Algorithm SHA256
+   Get-FileHash C:\PkiFoundry\New-LabNps.ps1 -Algorithm SHA256
 
 3. Run each mode in this order. PKI Foundry for AD CS shows the full lines for your design.
 
@@ -21,7 +21,7 @@ really authenticates. The wired 802.1X policy is staged for a switch you may add
    lists the clicks), then check it:
      .\New-LabNps.ps1 -Lab -Check
    On LAB-CL01, signed in as the test user, in a normal (not elevated) Windows PowerShell window:
-     .\New-LabNps.ps1 -Lab -Client -ServerName LAB-NPS01.corp.local -TemplateName "P0 Lab - User"
+     .\New-LabNps.ps1 -Lab -Client -ServerName LAB-NPS01.corp.local -TemplateName "Lab - User"
    Connect "Lab VPN" from Settings, Network and internet, VPN. Then on LAB-NPS01 run -Check again: it
    shows the NPS event that granted access.
    On a lab domain controller, elevated, stage the wired 802.1X policy:

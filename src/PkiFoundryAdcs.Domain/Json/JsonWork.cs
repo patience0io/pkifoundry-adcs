@@ -153,23 +153,3 @@ public static class DocumentReader
         }
     }
 }
-
-public static class Fence
-{
-    public static string Unwrap(string text)
-    {
-        var trimmed = text.Trim();
-        if (!trimmed.StartsWith("```", StringComparison.Ordinal))
-            return trimmed;
-
-        var firstNewline = trimmed.IndexOf('\n');
-        if (firstNewline < 0)
-            return trimmed;
-
-        var body = trimmed[(firstNewline + 1)..];
-        var end = body.LastIndexOf("```", StringComparison.Ordinal);
-        if (end >= 0)
-            body = body[..end];
-        return body.Trim();
-    }
-}

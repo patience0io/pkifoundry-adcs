@@ -2,7 +2,7 @@
   "id": "lab-ksp",
   "version": "1",
   "title": "Key storage provider",
-  "purpose": "Confirm a custom key storage provider is installed before a CA key is created. The app does not download or install the provider.",
+  "purpose": "Confirm a custom key storage provider is installed before a CA key is created, and optionally that it can create, use and delete a test key. The app does not download or install the provider.",
   "audience": "lab",
   "readOnly": true,
   "installsRoles": false,
@@ -12,6 +12,7 @@
   "doesNot": [
     "Run unless the engineer passes -Lab",
     "Download or install a provider",
+    "Create a key unless the engineer passes -TestKey, and then it deletes the test key",
     "Restart the computer"
   ]
 }

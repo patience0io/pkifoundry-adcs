@@ -3,23 +3,23 @@ HOW TO USE
 PKI Foundry for AD CS does not run this file. You do. It changes the computer and Active Directory: it installs an enterprise subordinate CA.
 Run it on the domain-joined lab machine after the standalone root exists. Both runs need an elevated session as an Enterprise Admin.
 
-1. Save this file in D:\PkiFoundry on the domain-joined machine.
+1. Save this file in C:\PkiFoundry on the domain-joined machine.
 2. Compare the file hash with the one PKI Foundry for AD CS shows for this script:
 
-   Get-FileHash D:\PkiFoundry\New-LabEnterpriseSubordinateCa.ps1 -Algorithm SHA256
+   Get-FileHash C:\PkiFoundry\New-LabEnterpriseSubordinateCa.ps1 -Algorithm SHA256
 
 3. First run writes a request in that folder:
 
-   New-Item -ItemType Directory -Force -Path D:\PkiFoundry | Out-Null; Set-Location D:\PkiFoundry
-   .\New-LabEnterpriseSubordinateCa.ps1 -Lab -CACommonName "Lab Issuing CA" -KeyAlgorithm RSA-4096 -RequestFile D:\PkiFoundry\lab-issuing.req
+   New-Item -ItemType Directory -Force -Path C:\PkiFoundry | Out-Null; Set-Location C:\PkiFoundry
+   .\New-LabEnterpriseSubordinateCa.ps1 -Lab -CACommonName "Lab Issuing CA" -KeyAlgorithm RSA-4096 -RequestFile C:\PkiFoundry\lab-issuing.req
 
    That run does not publish the default certificate templates on this CA.
 
-4. On the root, run Approve-LabSubordinateRequest.ps1 with that request. Copy three files back into D:\PkiFoundry here:
+4. On the root, run Approve-LabSubordinateRequest.ps1 with that request. Copy three files back into C:\PkiFoundry here:
    the issued certificate, the root certificate (.crt), and the root CRL (.crl). Note the root computer name.
 5. Second run publishes the root, installs the issued certificate, and starts the CA:
 
-   .\New-LabEnterpriseSubordinateCa.ps1 -Lab -CACommonName "Lab Issuing CA" -IssuedCertificate D:\PkiFoundry\lab-issuing.cer -RootCertificate "D:\PkiFoundry\ROOT01_Lab Root CA.crt" -RootCrl "D:\PkiFoundry\Lab Root CA.crl" -RootServerName ROOT01
+   .\New-LabEnterpriseSubordinateCa.ps1 -Lab -CACommonName "Lab Issuing CA" -IssuedCertificate C:\PkiFoundry\lab-issuing.cer -RootCertificate "C:\PkiFoundry\ROOT01_Lab Root CA.crt" -RootCrl "C:\PkiFoundry\Lab Root CA.crl" -RootServerName ROOT01
 
 6. This script does not restart the computer.
 #>
@@ -58,7 +58,7 @@ Run it on the domain-joined lab machine after the standalone root exists. Both r
   does not restart the computer.
 
   The request run writes C:\Windows\CAPolicy.inf before it creates the request, and
-  leaves it there for renewal. A copy is left in D:\PkiFoundry. The file does not
+  leaves it there for renewal. A copy is left in C:\PkiFoundry. The file does not
   set a path length: the root sets Policy\CAPathLength to 1 before it signs, and the
   issued certificate is born with path length 0. CDP and AIA are left to the root
   as well. Renewal keeps this key length and hash. AlternateSignatureAlgorithm=0
@@ -84,11 +84,23 @@ param(
     [Parameter(Mandatory = $true, ParameterSetName = 'Request')]
     [string] $RequestFile,
 
+    # The signing parent controls the issued term. Keep local renewal guidance aligned.
+    [Parameter(ParameterSetName = 'Request')]
+    [ValidateRange(1, 20)]
+    [int] $IssuingValidityYears = 5,
+
     [Parameter(ParameterSetName = 'Request')]
     [string] $PolicyUrl,
 
     [Parameter(Mandatory = $true, ParameterSetName = 'Install')]
     [string] $IssuedCertificate,
+    [ValidateRange(1, 20)]
+    [int] $PlannedYears,
+    [ValidatePattern('^[A-Fa-f0-9]{40}$')]
+    [string] $ParentThumbprint,
+    [string] $ExpiryLimit,
+    [string] $LastSignature,
+
 
     [Parameter(Mandatory = $true, ParameterSetName = 'Install')]
     [string] $RootCertificate,
@@ -100,6 +112,14 @@ param(
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9-]{0,14}$')]
     [string] $RootServerName,
 
+    [ValidatePattern('^[A-Za-z0-9_-]{1,128}$')]
+    [string] $PreflightId,
+    [Parameter(ParameterSetName = 'Install')]
+    [string] $OriginalRequest,
+    [string] $ExpectedHost,
+    [ValidateSet('csp', 'ksp')]
+    [string] $ExpectedApi,
+    [string] $ExpectedAlgorithm,
     [string] $KeyStorageProvider = 'Microsoft Software Key Storage Provider',
 
     [string] $PolicyNotice = 'Certificates from this CA are governed by the published Certification Practice Statement.',
@@ -109,6 +129,213 @@ param(
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
+
+# Kept inline so this script can travel alone on offline media.
+function Test-LabIssuedTerm($RootCert, $ChildCert, [string] $IssuerName) {
+    $now = [DateTime]::UtcNow
+    $start = $ChildCert.NotBefore.ToUniversalTime()
+    $end = $ChildCert.NotAfter.ToUniversalTime()
+    if (($ParentThumbprint -and $RootCert.Thumbprint -ine $ParentThumbprint) -or
+        $ChildCert.Issuer -ine $RootCert.Subject -or $ChildCert.GetNameInfo('SimpleName', $false) -ine $IssuerName -or
+        $start -gt $now -or $end -le $now -or $end -gt $RootCert.NotAfter.ToUniversalTime()) {
+        throw 'Stop. Check the active parent, issued CA name and certificate dates before continuing.'
+    }
+    if ($end.Date -gt $start.Date.AddYears($PlannedYears) -or
+        ($ExpiryLimit -and $end.Date -gt [DateTime]::ParseExact($ExpiryLimit, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture))) {
+        throw 'Stop. The issued certificate exceeds the reviewed lifetime or transition date.'
+    }
+    if ($LastSignature) {
+        $last = [DateTime]::ParseExact($LastSignature, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+        if ($last -lt $start.Date -or $last -gt $end.Date) { throw 'Stop. The signing schedule falls outside issued validity.' }
+    }
+    if ($end.Date -lt $start.Date.AddYears($PlannedYears)) {
+        Write-Warning "Shortened CA lifetime. Review renewal and signing dates. UTC expiry $($end.ToString('u'))."
+    }
+    Write-Host "Issued CA validity (UTC) $($start.ToString('u')) through $($end.ToString('u'))."
+}
+
+
+# BEGIN standalone CA event helpers
+# These scripts travel separately to offline machines. Tests enforce identical helper copies.
+function Get-LabDigest([byte[]] $Bytes) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($sha.ComputeHash($Bytes)).Replace('-', '') }
+    finally { $sha.Dispose() }
+}
+
+# Read one bounded DER field. Hash the original SubjectPublicKeyInfo including parameters.
+function Read-LabField([byte[]] $Data, [ref] $Position, [int] $Tag, [int] $Limit) {
+    $p = $Position.Value
+    if ($p + 2 -gt $Limit -or $Data[$p] -ne $Tag) { throw 'Unexpected certificate or PKCS#10 field.' }
+    $length = [long]$Data[$p + 1]
+    $p += 2
+    if ($length -ge 128) {
+        $count = $length -band 127
+        if ($count -lt 1 -or $count -gt 4 -or $p + $count -gt $Limit -or $Data[$p] -eq 0) { throw 'Invalid DER length.' }
+        $length = 0L
+        for ($i = 0; $i -lt $count; $i++) { $length = 256 * $length + $Data[$p]; $p++ }
+        if ($length -lt 128) { throw 'Invalid short DER length.' }
+    }
+    if ($length -gt $Limit - $p) { throw 'Truncated DER field.' }
+    $Position.Value = $p
+    return [int]($p + $length)
+}
+
+function Get-LabPublicKeyId([byte[]] $Data, [switch] $Request) {
+    $p = 0
+    $outer = Read-LabField $Data ([ref]$p) 48 $Data.Length
+    if ($outer -ne $Data.Length) { throw 'Unexpected trailing data.' }
+    $body = Read-LabField $Data ([ref]$p) 48 $outer
+    $tail = $body
+    $tail = Read-LabField $Data ([ref]$tail) 48 $outer
+    if ((Read-LabField $Data ([ref]$tail) 3 $outer) -ne $outer) { throw 'Invalid signature envelope.' }
+    if (-not $Request -and $Data[$p] -eq 160) { $p = Read-LabField $Data ([ref]$p) 160 $body }
+    $tags = if ($Request) { 2,48 } else { 2,48,48,48,48 }
+    foreach ($tag in $tags) { $p = Read-LabField $Data ([ref]$p) $tag $body }
+    $start = $p
+    $end = Read-LabField $Data ([ref]$p) 48 $body
+    $p = Read-LabField $Data ([ref]$p) 48 $end
+    if ((Read-LabField $Data ([ref]$p) 3 $end) -ne $end) { throw 'Invalid public key.' }
+    return Get-LabDigest $Data[$start..($end - 1)]
+}
+
+function Write-LabEvent([string] $Path, $Record) {
+    $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $Record -Depth 3))
+    $stream = [IO.File]::Open($Path, 'CreateNew', 'Write', 'None')
+    try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+    Write-Host "CA ceremony evidence: $Path"
+}
+
+function New-LabEvent([string] $Stage, [string] $Name, [string] $Provider) {
+    $instance = $null
+    try {
+        $uuid = [guid](Get-CimInstance Win32_ComputerSystemProduct -Property UUID -ErrorAction Stop).UUID
+        if ($uuid -ne [guid]::Empty -and $uuid.ToString('N') -ne ('f' * 32)) { $instance = $uuid.ToString('D') }
+    } catch { $instance = $null }
+    return [ordered]@{
+        schemaVersion = 'ca-key-event.v1'
+        eventId = [guid]::NewGuid().ToString('N')
+        preflightId = $PreflightId
+        stage = $Stage
+        startedAt = [DateTimeOffset]::UtcNow.ToString('o')
+        completedAt = $null
+        host = [Environment]::MachineName
+        machineInstance = $instance
+        caName = $Name
+        subjectCaName = $(if ($Stage -eq 'approval') { $ExpectedIssuer } else { $Name })
+        provider = $Provider
+        api = $ExpectedApi
+        algorithm = $ExpectedAlgorithm
+        scriptSha256 = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash
+        newKeyRequested = $Stage -in @('root','request')
+        priorCaConfigured = $Stage -notin @('root','request')
+        requestSha256 = $null
+        publicKeyId = $null
+        certificateId = $null
+        requestEventId = $null
+    }
+}
+
+function Complete-LabEvent($Record, [string] $Path, $Certificate) {
+    if ($null -ne $Certificate) {
+        $id = Get-LabPublicKeyId $Certificate.RawData
+        if ($Record.publicKeyId -and $Record.publicKeyId -cne $id) {
+            throw 'Certificate public key differs from the original request. Stop and investigate.'
+        }
+        if ($Record.certificateId -and $Record.certificateId -ne $Certificate.Thumbprint) {
+            throw 'Installed CA certificate differs from the reviewed certificate.'
+        }
+        $Record.publicKeyId = $id
+        $Record.certificateId = $Certificate.Thumbprint
+    }
+    if (-not $Record.publicKeyId) { throw 'Missing CA public key evidence.' }
+    $Record.completedAt = [DateTimeOffset]::UtcNow.ToString('o')
+    Write-LabEvent $Path $Record
+}
+# END standalone CA event helpers
+
+function Get-LabInstalledCertificate {
+    $base = 'HKLM:\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration'
+    $active = Get-ItemPropertyValue -LiteralPath $base -Name Active
+    if ($active -ne $CACommonName) { throw 'Unexpected active CA after installation.' }
+    $hashes = @(Get-ItemPropertyValue -LiteralPath (Join-Path $base $active) -Name CACertHash)
+    if ($hashes.Count -ne 1) { throw 'Cannot identify a unique installed certificate.' }
+    $hash = $hashes[0] -replace '\s',''
+    if ($hash -notmatch '^[0-9A-F]{40}$') { throw 'Invalid configured certificate hash.' }
+    $cert = Get-Item -LiteralPath ('Cert:\LocalMachine\My\' + $hash)
+    if ($cert.Thumbprint -ne $hash) { throw 'Unexpected installed certificate.' }
+    return $cert
+}
+
+function Get-LabRequestEvidence([string] $Path) {
+    $raw = [IO.File]::ReadAllBytes($Path)
+    if ($raw.Length -eq 0 -or $raw.Length -gt 4194304) { throw 'Unexpected request size.' }
+    $der = $raw
+    if ($raw[0] -ne 48) {
+        $text = [Text.Encoding]::ASCII.GetString($raw).Trim()
+        if ($text -match '(?s)^-----BEGIN ((?:NEW )?CERTIFICATE REQUEST)-----\s*([A-Za-z0-9+/=\s]+)-----END \1-----$') {
+            $text = $Matches[2]
+        }
+        $der = [Convert]::FromBase64String($text)
+    }
+    return @{ digest = Get-LabDigest $raw; keyId = Get-LabPublicKeyId $der -Request }
+}
+
+function Confirm-LabRequest([string] $Path, $Certificate, $Record) {
+    $saved = [IO.File]::ReadAllText($Path + '.evidence.json') | ConvertFrom-Json
+    if ($saved -isnot [pscustomobject] -or $saved.newKeyRequested -isnot [bool] -or
+        $saved.priorCaConfigured -isnot [bool] -or
+        @($saved.PSObject.Properties | Where-Object { $_.Value -is [array] }).Count) {
+        throw 'Malformed request evidence.'
+    }
+    $original = Get-LabRequestEvidence $Path
+    if ($saved.schemaVersion -cne 'ca-key-event.v1' -or $saved.stage -cne 'request' -or
+        $saved.eventId -cnotmatch '^[a-f0-9]{32}$' -or -not $saved.completedAt -or
+        $saved.newKeyRequested -ne $true -or $saved.priorCaConfigured -ne $false -or
+        $saved.preflightId -cne $Record.preflightId -or $saved.host -ine $Record.host -or
+        $saved.machineInstance -ne $Record.machineInstance -or $saved.caName -ine $Record.caName -or
+        $saved.provider -ine $Record.provider -or $saved.algorithm -ine $Record.algorithm -or
+        $saved.api -ine $Record.api -or $saved.requestSha256 -cne $original.digest -or
+        $saved.publicKeyId -cne $original.keyId -or
+        $original.keyId -cne (Get-LabPublicKeyId $Certificate.RawData)) {
+        throw 'Original request, local evidence or issued public key mismatch. Nothing was published or installed.'
+    }
+    $Record.requestSha256 = $original.digest
+    $Record.publicKeyId = $original.keyId
+    $Record.certificateId = $Certificate.Thumbprint
+    $Record.requestEventId = $saved.eventId
+}
+
+if ([bool]$ExpectedHost -ne [bool]$PreflightId) {
+    throw 'Regenerate the Hardened commands with the current preflight reference.'
+}
+
+if ($ExpectedHost) {
+    if ($env:COMPUTERNAME -ine $ExpectedHost -or -not $ExpectedApi -or -not $ExpectedAlgorithm) {
+        throw 'The computer or preflight parameters do not match. Repeat CA readiness.'
+    }
+    if ($KeyStorageProvider -match '[\\/]' -or $KeyStorageProvider -eq 'Microsoft Software Key Storage Provider') {
+        throw 'Select the reviewed hardware provider.'
+    }
+    $providerPath = if ($ExpectedApi -eq 'csp') {
+        'HKLM:\SOFTWARE\Microsoft\Cryptography\Defaults\Provider\' + $KeyStorageProvider
+    } else {
+        'HKLM:\SYSTEM\CurrentControlSet\Control\Cryptography\Providers\' + $KeyStorageProvider + '\UM\00010001'
+    }
+    if (-not (Test-Path -LiteralPath $providerPath) -or ($KeyAlgorithm -and $KeyAlgorithm -ine $ExpectedAlgorithm)) {
+        throw 'The reviewed provider, API or key algorithm does not match. Repeat CA preflight.'
+    }
+    if ($KeyStorageProvider -ieq 'Microsoft Platform Crypto Provider') {
+        $limits = & certutil.exe -csptest -csp $KeyStorageProvider 2>&1 | Out-String
+        $max = [regex]::Match($limits, 'Algorithm Name: RSA[\s\S]*?dwMaxLength = (\d+)')
+        $curves = @([regex]::Matches($limits, 'ECCCurveName: (\S+)') | ForEach-Object { $_.Groups[1].Value })
+        if ($LASTEXITCODE -ne 0 -or $ExpectedAlgorithm -like 'ML-DSA-*' -or
+            ($ExpectedAlgorithm -like 'RSA-*' -and (-not $max.Success -or [int]$ExpectedAlgorithm.Substring(4) -gt [int]$max.Groups[1].Value)) -or
+            ($ExpectedAlgorithm -like 'ECDSA-*' -and $curves -notcontains ('nist' + $ExpectedAlgorithm.Substring(6)))) {
+            throw 'TPM limits do not confirm the reviewed parameters. Repeat readiness.'
+        }
+    }
+}
 
 function Get-LabCaCrypto([string] $Name) {
     $ksp = $KeyStorageProvider
@@ -151,7 +378,7 @@ function Write-LabCaPolicy($Crypto, [string] $StatementUrl) {
         $lines.Add('; ML-DSA renewal keeps the parameter set from the provider. RenewalKeyLength, CNGHashAlgorithm, and AlternateSignatureAlgorithm are omitted.')
     }
     $lines.Add('RenewalValidityPeriod=Years')
-    $lines.Add('RenewalValidityPeriodUnits=5')
+    $lines.Add("RenewalValidityPeriodUnits=$IssuingValidityYears")
     $lines.Add('CRLDeltaPeriod=Days')
     $lines.Add('CRLDeltaPeriodUnits=0')
     $lines.Add('LoadDefaultTemplates=0')
@@ -308,8 +535,34 @@ if ($PSCmdlet.ParameterSetName -eq 'Install') {
         }
     }
 
+    if ($ExpectedHost) {
+        if (-not $OriginalRequest) { throw 'Use the original local request and its evidence file.' }
+        $OriginalRequest = Resolve-LabPath $OriginalRequest
+        $eventRecord = New-LabEvent 'completion' $CACommonName $KeyStorageProvider
+        $eventPath = $IssuedCertificate + '.' + $eventRecord.eventId
+    }
     $root = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($RootCertificate)
     $issued = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($IssuedCertificate)
+    if ($ExpectedHost) {
+        $provider = (Get-ItemProperty -LiteralPath ('HKLM:\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration\' + $configuredName + '\CSP') -Name Provider).Provider
+        if ($provider -ine $KeyStorageProvider) { throw 'The pending CA uses a different provider.' }
+        $oid = $issued.PublicKey.Oid.Value
+        if ($ExpectedAlgorithm -like 'RSA-*') {
+            if ($oid -ne '1.2.840.113549.1.1.1' -or $issued.PublicKey.Key.KeySize -ne [int]$ExpectedAlgorithm.Substring(4)) {
+                throw 'The issued RSA key does not match the reviewed parameters.'
+            }
+        } elseif ($ExpectedAlgorithm -like 'ECDSA-*') {
+            $curve = [BitConverter]::ToString($issued.PublicKey.EncodedParameters.RawData)
+            $expectedCurve = @{ 'ECDSA-P256' = '06-08-2A-86-48-CE-3D-03-01-07'; 'ECDSA-P384' = '06-05-2B-81-04-00-22'; 'ECDSA-P521' = '06-05-2B-81-04-00-23' }
+            if ($oid -ne '1.2.840.10045.2.1' -or $curve -ne $expectedCurve[$ExpectedAlgorithm]) {
+                throw 'The issued ECDSA key does not match the reviewed curve.'
+            }
+        } else {
+            $expectedOid = @{ 'ML-DSA-44' = '2.16.840.1.101.3.4.3.17'; 'ML-DSA-65' = '2.16.840.1.101.3.4.3.18'; 'ML-DSA-87' = '2.16.840.1.101.3.4.3.19' }
+            if ($oid -ne $expectedOid[$ExpectedAlgorithm]) { throw 'The issued key does not match the reviewed algorithm.' }
+        }
+    }
+    if ($PlannedYears) { Test-LabIssuedTerm $root $issued $CACommonName }
     if ($root.Subject -ne $root.Issuer) {
         throw "Refusing to continue. $RootCertificate is not self-signed, so it is not the root. No CA was changed."
     }
@@ -323,13 +576,32 @@ if ($PSCmdlet.ParameterSetName -eq 'Install') {
         throw 'Confirmation did not match. No CA was changed.'
     }
 
-    Invoke-Certutil @('-f', '-dspublish', $RootCertificate, 'RootCA')
-    Invoke-Certutil @('-f', '-dspublish', $RootCrl, $RootServerName)
-    Invoke-Certutil @('-f', '-addstore', 'Root', $RootCertificate)
-    Invoke-Certutil @('-f', '-addstore', 'Root', $RootCrl)
-    Invoke-Certutil @('-installcert', $IssuedCertificate)
+    $issuedLock = $null
+    try {
+        if ($ExpectedHost) {
+            $issuedLock = [IO.File]::Open($IssuedCertificate, 'Open', 'Read', 'Read')
+            $current = [Security.Cryptography.X509Certificates.X509Certificate2]::new($IssuedCertificate)
+            try {
+                if ($current.Thumbprint -ne $issued.Thumbprint) { throw 'Certificate changed since review.' }
+            } finally { $current.Dispose() }
+        }
+        if ($ExpectedHost) {
+            Confirm-LabRequest $OriginalRequest $issued $eventRecord
+            Write-LabEvent ($eventPath + '.started.json') $eventRecord
+        }
+        Invoke-Certutil @('-f', '-dspublish', $RootCertificate, 'RootCA')
+        Invoke-Certutil @('-f', '-dspublish', $RootCrl, $RootServerName)
+        Invoke-Certutil @('-f', '-addstore', 'Root', $RootCertificate)
+        Invoke-Certutil @('-f', '-addstore', 'Root', $RootCrl)
+        Invoke-Certutil @('-installcert', $IssuedCertificate)
+    } finally { if ($issuedLock) { $issuedLock.Dispose() } }
     Start-Service -Name CertSvc
     Wait-LabCertSvcReady -TimeoutSeconds 30
+    if ($ExpectedHost) {
+        $installedCert = Get-LabInstalledCertificate
+        try { Complete-LabEvent $eventRecord ($eventPath + '.json') $installedCert }
+        finally { $installedCert.Dispose() }
+    }
 
     Write-Host 'The lab enterprise subordinate CA is running.'
     # Add Public Users Desktop shortcuts for CA Administrators on Desktop Experience (skipped on Server Core).
@@ -388,6 +660,12 @@ if ($confirm.Trim() -ine 'CONFIRM') {
     throw 'Confirmation did not match. No CA was installed.'
 }
 
+if ($ExpectedHost) {
+    $eventRecord = New-LabEvent 'request' $CACommonName $KeyStorageProvider
+    $eventPath = $RequestFile + '.evidence.json'
+    if (Test-Path -LiteralPath $eventPath) { throw 'Preserve previous request evidence. Choose a fresh request path.' }
+    Write-LabEvent ($RequestFile + '.' + $eventRecord.eventId + '.started.json') $eventRecord
+}
 $feature = Install-WindowsFeature -Name ADCS-Cert-Authority -IncludeManagementTools
 if ([string]$feature.RestartNeeded -eq 'Yes') {
     throw 'The certification authority role needs a reboot before it can be configured. Reboot this lab machine yourself, then run this script again. This script did not restart the computer.'
@@ -398,6 +676,14 @@ Write-LabCaPolicy $crypto $PolicyUrl
 # LoadDefaultTemplates=0 in C:\Windows\CAPolicy.inf keeps the CA's issuance list empty at install.
 $installResult = Install-AdcsCertificationAuthority -CAType EnterpriseSubordinateCA -CACommonName $CACommonName -CryptoProviderName $crypto.Provider -KeyLength $crypto.KeyLength -HashAlgorithmName $crypto.Hash -OutputCertRequestFile $RequestFile -Force
 Assert-CaInstallSucceeded $installResult
+if ($ExpectedHost) {
+    $original = Get-LabRequestEvidence $RequestFile
+    $eventRecord.requestSha256 = $original.digest
+    $eventRecord.publicKeyId = $original.keyId
+    Complete-LabEvent $eventRecord $eventPath $null
+    Write-Host ('Record this request SHA-256 separately for the root ceremony: ' + $original.digest)
+    Write-Host 'Keep the request and its evidence JSON here until installation is complete.'
+}
 # The definitions belong in Active Directory even when this CA issues none of them.
 # A later step publishes the one template it needs. This command does not add any to the CA.
 Invoke-Certutil @('-installdefaulttemplates')

@@ -71,7 +71,7 @@ public static class CspKspCatalog
             : Providers.FirstOrDefault(item => string.Equals(item.Name, providerName.Trim(), StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
-    /// software, quasi-hardware, custom (a catalog HSM), or unrecognized.
+    /// software, software-then-hardware, custom (a catalog HSM), or unrecognized.
     /// Empty when the name is blank.
     /// </summary>
     public static string Classify(string? providerName)
@@ -89,12 +89,6 @@ public static class CspKspCatalog
             return LabKeyStorage.QuasiHardware;
         return IsLoaded ? LabKeyStorage.Unrecognized : "";
     }
-
-    /// <summary>Current HSM key storage providers, for the design picker.</summary>
-    public static IReadOnlyList<CspKspProvider> CurrentHsmKsps() =>
-        Providers.Where(item => item.IsHsm && item.IsCurrent && string.Equals(item.Type, "KSP", StringComparison.OrdinalIgnoreCase))
-            .OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
-            .ToList();
 
     /// <summary>Current CryptoAPI CSPs. RSA CA keys can use these. ECDSA and ML-DSA cannot.</summary>
     public static IReadOnlyList<CspKspProvider> CurrentCsps() =>

@@ -7,6 +7,6 @@ It creates `OU=Admin` / `OU=Tier0` / Accounts, Groups, and Servers if they are m
 On this one-domain-controller PKI lab, the account is also added to Domain Admins and Enterprise Admins, so an enterprise CA can be tested later. That is standing privilege for the lab, not a production administration model. The two groups are found by their well-known SIDs (`-512`, `-519`), so the script works on localized domain controllers. Version 1 used English group names. The account password follows the domain password policy. Version 1 set it to never expire.
 
 ```powershell
-New-Item -ItemType Directory -Force -Path D:\PkiFoundry | Out-Null; Set-Location D:\PkiFoundry
-.\New-LabTier0Baseline.ps1 -Lab -TargetPath D:\PkiFoundry\lab-directory.target.json
+New-Item -ItemType Directory -Force -Path C:\PkiFoundry | Out-Null; Set-Location C:\PkiFoundry
+.\New-LabTier0Baseline.ps1 -Lab -TargetPath C:\PkiFoundry\lab-directory.target.json
 ```

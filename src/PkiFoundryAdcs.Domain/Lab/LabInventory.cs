@@ -29,6 +29,14 @@ public sealed record LabMachine(
     /// <summary>The planned fixed IPv4 address on the lab network. Null for an offline or existing machine.</summary>
     public string? Address { get; init; }
 
+    /// <summary>On the person's own network: the address they typed or a readiness file reported. Null until one is known.</summary>
+    public string? FoundAddress { get; init; }
+
+    /// <summary>The address to put into a command: the planned one, or the one found on the person's network.</summary>
+    public string? KnownAddress => Address ?? FoundAddress;
+
+    internal int? VmwareMacBlock { get; init; }
+
     /// <summary>True when the machine also gets the optional second adapter.</summary>
     public bool Uplink { get; init; }
 
@@ -37,6 +45,11 @@ public sealed record LabMachine(
     /// smart card.
     /// </summary>
     public bool NeedsTpm { get; init; }
+
+    /// <summary>True when a template-based VM shares its template's disk instead of getting its own copy.</summary>
+    public bool SharedDisk { get; init; }
+
+    public CaProvider? KeyProvider { get; init; }
 }
 
 public sealed record LabInventoryPlan(IReadOnlyList<LabMachine> Machines, IReadOnlyList<string> Notes)
@@ -47,8 +60,17 @@ public sealed record LabInventoryPlan(IReadOnlyList<LabMachine> Machines, IReadO
     /// <summary>The DNS server address every lab machine points at, or null when DNS is outside the lab.</summary>
     public string? DnsServer { get; init; }
 
+    /// <summary>The router the servers use, or null when the lab network has none.</summary>
+    public string? Gateway { get; init; }
+
+    /// <summary>True when the person's network gives the addresses and Foundry assigns none.</summary>
+    public bool OwnNetwork { get; init; }
+
     /// <summary>The switch the second adapters connect to, or null when there are none.</summary>
     public string? UplinkSwitch { get; init; }
+
+    /// <summary>True when the design gives each Hyper-V VM a D:\ data disk. Saved host settings can override it.</summary>
+    public bool DataDisk { get; init; }
 
     /// <summary>The VMs a build script would create: servers first, then client test machines.</summary>
     public IReadOnlyList<LabMachine> ToBuild => Machines.Where(machine => machine.Source == MachineSource.Build).ToList();
@@ -66,14 +88,34 @@ public sealed record LabInventoryPlan(IReadOnlyList<LabMachine> Machines, IReadO
 public static class LabInventory
 {
     public static LabInventoryPlan Plan(LabProject project) =>
-        Plan(DesignAnswers.Latest(project.Answers), project.MachineNames, project.MachineAddresses);
+        LabAddressing.WithKnown(project, Plan(DesignAnswers.Latest(project.Answers), project.MachineNames, project.MachineAddresses, project.Hardened?.Design, project.VmwareMacBlock));
 
     public static LabInventoryPlan Plan(
         IReadOnlyDictionary<string, string> answers,
         IReadOnlyList<MachineName>? names = null,
-        IReadOnlyList<MachineAddress>? addresses = null)
+        IReadOnlyList<MachineAddress>? addresses = null, HardenedDesign? design = null, int? vmwareMacBlock = null)
     {
         var plan = Suggest(answers);
+        if (design != null && LabDesigner.Architecture(answers) == LabPresets.Hardened || LabCaChoices.HasProviders(answers))
+        {
+            var paths = LabHierarchies.All(answers);
+            LabMachine Assign(LabMachine machine)
+            {
+                var path = paths.FirstOrDefault(h => machine.Key == h.RootKey || machine.Key == h.IssuingKey);
+                if (path == null) return machine;
+                var root = path.RootKey == machine.Key;
+                var provider = HardenedLab.ProviderFor(answers, LabCaChoices.Applies(answers) ? null : design,
+                    new(path.Family, root ? CaTier.Root : CaTier.Issuing),
+                    root ? path.RootKeyAlgorithm : path.IssuingKeyAlgorithm);
+                return machine with
+                {
+                    KeyProvider = provider,
+                    NeedsTpm = provider?.Device == KeyDevice.VirtualTpm
+                        || provider is { Device: KeyDevice.Unknown, Name: LabKeyStorage.TpmName }
+                };
+            }
+            plan = plan with { Machines = plan.Machines.Select(Assign).ToList() };
+        }
         if (names is { Count: > 0 })
         {
             var machines = plan.Machines
@@ -85,7 +127,9 @@ public static class LabInventory
             plan = plan with { Machines = machines };
         }
 
-        return Network(plan, answers, addresses ?? []);
+        // Last, because it depends on each machine's TPM.
+        plan = plan with { Machines = plan.Machines.Select(machine => machine with { SharedDisk = LabDisks.Shares(answers, machine) }).ToList() };
+        return Network(plan, answers, addresses ?? [], vmwareMacBlock) with { DataDisk = LabWorkspace.UseDataDisk(answers) };
     }
 
     private static LabInventoryPlan Suggest(IReadOnlyDictionary<string, string> answers)
@@ -121,9 +165,10 @@ public static class LabInventory
             machines.Add(new LabMachine(LabNames.DomainController, "(existing)", "Existing lab domain controller", null, "Already running", MachineSource.Existing, true, false, false));
         }
 
-        if (dns == "separate")
+        if (LabSetup.Existing(answers) && answers.ContainsKey(LabSetup.ExistingDns)) notes.Add(LabSetup.ManualNetworkNote);
+        else if (dns == "separate")
             machines.Add(new LabMachine(LabNames.Dns, Host("DNS01"), "DNS server", "dns", server, MachineSource.Build, withAd, false, false));
-        else if (dns == "external")
+        else if (dns == "external" && !LabRootCeremony.IsOn(answers))
             notes.Add("DNS comes from a server outside this lab. Point every lab machine at it.");
 
         if (LabDesigner.Has(LabDesigner.Tier0Jump, answers))
@@ -151,6 +196,10 @@ public static class LabInventory
                 break;
             case "standalone-1":
                 machines.Add(new LabMachine(LabNames.RootCa, Host("ROOTCA01"), "Standalone root CA, online", "root-ca", server, MachineSource.Build, false, false, false));
+                break;
+            case LabRootCeremony.Hierarchy:
+                machines.Add(Root(server, Host("ROOTCA01")) with { Title = "Rehearsal root CA, offline" });
+                notes.Add("One offline machine, for rehearsing the root key ceremony. No certificate chains to production, and its key is destroyed when the ceremony closes.");
                 break;
             case "standalone-2":
                 machines.Add(Root(server, Host("ROOTCA01")));
@@ -194,11 +243,27 @@ public static class LabInventory
             notes.Add(npsName + " runs NPS and the VPN on one network adapter. VPN clients get addresses from a small pool at the top of the lab network.");
         }
 
-        if (LabDesigner.Has(LabDesigner.PkiAlerts, answers))
+        if (LabPkiAlerts.NeedsSmtpRelayHost(answers))
         {
             var smtpName = Host("SMTP01");
-            machines.Add(new LabMachine(LabNames.SmtpRelay, smtpName, "Private IP-restricted SMTP relay for PKI pending-approval & CRL expiry alerts", "smtp-relay", server, MachineSource.Build, withAd, false, false));
-            notes.Add(smtpName + " listens on TCP 25 strictly allowlisted to your Issuing CA IP(s) and captures PKI alert emails as .eml files in SmtpDrop.");
+            var delivery = LabPkiAlerts.Option(answers);
+            var title = delivery.Id == LabPkiAlerts.Smtp2Graph
+                ? "Centralized SMTP2Graph relay (internal TCP 25 → Microsoft Graph HTTPS 443)"
+                : delivery.Id == LabPkiAlerts.PullPkijmp
+                    ? "Private IP-restricted SMTP relay for pull-based PKI alerts from PKIJMP01"
+                    : "Private IP-restricted SMTP relay for PKI pending-approval & CRL expiry alerts";
+            machines.Add(new LabMachine(LabNames.SmtpRelay, smtpName, title, "smtp-relay", server, MachineSource.Build, withAd, false, false));
+            notes.Add(delivery.Id == LabPkiAlerts.Smtp2Graph
+                ? smtpName + " accepts mail on TCP 25 only from your issuing CAs. If you use SMTP2Graph, only this server needs HTTPS to the Internet."
+                : smtpName + " accepts mail on TCP 25 only from the servers that send alerts, and keeps each one as an .eml file in SmtpDrop. It needs no Internet.");
+        }
+
+        if (LabDesigner.Has(LabDesigner.HsmSimulator, answers))
+        {
+            var hsmName = Host("HSM01");
+            machines.Add(new LabMachine(LabNames.HsmSimulator, hsmName, "Utimaco SecurityServer simulator (enterprise HSM for the online CAs)", null, ServerOs(Get(DesignAnswers.QuestionOsVersion), "desktop"), MachineSource.Build, false, false, false));
+            notes.Add(hsmName + " runs Utimaco's HSM simulator on TCP " + LabHsm.Port + ", open only to the online CAs. It stays in a workgroup, and the readiness step does not read it. An offline root gets its own simulator on the root itself."
+                + (LabHierarchies.All(answers).Any(item => item.IsMlDsa) ? " " + hsmName + " also runs the Quantum Protect simulator on TCP " + LabHsm.PqcPort + " for the ML-DSA exercise." : ""));
         }
 
         if (LabDesigner.Has(LabDesigner.DisasterResiliency, answers))
@@ -221,7 +286,7 @@ public static class LabInventory
                 LabDesigner.Has(LabDesigner.ServerTls, answers) ? "Member server with the lab's IIS site" : "Member server for enrollment tests, such as IIS TLS",
                 "member", server, MachineSource.Build, withAd, false, false) { NeedsTpm = smartCard });
         if (tests is "client" or "both")
-            machines.Add(new LabMachine(LabNames.Client, Host("CL01"), "Windows 11 client for smart card logon and client authentication tests", "client", "Windows 11", MachineSource.Build, withAd, false, true) { NeedsTpm = true });
+            machines.Add(new LabMachine(LabNames.Client, Host("CL01"), !smartCard && LabDesigner.Has(LabDesigner.CodeSigning, answers) ? "Windows 11 client for code signing tests" : "Windows 11 client for smart card logon and client authentication tests", "client", "Windows 11", MachineSource.Build, withAd, false, true) { NeedsTpm = true });
         if (smartCard)
         {
             var holders = machines.Where(machine => machine.NeedsTpm).Select(machine => machine.Name).ToList();
@@ -237,7 +302,7 @@ public static class LabInventory
             machines.Add(new LabMachine(extra.RootKey, rootHost, extra.FamilyTitle + " root CA, offline, " + extra.RootKeyAlgorithm, "root-ca", server, MachineSource.Build, false, true, false));
             machines.Add(new LabMachine(extra.IssuingKey, issuingHost, extra.FamilyTitle + " enterprise issuing CA, " + extra.IssuingKeyAlgorithm, "enterprise-ca", server, MachineSource.Build, true, false, false));
             notes.Add(extra.IsMlDsa
-                ? rootHost + " (" + extra.RootKeyAlgorithm + ") and " + issuingHost + " (" + extra.IssuingKeyAlgorithm + ") follow Microsoft's Pure ML-DSA pilot (" + extra.RootKeyAlgorithm + " root -> " + extra.IssuingKeyAlgorithm + " issuing CA -> " + extra.LeafKeyAlgorithm + " leaf). It publishes only its own templates, so sign-in stays on the first classical issuing CA."
+                ? rootHost + " (" + extra.RootKeyAlgorithm + ") and " + issuingHost + " (" + extra.IssuingKeyAlgorithm + ") follow Microsoft's Pure ML-DSA pilot (" + extra.RootKeyAlgorithm + " root → " + extra.IssuingKeyAlgorithm + " issuing CA → " + extra.LeafKeyAlgorithm + " leaf). It publishes only its own templates, so sign-in stays on the first classical issuing CA."
                 : rootHost + " and " + issuingHost + " are a " + extra.FamilyTitle + " hierarchy on " + extra.KeyAlgorithm
                     + ". It publishes only its own templates, so sign-in stays on the first classical issuing CA.");
         }
@@ -247,6 +312,16 @@ public static class LabInventory
             var pqcOcspHost = Host("OCSP02");
             machines.Add(new LabMachine(LabNames.OcspPqc, pqcOcspHost, "PQC Online Responder (ML-DSA OCSP, " + pqcHierarchy.OcspKeyAlgorithm + ")", "ocsp", server, MachineSource.Build, withAd, false, false));
             notes.Add(pqcOcspHost + " is a dedicated PQC Online Responder for the ML-DSA hierarchy (" + pqcHierarchy.OcspKeyAlgorithm + ", NoHash). Classical (SHA-256) and ML-DSA OCSP responders run on separate servers with distinct OCSP URLs.");
+        }
+
+        if (LabKeyStorage.IsPlatformCrypto(answers))
+        {
+            for (var i = 0; i < machines.Count; i++)
+            {
+                var m = machines[i];
+                if (m.Source == MachineSource.Build && m.ReadinessRole is "root-ca" or "enterprise-ca" or "policy-ca" or "standalone-ca")
+                    machines[i] = m with { NeedsTpm = true };
+            }
         }
 
         return new LabInventoryPlan(machines, notes);
@@ -267,14 +342,16 @@ public static class LabInventory
     /// The person's own addresses replace the planned ones. One outside the current lab network, for example after
     /// the address space changed, is ignored with a note, and the machine keeps its planned address.
     /// </remarks>
-    private static LabInventoryPlan Network(LabInventoryPlan plan, IReadOnlyDictionary<string, string> answers, IReadOnlyList<MachineAddress> own)
+    private static LabInventoryPlan Network(LabInventoryPlan plan, IReadOnlyDictionary<string, string> answers, IReadOnlyList<MachineAddress> own, int? vmwareMacBlock)
     {
         string? Get(string id) => answers.TryGetValue(id, out var value) && value.Length > 0 ? value : null;
 
         var notes = plan.Notes.ToList();
         // Auto keeps the proposed range. A stored address is used only when the person chose manual, or has not chosen.
+        var ownNetwork = LabAddressing.IsOwn(answers);
         var cidr = Get(LabFirewall.QuestionMode) == LabFirewall.Auto ? null : Get(DesignAnswers.QuestionNetwork);
-        var subnet = LabNetwork.Parse(cidr, out var error);
+        string? error = null;
+        var subnet = ownNetwork ? null : LabNetwork.Parse(cidr, out error);
         var uplink = Get(DesignAnswers.QuestionVmBuild) == "hyperv"
             ? Get(DesignAnswers.QuestionUplink) switch
             {
@@ -301,27 +378,38 @@ public static class LabInventory
             return machine with
             {
                 Address = address,
+                VmwareMacBlock = vmwareMacBlock,
                 Uplink = uplink is not null && machine.Key is not (LabNames.DomainController or LabNames.ChildDomainController or LabNames.Dns or LabNames.JumpServer)
             };
         }).ToList();
 
         string? AddressOf(string key) => machines.FirstOrDefault(machine => machine.Key == key)?.Address;
-        var dnsServer = Get(DesignAnswers.QuestionDns) switch
+        var dnsServer = LabSetup.Existing(answers) && answers.ContainsKey(LabSetup.ExistingDns)
+            ? LabSetup.Resolver(answers) : Get(DesignAnswers.QuestionDns) switch
         {
             "ad-dns" => AddressOf(LabNames.DomainController),
             "separate" => AddressOf(LabNames.Dns),
             _ => null
         };
 
-        if (subnet is null)
+        if (ownNetwork)
+            notes.Add("Your network gives each server its address. Give the domain controller, DNS server and PKI web server a fixed address or a DHCP reservation, because the others find them by it."
+                + (Get(DesignAnswers.QuestionDns) is "ad-dns" or "separate" ? " Point the other servers at the lab's DNS server before they join the domain." : ""));
+        else if (subnet is null)
             notes.Add(error + " The inventory shows no addresses until then.");
         else if (machines.Any(machine => machine.Address is not null))
-            notes.Add("Each online server gets a fixed address on " + subnet.Cidr + ", an internal network the servers share. The Hyper-V host is " + subnet.HostAddress + "."
+            notes.Add("Each online server gets a fixed address on " + subnet.Cidr + ", an internal network the servers share. "
+                + (Get(DesignAnswers.QuestionVmBuild) switch
+                {
+                    LabEnvironment.HostingVmware => "The Workstation host's adapter on the lab VMnet can take " + subnet.HostAddress + ".",
+                    LabEnvironment.HostingManual or LabEnvironment.EarlierBareMetal => subnet.HostAddress + " is left for a management computer.",
+                    _ => "The Hyper-V host is " + subnet.HostAddress + "."
+                })
                 + (machines.Any(machine => machine.Offline && machine.Source == MachineSource.Build) ? " Offline CAs get no connected network adapter." : ""));
         if (uplink is not null)
             notes.Add("Servers other than the domain controller and DNS server also get a second adapter on " + (uplink == LabNetwork.DefaultSwitch ? "the Hyper-V Default Switch, which gives them NAT to the internet." : "your external switch, which connects them to your network. The lab is then not isolated from it."));
 
-        return plan with { Machines = machines, Notes = notes, Subnet = subnet, DnsServer = dnsServer, UplinkSwitch = uplink };
+        return plan with { Machines = machines, Notes = notes, Subnet = subnet, DnsServer = dnsServer, UplinkSwitch = uplink, OwnNetwork = ownNetwork, Gateway = subnet is null ? null : LabSetup.Gateway(answers) };
     }
 
     public static string ServerOs(string? version, string? install)

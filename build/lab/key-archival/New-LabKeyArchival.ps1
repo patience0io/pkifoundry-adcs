@@ -6,26 +6,26 @@ keys, a Secure Email certificate whose key the CA archives, and a recovery of th
 no mail server, so nothing is sent or signed. You see the S/MIME certificate and you get its key back.
 
 1. Run the templates step first with -KraTemplate and -SecureEmailTemplate, and publish the CRL.
-2. Save this file in D:\PkiFoundry on each computer named below. Compare the file hash with the one
+2. Save this file in C:\PkiFoundry on each computer named below. Compare the file hash with the one
    PKI Foundry for AD CS shows:
 
-   Get-FileHash D:\PkiFoundry\New-LabKeyArchival.ps1 -Algorithm SHA256
+   Get-FileHash C:\PkiFoundry\New-LabKeyArchival.ps1 -Algorithm SHA256
 
 3. Run each mode in this order. PKI Foundry for AD CS shows the full lines for your design.
 
    On the domain controller, elevated, create the test user. The password is typed and not stored:
-     .\New-LabKeyArchival.ps1 -Lab -User -UserName patient0
+     .\New-LabKeyArchival.ps1 -Lab -User -UserName labuser
    On the issuing CA, elevated, signed in as the lab administrator who will hold the KRA key:
-     .\New-LabKeyArchival.ps1 -Lab -RequestKra -TemplateName "P0 Lab - Key Recovery Agent" -CAConfig "LAB-ISSCA01.corp.local\P0 Lab Issuing CA"
+     .\New-LabKeyArchival.ps1 -Lab -RequestKra -TemplateName "Lab - Key Recovery Agent" -CAConfig "LAB-ISSCA01.corp.local\Lab Issuing CA"
      .\New-LabKeyArchival.ps1 -Lab -Approve -RequestId 14
-     .\New-LabKeyArchival.ps1 -Lab -InstallKra -CAConfig "LAB-ISSCA01.corp.local\P0 Lab Issuing CA" -RequestId 14
+     .\New-LabKeyArchival.ps1 -Lab -InstallKra -CAConfig "LAB-ISSCA01.corp.local\Lab Issuing CA" -RequestId 14
    In the Certification Authority console, add the KRA certificate on the Recovery Agents tab (the
    -InstallKra output lists the clicks), then check that the CA uses it:
      .\New-LabKeyArchival.ps1 -Lab -CheckArchival
    On LAB-CL01, signed in as the test user, in a normal (not elevated) Windows PowerShell window:
-     .\New-LabKeyArchival.ps1 -Lab -Enroll -TemplateName "P0 Lab - Secure Email"
+     .\New-LabKeyArchival.ps1 -Lab -Enroll -TemplateName "Lab - Secure Email"
    On the issuing CA, elevated, as the same administrator:
-     .\New-LabKeyArchival.ps1 -Lab -Recover -UserName patient0@corp.local -CAConfig "LAB-ISSCA01.corp.local\P0 Lab Issuing CA"
+     .\New-LabKeyArchival.ps1 -Lab -Recover -UserName labuser@corp.local -CAConfig "LAB-ISSCA01.corp.local\Lab Issuing CA"
 #>
 #Requires -Version 5.1
 <#

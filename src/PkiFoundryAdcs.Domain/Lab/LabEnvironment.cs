@@ -49,6 +49,9 @@ public sealed class EnvironmentPreparation
     /// <summary>Preferred guide command delivery mode: copy-paste (RDP Enhanced Session, default) or offline-transfer (numbered .ps1 scripts for VHDX/USB).</summary>
     public string? DeliveryMode { get; set; }
 
+    /// <summary>Template patch source only. This grants no operational network access.</summary>
+    public bool? VmwareTemporaryInternet { get; set; }
+
     /// <summary>IDs of preparation checklist items the operator marked done.</summary>
     public List<string> CompletedChecks { get; set; } = [];
 
@@ -71,8 +74,13 @@ public static class LabEnvironment
     public const string QuestionConnectivity = "lab-connectivity";
 
     public const string HostingHyperV = "hyperv";
-    public const string HostingBareMetal = "bare-metal";
+    public const string HostingVmware = "vmware";
+
+    /// <summary>Any machine the person provides: a physical server, or a VM on another hypervisor.</summary>
     public const string HostingManual = "manual";
+
+    /// <summary>0.27.0 saved physical servers as their own answer. They get the same steps, so they read as the one above.</summary>
+    public const string EarlierBareMetal = "bare-metal";
 
     public const string ConnectivityAirGapped = "air-gapped";
     public const string ConnectivityIsolatedPrep = "isolated-prep";
@@ -92,35 +100,47 @@ public static class LabEnvironment
 
     public const string OfflineActivationSummary =
         "Optional in short-lived labs, required for long-lived or production offline Root/Policy CAs: because an offline CA stays in a workgroup off the network, "
-        + "it cannot use KMS or Active Directory-Based Activation (ADBA). Activate licensed Retail/MAK media offline with slmgr.vbs (/ipk, /dti -> "
-        + ActivationPortalUrl + " on a separate online device -> /atp, /dlv). Evaluation media expires after 180 days (hourly shutdowns) unless converted to a licensed edition first.";
+        + "it cannot use KMS or Active Directory-Based Activation (ADBA). Activate licensed Retail/MAK media offline with slmgr.vbs (/ipk, /dti, then "
+        + ActivationPortalUrl + " on another device that is online, then /atp and /dlv). Evaluation media expires after 180 days (hourly shutdowns) unless converted to a licensed edition first.";
 
     public const string MemberActivationNote =
         "Member servers, domain controllers, and Windows 11 clients: you can skip activation for short-lived labs, but leaving servers or clients unactivated "
         + "(without KMS/ADBA, offline MAK activation, or controlled outbound access to Microsoft activation endpoints) will eventually cause hourly shutdowns on Evaluation editions or loss of normal access.";
 
-    public const string Win11LocalAccountNote =
-        "Windows 11 local account tip: if OOBE asks for a Microsoft Account, disconnect the VM NIC, press Shift+F10, and run OOBE\\BYPASSNRO "
-        + "(reboots so you can pick 'I don't have internet' -> 'Continue with limited setup'; on newer Win11 builds without bypassnro.cmd, run start ms-cxh:localonly). "
-        + "For reusable templates, prefer Audit Mode (Ctrl+Shift+F3) at OOBE so no user account is baked into the VHDX.";
+    public const string Win11AccountTitle = "Create a local administrator";
+
+    /// <summary>
+    /// How to finish Windows 11 setup with a local account on a network without Internet access. It follows what setup
+    /// shows, because BYPASSNRO is missing from some builds. A reusable template uses Audit Mode instead, with no account.
+    /// </summary>
+    public static string Win11LocalAccount(string keepIsolated) =>
+        keepIsolated + "\n"
+        + "Setup stops at the network page: press Shift+F10 and run dir %windir%\\System32\\oobe\\bypassnro.cmd. If the file is listed, run OOBE\\BYPASSNRO. After the restart, choose I don't have internet.\n"
+        + "Setup offers work or school sign-in: choose Sign-in options, then Domain join instead. This needs Windows 11 Pro or Enterprise.\n"
+        + "Create the local administrator and store its password outside Foundry.\n"
+        + "Neither works: stop and use different installation media. Do not connect the VM to the Internet.";
+
+    /// <summary>The same steps for a Hyper-V VM, from a template or an ISO.</summary>
+    public static readonly string Win11LocalAccountHyperV =
+        Win11LocalAccount("Keep the VM on the lab switch. Do not add the Default Switch or an external switch to get past setup.");
 
     public static readonly IReadOnlyList<HostingOption> HostingOptions =
     [
         new(HostingHyperV,
             "Hyper-V",
             "Hyper-V",
-            "Build isolated Gen 2 VMs on a Windows Hyper-V host using reusable read-only template VHDXs and differencing disks.",
-            "Prepares reusable sysprepped template VHDXs, verifies GPT/Secure Boot/vTPM, creates an internal virtual switch, and provisions VMs with differencing disks."),
-        new(HostingBareMetal,
-            "Bare Metal",
-            "Bare Metal",
-            "Install Windows Server and test machines directly on dedicated physical lab hardware.",
-            "Focuses on trusted installation media, UEFI Secure Boot and hardware TPM 2.0, dedicated lab switch/VLAN isolation, and USB transfer media (P0TRANSFER) for an offline Root CA."),
+            "Gen 2 VMs from a read-only template VHDX or an ISO.",
+            "Prepares reusable sysprepped template VHDXs, verifies GPT/Secure Boot/vTPM, creates an internal virtual switch, and provisions the VMs. USB devices reach a VM only through RDP Enhanced Session redirection."),
+        new(HostingVmware,
+            "VMware Workstation Pro",
+            "VMware Workstation",
+            "VMs cloned from a template or installed from an ISO, with USB passthrough.",
+            "In the Virtual Network Editor, create a host-only VMnet with DHCP off. For cloning, leave the UEFI server template unencrypted and take a snapshot after Sysprep shuts it down."),
         new(HostingManual,
-            "Manual / Other",
-            "Manual / Other",
-            "Provision machines yourself on VMware, Proxmox, KVM, or existing lab hosts.",
-            "Provides platform-neutral prerequisites (UEFI/GPT, vTPM for Windows 11 and virtual smart cards, isolated virtual switch, disconnected offline Root CA, and P0TRANSFER media).")
+            "My own machines",
+            "My own machines",
+            "Physical servers, or VMs on another hypervisor. You install Windows.",
+            "Check each machine's firmware and TPM, keep the lab on its own switch or VLAN, and label a USB drive for the offline CA.")
     ];
 
     public static readonly IReadOnlyList<ConnectivityOption> ConnectivityOptions =
@@ -151,13 +171,22 @@ public static class LabEnvironment
         ("client-iso", "Windows 11 ISO"),
         ("update-msu", "Cumulative / Checkpoint .msu"),
         ("server-template", "Reusable Server template VHDX"),
+        ("vmware-template", "VMware VMX and snapshot"),
         ("client-template", "Reusable Windows 11 template VHDX")
     ];
 
+    public static bool IsHosting(string? value) => value is HostingHyperV or HostingVmware or HostingManual;
+
+    /// <summary>True when Foundry writes VM provisioning scripts for the hosting environment (Hyper-V or VMware Workstation).</summary>
+    public static bool IsVirtualized(string? value) => value is HostingHyperV or HostingVmware;
+
     public static string Hosting(IReadOnlyDictionary<string, string> answers) =>
-        answers.TryGetValue(QuestionHosting, out var value) && value is HostingHyperV or HostingBareMetal or HostingManual
-            ? value
-            : HostingHyperV;
+        answers.GetValueOrDefault(QuestionHosting) switch
+        {
+            EarlierBareMetal => HostingManual,
+            { } value when IsHosting(value) => value,
+            _ => HostingHyperV
+        };
 
     public static string Hosting(LabProject project) => Hosting(DesignAnswers.Latest(project.Answers));
 
@@ -169,6 +198,16 @@ public static class LabEnvironment
             ? value
             : ConnectivityIsolatedPrep;
 
+    public static bool VmwareOnlineUpdates(LabProject project) =>
+        Connectivity(project) != ConnectivityAirGapped && (project.EnvironmentPrep?.VmwareTemporaryInternet ?? true);
+
+    public static void SetVmwareUpdates(LabProject project, bool online, DateTimeOffset now)
+    {
+        var prep = project.EnvironmentPrep ??= new EnvironmentPreparation();
+        prep.VmwareTemporaryInternet = online && Connectivity(project) != ConnectivityAirGapped;
+        prep.UpdatedAt = project.UpdatedAt = now;
+    }
+
     public static string Connectivity(LabProject project) => Connectivity(DesignAnswers.Latest(project.Answers));
 
     public static ConnectivityOption ConnectivityInfo(string? id) =>
@@ -179,17 +218,19 @@ public static class LabEnvironment
 
     /// <summary>
     /// Updates the hosting environment without changing PKI architecture, key family, or PKI capabilities.
-    /// Adjusts host-specific defaults (VHD transfer disk and Hyper-V uplink) when leaving Hyper-V.
+    /// Adjusts host-specific defaults (VHD transfer disk, Hyper-V uplink, and Hyper-V data disk) when leaving Hyper-V.
     /// </summary>
     public static Dictionary<string, string> ChooseHosting(Catalog catalog, IReadOnlyDictionary<string, string> answers, string hosting)
     {
-        if (hosting is not (HostingHyperV or HostingBareMetal or HostingManual))
+        if (!IsHosting(hosting))
             throw new ArgumentException("Unknown hosting environment '" + hosting + "'.", nameof(hosting));
 
         var result = new Dictionary<string, string>(answers, StringComparer.Ordinal)
         {
             [QuestionHosting] = hosting
         };
+        if (hosting != Hosting(answers))
+            result[LabFirewall.QuestionMode] = LabAddressing.ModeFor(hosting, answers.GetValueOrDefault(LabFirewall.QuestionMode));
         if (hosting != HostingHyperV)
         {
             result[DesignAnswers.QuestionUplink] = "none";
@@ -200,15 +241,10 @@ public static class LabEnvironment
             if (result.TryGetValue(LabTransfer.Question, out var transfer) && transfer == LabTransfer.Vhd)
                 result[LabTransfer.Question] = LabTransfer.Usb;
         }
-        else
+        // Hyper-V keeps the lab's own disk and folder. It never adds a data disk.
+        else if (!result.ContainsKey(LabTransfer.Question))
         {
-            if (!result.ContainsKey(LabTransfer.Question))
-                result[LabTransfer.Question] = LabTransfer.Vhd;
-            if (!result.ContainsKey(LabWorkspace.QuestionDataDisk) || result[LabWorkspace.QuestionDataDisk] == "no")
-                result[LabWorkspace.QuestionDataDisk] = "yes";
-            if (!result.TryGetValue(LabWorkspace.QuestionWorkDir, out var curDir)
-                || string.Equals(curDir, LabWorkspace.SystemDriveFolder, StringComparison.OrdinalIgnoreCase))
-                result[LabWorkspace.QuestionWorkDir] = LabWorkspace.DataDriveFolder;
+            result[LabTransfer.Question] = LabTransfer.Vhd;
         }
 
         return LabDesigner.Resolve(catalog, result);
@@ -232,7 +268,7 @@ public static class LabEnvironment
         return LabDesigner.Resolve(catalog, result);
     }
 
-    /// <summary>Non-blocking advisories highlighting connectivity, offline-root, and media-preparation boundaries.</summary>
+    /// <summary>Preparation advisories only. VM provisioning covers vTPMs and Key storage covers each CA's provider.</summary>
     public static IReadOnlyList<string> Advisories(IReadOnlyDictionary<string, string> answers, LabInventoryPlan plan, HyperVHost? host = null)
     {
         var list = new List<string>();
@@ -250,22 +286,41 @@ public static class LabEnvironment
             list.Add("Offline Root CA boundary: even in a connected lab, offline Root CAs (" + string.Join(", ", plan.ToBuild.Where(m => m.Offline).Select(m => m.Name)) + ") stay strictly disconnected with no network adapter.");
 
         if (connectivity == ConnectivityAirGapped && hasOfflineRoot && LabTransfer.Method(answers, plan) == LabTransfer.Clipboard)
-            list.Add("Air-gap transfer note: copy-and-paste through the console leaves an interactive channel open. Prefer " + (hosting == HostingHyperV ? "the P0-Transfer.vhdx transfer disk" : "a dedicated USB drive labeled " + LabTransfer.Label) + ".");
+            list.Add("Air-gap transfer note: copy-and-paste through the console leaves an interactive channel open. Prefer " + (hosting == HostingHyperV ? "the transfer disk" : "a dedicated USB drive labeled " + LabTransfer.Label) + ".");
 
         if (hosting == HostingHyperV && host is { SwitchMode: HyperVHost.ExistingSwitch } && connectivity != ConnectivityConnected)
             list.Add("Switch check: verify existing switch '" + LabHost.Switch(host) + "' is Internal or Private (not External) so lab VMs stay isolated from your production network.");
 
-        if (LabHierarchies.AnyMlDsa(answers) && answers.GetValueOrDefault(DesignAnswers.QuestionOsVersion) != "2022")
-            list.Add("ML-DSA media prerequisite: Windows Server 2025 needs " + LabTransfer.MlDsaUpdate + " (" + LabTransfer.MlDsaBuild + ") plus any prerequisite Checkpoint Cumulative Update in one flat folder (" + LabWorkspace.UpdatesFolder(answers) + ") before locking templates read-only.");
+        if (hosting == HostingHyperV && (plan.ToBuild.Any(m => m.KeyProvider != null)
+            ? plan.ToBuild.Any(m => m.KeyProvider?.Setup?.DirectUsb == true)
+            : LabKeyStorage.IsPureHardware(LabKeyStorage.Choice(answers))))
+            list.Add("Hardware key note: Hyper-V has no USB passthrough. A YubiKey or smart card reaches a VM only through Enhanced Session (RDP) smart card redirection, which a YubiHSM 2 is not covered by. Choose VMware Workstation Pro or Bare Metal to test a USB token or HSM that the CA owns directly.");
+
+        if ((!IsVirtualized(hosting) || connectivity == ConnectivityAirGapped) && LabHierarchies.AnyMlDsa(answers) && answers.GetValueOrDefault(DesignAnswers.QuestionOsVersion) != "2022")
+            list.Add("ML-DSA media prerequisite: Windows Server 2025 needs " + LabTransfer.MlDsaUpdate + " (" + LabTransfer.MlDsaBuild + ") plus any prerequisite Checkpoint Cumulative Update in one flat folder (" + LabWorkspace.UpdatesFolder(answers) + ") before installation.");
 
         return list;
+    }
+
+    public static IReadOnlyList<MachineGroup> TemplateGroups(IReadOnlyDictionary<string, string> answers,
+        LabInventoryPlan plan, HyperVHost? host = null)
+    {
+        var groups = LabMedia.Groups(plan);
+        if (Hosting(answers) == HostingVmware)
+        {
+            var settings = LabVmware.Settings(answers, plan);
+            return groups.Where(g => LabVmware.MediaOf(settings, g.Id) == LabMedia.Template).ToList();
+        }
+        if (Hosting(answers) != HostingHyperV) return [];
+        host ??= LabHost.Suggested(plan);
+        return groups.Where(g => LabHost.MediaOf(host, g.Id) == LabMedia.Template).ToList();
     }
 
     /// <summary>Tailored preparation checklist for the hosting environment, connectivity posture, and OS mix.</summary>
     public static IReadOnlyList<(string Id, string Text)> Checklist(
         IReadOnlyDictionary<string, string> answers,
         LabInventoryPlan plan,
-        string? mediaStrategy = null)
+        string? mediaStrategy = null, HyperVHost? host = null)
     {
         var hosting = Hosting(answers);
         var connectivity = Connectivity(answers);
@@ -276,6 +331,8 @@ public static class LabEnvironment
         var isCore = serverOs.EndsWith(" Core", StringComparison.Ordinal);
         var mlDsa = LabHierarchies.AnyMlDsa(answers) && answers.GetValueOrDefault(DesignAnswers.QuestionOsVersion) != "2022";
 
+        var templates = TemplateGroups(answers, plan, host);
+        var serverTemplate = templates.Any(g => g.Id == LabMedia.GroupServers);
         var items = new List<(string Id, string Text)>();
         if (connectivity == ConnectivityAirGapped)
         {
@@ -285,7 +342,7 @@ public static class LabEnvironment
         }
         else if (connectivity == ConnectivityIsolatedPrep)
         {
-            items.Add(("prep-boundary", "Used controlled Internet access only during template/media preparation; disconnected any temporary prep uplink before building lab machines."));
+            items.Add(("prep-boundary", "Kept any Internet access limited to media and template preparation and disconnected temporary uplinks before building lab machines."));
             items.Add(("prep-provenance", "Verified source ISO/update SHA-256 hashes and kept clean original installation media untouched for future rebuilds."));
         }
         else
@@ -295,55 +352,90 @@ public static class LabEnvironment
 
         if (hosting == HostingHyperV)
         {
-            if (strategy == StrategyBuildFromIso)
+            hasClient = templates.Any(g => g.IsClient);
+            if (templates.Count > 0 && strategy == StrategyBuildFromIso)
             {
-                items.Add(("hv-server-iso", "Built a Generation 2 (UEFI/GPT, Secure Boot) " + serverOs + " reference VM from trusted ISO media"
+                if (serverTemplate) items.Add(("hv-server-iso", "Built a Generation 2 (UEFI/GPT, Secure Boot) " + serverOs + " reference VM from trusted ISO media"
                     + (isCore ? " (Server Core selected for smaller attack surface)." : " (Desktop Experience selected).")));
                 if (hasClient)
-                    items.Add(("hv-client-iso", "Built a Generation 2 Windows 11 reference VM with UEFI, Secure Boot, and virtual TPM 2.0 enabled, customized in Audit Mode (Ctrl+Shift+F3) without baking a user account (or disconnected NIC + Shift+F10 -> OOBE\\BYPASSNRO for a local account)."));
+                    items.Add(("hv-client-iso", "Built a Generation 2 Windows 11 reference VM with UEFI, Secure Boot, and virtual TPM 2.0 enabled, customized in Audit Mode (Ctrl+Shift+F3) without baking in a user account."));
                 items.Add(("hv-cleanup-sysprep", "Applied updates, ran DISM /StartComponentCleanup /ResetBase, generalized with sysprep /generalize /oobe /shutdown, and did not reboot the builder VM."));
                 items.Add(("hv-compact-lock", "Removed the builder VM (keeping the VHDX), verified no checkpoints (.avhdx), compacted with Optimize-VHD, and marked the template VHDX read-only."));
             }
             else
             {
-                items.Add(("hv-vhdx-validate", "Validated existing generalized (sysprepped) " + serverOs + " VHDX: Generation 2 GPT, unmounted, no .avhdx checkpoints, and marked read-only for differencing disks."));
+                if (serverTemplate) items.Add(("hv-vhdx-validate", "Validated existing generalized (sysprepped) " + serverOs + " VHDX: Generation 2 GPT, unmounted, no .avhdx checkpoints, and marked read-only."));
                 if (hasClient)
                     items.Add(("hv-client-vhdx", "Validated generalized Windows 11 VHDX (Generation 2 GPT, read-only) and confirmed target VMs will enable Secure Boot and vTPM."));
             }
 
             var updateDir = LabWorkspace.UpdatesFolder(answers);
-            if (mlDsa)
+            if (templates.Any(g => g.Id == LabMedia.GroupDesktop))
+                items.Add(("hv-jump", "Validated the separate Desktop Experience jump server template."));
+            if (mlDsa && serverTemplate)
                 items.Add(("hv-mldsa-dism", "Staged Windows Server 2025 Checkpoint Cumulative Update + " + LabTransfer.MlDsaUpdate + " (.msu) in " + updateDir + " and patched the server template offline with Update-LabTemplate.ps1 before locking read-only."));
 
             items.Add(("hv-switch", "Confirmed Hyper-V switch isolation (" + LabNetwork.SwitchName + " internal switch or isolated private/internal switch) with no accidental External bridge."));
         }
-        else if (hosting == HostingBareMetal)
+        else if (hosting == HostingVmware)
         {
-            items.Add(("bm-firmware", "Confirmed physical machines boot UEFI with Secure Boot and hardware TPM 2.0 (where available), with clean " + serverOs + " installation media."));
+            var vmware = LabVmware.Settings(answers, plan);
+            foreach (var group in templates)
+            {
+                var first = group.Machines[0];
+                items.Add((group.Id == LabMedia.GroupDesktop ? "vmw-jump" : "vmw-template",
+                    $"Verified the powered-off, generalized {group.Title} template at {LabVmware.TemplateFor(vmware, first, plan)} with snapshot {LabVmware.SnapshotFor(vmware, first, plan)}."));
+            }
             if (hasClient)
-                items.Add(("bm-client", "Prepared a dedicated Windows 11 test machine with TPM 2.0 and clean installation media."));
-            items.Add(("bm-network", "Isolated physical lab Ethernet ports onto a dedicated lab switch or isolated VLAN with no route to production."));
-            if (mlDsa)
-                items.Add(("bm-mldsa", "Staged " + LabTransfer.MlDsaUpdate + " and any prerequisite Checkpoint Cumulative Update in " + LabWorkspace.UpdatesFolder(answers) + " for offline Add-WindowsPackage installation."));
+                items.Add(("vmw-client", "Planned the Windows 11 client as a VM created with the New Virtual Machine wizard: Windows 11 needs a vTPM, and Workstation adds a vTPM only to an encrypted VM, so the client is not a clone of the server template."));
+            // A previous generic network check did not confirm the subnet and mask.
+            if (plan.Subnet is { } subnet && LabVmware.IsVmnet(vmware.Vmnet))
+                items.Add(($"vmw-vmnet-{vmware.Vmnet.ToUpperInvariant()}-{subnet.Cidr}",
+                    $"Verified {vmware.Vmnet} in Virtual Network Editor. Host-only · DHCP off · " + LabVmware.NetworkFields(plan)));
+            if (LabVmware.HardwareKeyHolders(answers, plan).Count > 0)
+                items.Add(("vmw-usb", "Listed the USB vendor and product IDs (VID:PID) of each YubiKey, YubiHSM, or smart card reader to test, and planned which single VM owns each device: a passed-through device leaves the host and every other VM."));
+            items.Add(("vmw-vbs", "Checked whether Hyper-V or virtualization-based security is on for this host. Workstation then runs in Host VBS Mode (15.5.5 or later): no nested virtualization, and VMs may run slower."));
+            if (mlDsa && serverTemplate)
+                items.Add(("vmw-mldsa", "Installed " + LabTransfer.MlDsaUpdate + " and any prerequisite Checkpoint Cumulative Update in the template VM before Sysprep and the snapshot, so every clone starts patched."));
         }
         else
         {
-            items.Add(("man-uefi", "Prepared " + serverOs + " machines/templates on your hypervisor with UEFI/GPT firmware, clean Sysprep generalization, and clean source media preserved."));
+            items.Add(("man-uefi", "Prepared " + serverOs + " machines with UEFI and Secure Boot, from clean installation media. A cloned VM comes from a template generalized with Sysprep."));
             if (hasClient)
-                items.Add(("man-client", "Prepared a Windows 11 test machine with UEFI, Secure Boot, and virtual TPM 2.0."));
-            items.Add(("man-network", "Connected lab machines to an isolated virtual network/VLAN with no route to production."));
+                items.Add(("man-client", "Prepared a Windows 11 test machine with UEFI, Secure Boot and TPM 2.0. On a VM, that is a virtual TPM."));
+            items.Add(("man-network", "Connected the lab machines to their own switch or VLAN, with no route to production."));
             if (mlDsa)
-                items.Add(("man-mldsa", "Staged " + LabTransfer.MlDsaUpdate + " and prerequisite Checkpoint Cumulative Update in " + LabWorkspace.UpdatesFolder(answers) + " for offline installation."));
+                items.Add(("man-mldsa", "Staged " + LabTransfer.MlDsaUpdate + " and any prerequisite Checkpoint Cumulative Update in " + LabWorkspace.UpdatesFolder(answers) + " for offline installation."));
         }
 
         if (hasOffline)
         {
-            items.Add(("offline-root-airgap", "Confirmed the offline Root CA has no network adapter attached and prepared " + (hosting == HostingHyperV ? LabTransfer.DiskName + " or USB " + LabTransfer.Label : "a dedicated USB drive labeled " + LabTransfer.Label) + " for controlled transfers."));
-            items.Add(("offline-root-activation", "Optional (required for long-lived or production offline CAs): activated the offline Root/Policy CA offline using slmgr.vbs (/ipk, /dti, " + ActivationPortalUrl + ", /atp, /dlv). Member servers and clients may skip this in short labs, noting that unactivated systems eventually lose access or shut down hourly on expired evaluation media."));
+            items.Add(("offline-root-airgap", "Confirmed the offline Root CA has no network adapter attached and prepared " + (hosting == HostingHyperV ? LabTransfer.DiskName + " or USB " + LabTransfer.Label : "a dedicated USB drive labeled " + LabTransfer.Label) + " for controlled transfers"
+                + (hosting == HostingVmware ? ", connected to the offline VM through USB passthrough only while files move." : ".")));
         }
 
         return items;
     }
+
+    public const string GroupMedia = "Media and provenance";
+    public const string GroupMachines = "Templates and machines";
+    public const string GroupNetwork = "Network and isolation";
+    public const string GroupHost = "Host and hardware keys";
+
+    /// <summary>The section a preparation checklist item is shown under, in this order.</summary>
+    public static readonly IReadOnlyList<string> ChecklistGroups = [GroupMedia, GroupMachines, GroupNetwork, GroupHost];
+
+    public static bool IsVmwareNetworkCheck(string id) =>
+        id == "vmw-vmnet" || id.StartsWith("vmw-vmnet-", StringComparison.Ordinal);
+
+    public static string ChecklistGroup(string id) => id switch
+    {
+        _ when id.StartsWith("airgap-", StringComparison.Ordinal) || id.StartsWith("prep-", StringComparison.Ordinal) || id == "conn-provenance" => GroupMedia,
+        _ when IsVmwareNetworkCheck(id) => GroupNetwork,
+        "hv-switch" or "man-network" or "offline-root-airgap" => GroupNetwork,
+        "vmw-usb" or "vmw-vbs" => GroupHost,
+        _ => GroupMachines
+    };
 
     /// <summary>Formats the New-LabTemplateVm.ps1 command to create a Generation 2 reference builder VM from an ISO.</summary>
     public static string TemplateBuilderLine(
@@ -375,26 +467,28 @@ public static class LabEnvironment
     /// Interactive in-guest patching helper to run inside a reference builder VM BEFORE the N-1 patch check and Sysprep.
     /// Prompts the operator to choose (A) online Windows Update (sconfig on Server Core, Windows Update Settings on
     /// Desktop / Windows 11) or (B) offline .msu folder installation via Add-WindowsPackage -Online -NoRestart (with
-    /// SHA-256 display). Defaults to B in air-gapped environments and A otherwise. Never restarts automatically.
+    /// SHA-256 display). Air-gapped builders have only the offline path. Never restarts automatically.
     /// </summary>
     public static string GuestPatchCommands(string? updateFolder = null, bool preferOffline = false, bool isClient = false)
     {
         var updates = string.IsNullOrWhiteSpace(updateFolder) ? LabWorkspace.SystemDriveFolder + "\\Updates" : updateFolder;
-        var defaultChoice = preferOffline ? "B" : "A";
+
         var lines = new List<string>
         {
             "& {",
             "    $defaultDir = " + LabHost.Quote(updates),
             "    Write-Host 'Patch this reference builder VM before running the N-1 check and Sysprep:'",
-            "    Write-Host '  [A] Online Windows Update (sconfig Option 6 on Server Core, or Windows Update Settings on Desktop/Win11)'",
-            "    Write-Host \"  [B] Offline .msu folder via DISM Add-WindowsPackage (default folder: $defaultDir)\""
+            "    Write-Host \"  " + (preferOffline ? "" : "[B] ") + "Offline .msu folder via DISM Add-WindowsPackage (default folder: $defaultDir)\""
         };
+        if (!preferOffline)
+            lines.Add("    Write-Host '  [A] Online Windows Update (sconfig Option 6 on Server Core, or Windows Update Settings on Desktop/Win11)'");
         if (isClient)
             lines.Add("    Write-Host '  Windows 11 note: stay in Audit Mode (Ctrl+Shift+F3) and avoid updating Microsoft Store apps before Sysprep.' -ForegroundColor Cyan");
-        lines.AddRange(new[]
+        if (!preferOffline)
+            lines.AddRange(new[]
         {
-            "    $choice = Read-Host 'Choose patching method [A/B] (default: " + defaultChoice + ")'",
-            "    if ([string]::IsNullOrWhiteSpace($choice)) { $choice = '" + defaultChoice + "' }",
+            "    $choice = Read-Host 'Choose patching method [A/B] (default: A)'",
+            "    if ([string]::IsNullOrWhiteSpace($choice)) { $choice = 'A' }",
             "    switch ($choice.Trim().ToUpperInvariant()) {",
             "        'A' {",
             "            $installType = (Get-ItemProperty -LiteralPath 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion' -Name InstallationType -ErrorAction SilentlyContinue).InstallationType",
@@ -402,12 +496,15 @@ public static class LabEnvironment
             "                Write-Host 'Server Core detected. Opening sconfig (choose Option 6 to download and install updates, then reboot when prompted)...'",
             "                sconfig",
             "            } else {",
-            "                Write-Host 'Starting Windows Update scan and opening Settings -> Windows Update. Install the latest cumulative update and reboot when prompted.'",
+            "                Write-Host 'Starting Windows Update scan and opening Settings, Windows Update. Install the latest cumulative update and reboot when prompted.'",
             "                try { Start-Process -FilePath 'UsoClient.exe' -ArgumentList 'StartInteractiveScan' -ErrorAction SilentlyContinue } catch {}",
             "                Start-Process 'ms-settings:windowsupdate'",
             "            }",
             "        }",
-            "        'B' {",
+            "        'B' {"
+        });
+        lines.AddRange(new[]
+        {
             "            $dir = Read-Host \"Offline .msu folder path (Enter for $defaultDir)\"",
             "            if ([string]::IsNullOrWhiteSpace($dir)) { $dir = $defaultDir }",
             "            if (-not (Test-Path -LiteralPath $dir -PathType Container)) { throw \"Update folder not found: $dir\" }",
@@ -415,12 +512,11 @@ public static class LabEnvironment
             "            if ($msus.Count -eq 0) { throw \"No .msu files found in $dir\" }",
             "            $msus | Get-FileHash -Algorithm SHA256 | Format-Table Path, Hash -AutoSize",
             "            Add-WindowsPackage -Online -PackagePath $dir -NoRestart",
-            "            Write-Host 'Offline update(s) applied. Reboot this builder VM yourself (Restart-Computer) before running the N-1 check and Sysprep.' -ForegroundColor Green",
-            "        }",
-            "        default { throw \"Unknown choice '$choice'. Enter A (Windows Update) or B (Offline .msu folder).\" }",
-            "    }",
-            "}"
+            "            Write-Host 'Offline updates applied. Reboot this builder VM yourself (Restart-Computer) before running the N-1 check and Sysprep.' -ForegroundColor Green",
         });
+        if (!preferOffline)
+            lines.AddRange(["        }", "        default { throw 'Choose A or B.' }", "    }"]);
+        lines.Add("}");
         return string.Join("\r\n", lines);
     }
 
@@ -465,7 +561,7 @@ public static class LabEnvironment
             "    $resState = try { (Get-WindowsReservedStorageState -ErrorAction Stop).State } catch { '' }",
             "    $resStatus = if ([int]$resActive -ne 0) { 'STOP: Reserved Storage ActiveScenario is locked (Sysprep 0x800F0975). Pause Windows Update, disconnect NIC, set ReserveManager ActiveScenario=0, reboot, then run Set-WindowsReservedStorageState -State Disabled.' } elseif ([string]$resState -eq 'Enabled') { 'WARN: Reserved Storage is Enabled (run Set-WindowsReservedStorageState -State Disabled before Sysprep)' } elseif ([string]$resState -eq 'Disabled') { 'OK (Disabled)' } else { 'OK' }",
             "    $kspTest = try { certutil.exe -csptest -csp 'Microsoft Software Key Storage Provider' 2>&1 | Out-String } catch { '' }",
-            "    $pqcFound = @('ML-DSA','Composite-ML-DSA','ML-KEM','Composite-ML-KEM') | Where-Object { $kspTest -match ('(?m)^\\s*' + [regex]::Escape($_) + '\\s*$') }",
+            "    $pqcFound = @(@('ML-DSA','Composite-ML-DSA','ML-KEM','Composite-ML-KEM') | Where-Object { $kspTest -match ('(?m)^\\s*' + [regex]::Escape($_) + '\\s*$') })",
             "    $hasMlDsa = $pqcFound -contains 'ML-DSA'",
             "    $pqcLabel = if ($pqcFound.Count -gt 0) { $pqcFound -join ', ' } else { 'none detected in Software KSP' }",
             "    $lcuLabel = if ($kb) { \"$($kb.HotFixID) ($($kb.Description))\" } elseif ($cbsRollup) { $cbsRollup.Name } else { 'none listed' }",
@@ -511,6 +607,15 @@ public static class LabEnvironment
         return string.Join("\r\n", lines);
     }
 
+    // The template guide's steps. Finishing one ticks its line in the preparation checklist.
+    public const string StepReference = "Create the reference VMs";
+
+    public const string StepSysprep = "Patch, clean up and run Sysprep";
+
+    public const string StepKeep = "Finish and keep the templates";
+
+    public const string StepCheck = "Check the templates";
+
     /// <summary>
     /// Syncs completed Hyper-V preparation guide steps back into the project's EnvironmentPreparation checklist
     /// without removing any previously recorded checks or media provenance entries.
@@ -518,34 +623,42 @@ public static class LabEnvironment
     public static bool ApplyGuideOutcomes(
         LabProject project,
         string strategy,
-        bool hasClient,
+        IReadOnlyCollection<string> templateGroups,
         IReadOnlyList<(string Step, string Outcome)> outcomes,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        IReadOnlyCollection<string>? verified = null)
     {
         var toAdd = new List<string>();
         foreach (var (step, outcome) in outcomes)
         {
             if (!string.Equals(outcome, "done", StringComparison.OrdinalIgnoreCase))
                 continue;
-            if (step.Contains("Create Generation 2 reference builder VM", StringComparison.OrdinalIgnoreCase))
+            if (step.Contains(StepReference, StringComparison.Ordinal))
             {
-                toAdd.Add("hv-server-iso");
-                if (hasClient)
+                if (templateGroups.Contains(LabMedia.GroupServers))
+                    toAdd.Add("hv-server-iso");
+                if (templateGroups.Contains(LabMedia.GroupClient))
                     toAdd.Add("hv-client-iso");
             }
-            else if (step.Contains("Patch, clean up & generalize with Sysprep", StringComparison.OrdinalIgnoreCase))
+            else if (step.Contains(StepSysprep, StringComparison.Ordinal))
             {
                 toAdd.Add("hv-cleanup-sysprep");
             }
-            else if (step.Contains("Finalize & preserve reusable template", StringComparison.OrdinalIgnoreCase))
+            else if (step.Contains(StepKeep, StringComparison.Ordinal))
             {
                 toAdd.Add("hv-compact-lock");
             }
-            else if (step.Contains("Validate existing template", StringComparison.OrdinalIgnoreCase))
+            else if (step.Contains(StepCheck, StringComparison.Ordinal) && verified != null)
             {
-                toAdd.Add("hv-vhdx-validate");
-                if (hasClient)
-                    toAdd.Add("hv-client-vhdx");
+                if (strategy == StrategyExistingVhdx)
+                {
+                    if (templateGroups.Contains(LabMedia.GroupServers) && verified.Contains(LabMedia.GroupServers))
+                        toAdd.Add("hv-vhdx-validate");
+                    if (templateGroups.Contains(LabMedia.GroupClient) && verified.Contains(LabMedia.GroupClient))
+                        toAdd.Add("hv-client-vhdx");
+                }
+                if (templateGroups.Contains(LabMedia.GroupDesktop) && verified.Contains(LabMedia.GroupDesktop))
+                    toAdd.Add("hv-jump");
             }
         }
 
@@ -553,8 +666,8 @@ public static class LabEnvironment
             return false;
 
         var prep = project.EnvironmentPrep ?? new EnvironmentPreparation { MediaStrategy = strategy };
-        prep.MediaStrategy = strategy is StrategyExistingVhdx or StrategyBuildFromIso ? strategy : prep.MediaStrategy;
-        var changed = false;
+        var changed = prep.MediaStrategy != strategy && strategy is StrategyExistingVhdx or StrategyBuildFromIso;
+        if (changed) prep.MediaStrategy = strategy;
         foreach (var id in toAdd)
         {
             if (!prep.CompletedChecks.Contains(id, StringComparer.Ordinal))
@@ -591,7 +704,7 @@ public static class LabEnvironment
         if (isClient)
         {
             lines.Add("# Windows 11 note: press Ctrl+Shift+F3 at the first OOBE screen to enter Audit Mode so no user account is baked into the template.");
-            lines.Add("# If completing OOBE with a local account instead, disconnect the NIC, press Shift+F10, and run OOBE\\BYPASSNRO (or start ms-cxh:localonly on newer builds).");
+            lines.Add("# Each VM made from the template creates its own local administrator at first start.");
             lines.Add("# Avoid manually updating Microsoft Store apps before Sysprep.");
             lines.Add("# Pre-Sysprep guards: confirm BitLocker/Device Encryption is off (0x80310039) and disable Reserved Storage (0x800F0975).");
             lines.Add("if ((manage-bde.exe -status C: 2>&1 | Out-String) -notlike '*Fully Decrypted*') { throw 'BitLocker / Device Encryption is active on C: (Sysprep 0x80310039). Run manage-bde -off C: and wait until Fully Decrypted before Sysprep.' }");
@@ -609,7 +722,7 @@ public static class LabEnvironment
 
     /// <summary>
     /// Host-side commands to remove the powered-off reference builder VM (keeping the generalized VHDX),
-    /// compact unused space, print its SHA-256 for provenance, and lock it read-only for differencing-disk reuse.
+    /// compact unused space, print its SHA-256 for provenance, and lock it read-only for reuse.
     /// </summary>
     public static string FinalizeTemplateCommands(string templateVhdx, string builderVmName)
     {
@@ -650,7 +763,7 @@ public static class LabEnvironment
             "        & $row 'File format' $(if ($item.Extension -ieq '.vhdx' -and $vhd.VhdFormat -eq 'VHDX') { 'OK (VHDX)' } else { 'STOP: must be .vhdx' })",
             "        & $row 'Base disk (not differencing)' $(if ([string]::IsNullOrEmpty($vhd.ParentPath)) { \"OK ($($vhd.VhdType), $([math]::Round($vhd.FileSize/1GB,1)) GB on disk)\" } else { 'STOP: template is itself a differencing disk' })",
             "        & $row 'Not mounted on host' $(if ($null -eq $vhd.DiskNumber) { 'OK' } else { \"STOP: mounted as disk $($vhd.DiskNumber)\" })",
-            "        & $row 'Not directly attached as a VM OS disk' $(if ($owners.Count -eq 0) { 'OK (safe parent for differencing disks)' } else { \"STOP: attached to $($owners -join ', ')\" })",
+            "        & $row 'Not directly attached as a VM OS disk' $(if ($owners.Count -eq 0) { 'OK' } else { \"STOP: attached to $($owners -join ', ')\" })",
             "        & $row 'Read-only protection' $(if ($item.IsReadOnly) { 'OK: read-only' } else { 'WARN: writable; lock read-only before building lab VMs' })",
             "        & $row 'SHA-256 provenance' $hash",
             "    )",
@@ -671,7 +784,7 @@ public static class LabEnvironment
     public static string OfflineActivationCommands() => string.Join("\r\n",
     [
         "# 1. (If licensed Retail/MAK key is not yet installed; Evaluation media must be converted via DISM /Online /Set-Edition first)",
-        "#    Type your product key at the offline CA console — never store product keys in Foundry:",
+        "#    Type your product key at the offline CA console. Never store product keys in Foundry:",
         "cscript //nologo $env:windir\\System32\\slmgr.vbs /ipk <YOUR-PRODUCT-KEY>",
         "",
         "# 2. Display the Installation ID (IID) on the offline Root/Policy CA:",
@@ -707,6 +820,9 @@ public static class LabEnvironment
         if (string.IsNullOrWhiteSpace(prep.DeliveryMode))
             prep.DeliveryMode = project.EnvironmentPrep?.DeliveryMode;
         prep.DeliveryMode = LabGuideExport.NormalizeMode(prep.DeliveryMode);
+        prep.VmwareTemporaryInternet ??= project.EnvironmentPrep?.VmwareTemporaryInternet;
+        if (Connectivity(project) == ConnectivityAirGapped && prep.VmwareTemporaryInternet == true)
+            prep.VmwareTemporaryInternet = false;
         prep.CompletedChecks = (prep.CompletedChecks ?? []).Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal).ToList();
         prep.Media = (prep.Media ?? [])
             .Where(item => !string.IsNullOrWhiteSpace(item.Label) || !string.IsNullOrWhiteSpace(item.PathOrFile) || !string.IsNullOrWhiteSpace(item.Sha256))

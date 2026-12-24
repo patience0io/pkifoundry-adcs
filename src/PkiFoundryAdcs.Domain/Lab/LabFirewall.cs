@@ -20,13 +20,25 @@ public static class LabFirewall
 
     public const string Manual = "manual";
 
+    /// <summary>The person's own network gives the addresses, by DHCP or by hand. Foundry assigns none (LabAddressing).</summary>
+    public const string Own = "own";
+
     public const string QuestionPosture = "lab-firewall";
 
     /// <summary>Leave the firewall as each role's installation does.</summary>
     public const string RoleDefaults = "role-defaults";
 
-    /// <summary>Inbound closed except the ports the lab's roles need. Recorded only.</summary>
+    /// <summary>Inbound closed except the ports the lab's roles need. Outbound remains open.</summary>
     public const string DenyInbound = "deny-inbound";
+
+    /// <summary>Inbound AND outbound closed except explicit known lab endpoints per role.</summary>
+    public const string DenyInboundOutbound = "deny-inbound-outbound";
+
+    public static bool IsDenyInbound(IReadOnlyDictionary<string, string> answers) =>
+        answers.TryGetValue(QuestionPosture, out var posture) && posture is DenyInbound or DenyInboundOutbound;
+
+    public static bool IsDenyOutbound(IReadOnlyDictionary<string, string> answers) =>
+        answers.TryGetValue(QuestionPosture, out var posture) && posture == DenyInboundOutbound;
 
     public const string QuestionCaRpc = "lab-rpc-ca";
 
@@ -51,6 +63,10 @@ public static class LabFirewall
     /// <summary>The Windows default dynamic port range, from Vista onward.</summary>
     public const string DynamicRange = "49152-65535";
 
+    /// <summary>Foundry writes no firewall rules: the person chose the range by hand, or the domain was theirs already.</summary>
+    public static bool PersonOwnsRules(IReadOnlyDictionary<string, string> answers) =>
+        answers.TryGetValue(QuestionMode, out var mode) && (mode == Manual || mode == Own && LabSetup.Existing(answers));
+
     /// <summary>A domain controller is planned. A standalone hierarchy and "no AD" have none.</summary>
     public static bool HasDomainController(IReadOnlyDictionary<string, string> answers) =>
         !DesignSections.DirectorySkipped(answers);
@@ -61,7 +77,7 @@ public static class LabFirewall
     /// </summary>
     public static IReadOnlyList<LabPortGroup> Groups(IReadOnlyDictionary<string, string> answers)
     {
-        if (answers.TryGetValue(QuestionMode, out var mode) && mode == Manual)
+        if (PersonOwnsRules(answers))
             return [];
 
         var groups = new List<LabPortGroup>();
@@ -98,15 +114,55 @@ public static class LabFirewall
                 new LabPort("TCP", "135", "RPC endpoint mapper for RSAT / MMC (certsrv.msc, pkiview.msc, dsa.msc), from jump server"),
                 new LabPort("TCP", "445", "SMB / remote MMC management (Event Viewer, Computer Management, Services), from jump server")
             ]));
+        if (LabPkiAlerts.NeedsSmtpRelayHost(answers))
+        {
+            groups.Add(new LabPortGroup("smtp-relay", "PKI alert relay (SMTP01, source-restricted)",
+            [
+                new LabPort("TCP", "25", "Private internal SMTP relay on SMTP01, only from the issuing CAs and PKIJMP")
+            ]));
+        }
+        if (IsDenyOutbound(answers))
+        {
+            var outPorts = new List<LabPort>
+            {
+                new("TCP/UDP", "53, 88, 123, 389, 445, 464, 636, 3268-3269", "Outbound AD, DNS, Kerberos, LDAP and SMB, only to the lab domain controllers"),
+                new("TCP", "135, " + (StaticRpc(answers, QuestionDcRpc) ? DcRange(answers) : DynamicRange), "Outbound AD RPC, only to the lab domain controllers"),
+                new("TCP", "445, 80", "Outbound CRL/AIA publish (SMB) and verification (HTTP) only to PKIWEB and OCSP")
+            };
+            if (LabDesigner.Has(LabDesigner.PkiAlerts, answers))
+            {
+                var delivery = LabPkiAlerts.Delivery(answers);
+                if (delivery == LabPkiAlerts.Smtp2Graph)
+                {
+                    outPorts.Add(new LabPort("TCP", "25", "Outbound SMTP strictly from Issuing CAs / PKIJMP to SMTP01 IP"));
+                    outPorts.Add(new LabPort("TCP", "443", "Outbound HTTPS ONLY from SMTP01 to login.microsoftonline.com and graph.microsoft.com (never from CAs)"));
+                }
+                else if (delivery == LabPkiAlerts.DirectDelivery)
+                {
+                    outPorts.Add(new LabPort("TCP", "587 / 443", "Outbound SMTP STARTTLS or API HTTPS directly from Issuing CAs (elevated Tier 0 risk)"));
+                }
+                else if (delivery == LabPkiAlerts.PullPkijmp)
+                {
+                    outPorts.Add(new LabPort("TCP", "135, " + (StaticRpc(answers, QuestionCaRpc) ? CaPort(answers) : DynamicRange) + ", 80", "Pull-based monitoring from PKIJMP01 to online Issuing CAs / PKIWEB (zero CA alert egress; route alerts internally, and avoid direct Internet on PKIJMP01)"));
+                }
+                else
+                {
+                    outPorts.Add(new LabPort("TCP", "25", "Outbound SMTP strictly from Issuing CAs to private SMTP01 IP (zero Internet egress)"));
+                }
+            }
+            if (LabHsm.IsOn(answers))
+                outPorts.Add(new LabPort("TCP", LabHsm.Port.ToString(System.Globalization.CultureInfo.InvariantCulture), "Outbound HSM simulator strictly from online CAs to HSM01 IP"));
+            groups.Add(new LabPortGroup("outbound-allowlist", "Outbound default-deny allowlist (known lab endpoints only)", outPorts));
+        }
         return groups;
     }
 
     /// <summary>True when auto networking has a static RPC choice or a deny-inbound posture for the script to apply.</summary>
     public static bool NeedsScript(IReadOnlyDictionary<string, string> answers)
     {
-        if (answers.TryGetValue(QuestionMode, out var mode) && mode == Manual)
+        if (PersonOwnsRules(answers))
             return false;
-        var deny = answers.TryGetValue(QuestionPosture, out var posture) && posture == DenyInbound;
+        var deny = IsDenyInbound(answers);
         return deny || StaticRpc(answers, QuestionDcRpc) || StaticRpc(answers, QuestionCaRpc);
     }
 
@@ -121,7 +177,7 @@ public static class LabFirewall
     /// <summary>Why a static range or port cannot be recorded, or empty when the visible answers are usable.</summary>
     public static IReadOnlyList<string> Problems(IReadOnlyDictionary<string, string> answers)
     {
-        if (answers.TryGetValue(QuestionMode, out var mode) && mode == Manual)
+        if (PersonOwnsRules(answers))
             return [];
 
         var problems = new List<string>();

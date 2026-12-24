@@ -89,7 +89,9 @@ public static class LabAdvisor
     public const string Smime = "smime";
     public const string PostQuantum = "pqc";
     public const string CaOperations = "ca-operations";
+    public const string HsmSimulator = "hsm-simulator";
     public const string Basics = "pki-basics";
+    public const string RootCeremony = "root-ceremony";
 
     public static readonly IReadOnlyList<string> Groups =
         ["Sign-in and directory", "Network access", "Servers and services", "Signing and email", "Cryptography and operations"];
@@ -125,29 +127,35 @@ public static class LabAdvisor
             "A Secure Email certificate whose key the CA archives, and its recovery.", UseCaseSupport.Generated,
             "No mail server or mail client: you see the S/MIME certificate and recover its key, but no mail is signed or sent."),
         new(PostQuantum, "Post-quantum (ML-DSA)", Groups[4],
-            "ML-DSA signatures on a CA chain and on the certificates it issues.", UseCaseSupport.Experimental, null),
+            "One standalone CA, or a separate chain in AD when you add an enterprise use.", UseCaseSupport.Experimental, null),
         new(ForwardSecrecy, "Forward secrecy", Groups[4],
             "An ECDSA P-384 hierarchy for ECDHE. An RSA certificate can negotiate ECDHE too.", UseCaseSupport.Generated, null),
         new(CaOperations, "CA operations and hardening", Groups[4],
             "Auditing, a witnessed key ceremony, role separation, backups and Tier 0.", UseCaseSupport.Generated,
-            "A lab key is held in software or a virtual TPM, not in an HSM."),
+            "A lab key is held in software or a virtual TPM, not in an HSM. Add the HSM simulator to keep the classical CA keys in a simulated HSM."),
+        new(HsmSimulator, "HSM simulator", Groups[4],
+            "Keep classical CA keys in a simulated HSM. ML-DSA CA keys stay in software.", UseCaseSupport.Experimental,
+            "The simulator is software with no physical protection, so the lab scores its keys as software. You download it from Utimaco's support portal, which needs an account. Utimaco's Windows key storage provider holds no ML-DSA keys, so ML-DSA CA keys stay in software."),
         new(Basics, "Issue certificates by hand", Groups[4],
-            "One standalone CA with no Active Directory: submit, issue and read a request.", UseCaseSupport.Generated, null)
+            "One standalone CA with no Active Directory: submit, issue and read a request.", UseCaseSupport.Generated, null),
+        new(RootCeremony, "Rehearse a root key ceremony", Groups[4],
+            "One offline root, from charter to closeout, alone or with a team.", UseCaseSupport.Generated,
+            "The rehearsal root signs a sample request, not a real issuing CA, and publishes its CRL nowhere.")
     ];
 
     /// <summary>Use cases that need an enterprise CA in Active Directory: templates, auto-enrollment and NTAuth.</summary>
     private static readonly HashSet<string> NeedsDirectory =
-        [DcCertificates, SmartCardLogon, HelloForBusiness, NetworkAccess, NetworkDevices, LegacyDevices, ServerTls, ForwardSecrecy, EnrollmentWeb, CodeSigning, Smime, CaOperations];
+        [DcCertificates, SmartCardLogon, HelloForBusiness, NetworkAccess, NetworkDevices, LegacyDevices, ServerTls, ForwardSecrecy, EnrollmentWeb, CodeSigning, Smime, CaOperations, HsmSimulator];
 
-    /// <summary>Domain controller certificates (ADWS), SCEP, and older devices. ECDSA does not serve them.</summary>
-    private static bool NeedsRsa(string id) => id is DcCertificates or HelloForBusiness or NetworkDevices or LegacyDevices;
+    /// <summary>Foundry retains RSA for directory, certificate sign-in and device compatibility.</summary>
+    private static bool NeedsRsa(string id) => id is DcCertificates or HelloForBusiness or SmartCardLogon or NetworkAccess or NetworkDevices or LegacyDevices;
 
     /// <summary>Internal web, Remote Desktop, and forward secrecy. They ask for an ECDSA P-384 hierarchy.</summary>
     private static bool WantsEcc(string id) => id is ServerTls or ForwardSecrecy;
 
     /// <summary>Post-quantum, with only code signing, issuing by hand, or CA operations beside it. No classical hierarchy.</summary>
     private static bool PostQuantumAlone(IReadOnlyList<string> chosen) =>
-        chosen.Contains(PostQuantum) && chosen.All(id => id is PostQuantum or CodeSigning or Basics or CaOperations);
+        chosen.Contains(PostQuantum) && chosen.All(id => id is PostQuantum or CodeSigning or Basics or CaOperations or RootCeremony);
 
     /// <summary>Sign-in, smart card, KDC, S/MIME, NPS and server TLS. They say so when every hierarchy is ML-DSA.</summary>
     public static readonly IReadOnlyList<string> NeedsClassicalChain =
@@ -170,7 +178,7 @@ public static class LabAdvisor
 
     public static LabUseCase UseCase(string id) => UseCases.Single(item => item.Id == id);
 
-    /// <summary>Whether the chosen uses light the RSA card: ADWS, SCEP, or older devices.</summary>
+    /// <summary>Whether the chosen uses light the RSA card.</summary>
     public static bool LightsRsa(IEnumerable<string> useCases) => useCases.Any(NeedsRsa);
 
     /// <summary>Whether the chosen uses light the ECDSA card: internal web, Remote Desktop, or forward secrecy.</summary>
@@ -231,6 +239,10 @@ public static class LabAdvisor
             on.Add(LabDesigner.CodeSigning);
         if (useCases.Contains(CaOperations))
             on.AddRange(Operations);
+        if (useCases.Contains(RootCeremony))
+            on.AddRange([LabDesigner.KeyCeremony, LabDesigner.Backup]);
+        if (useCases.Contains(HsmSimulator) && !useCases.Contains(CaOperations))
+            on.Add(LabDesigner.HsmSimulator);
         return LabDesigner.Capabilities.Select(item => item.Id).Where(on.Contains).ToList();
     }
 
@@ -272,20 +284,20 @@ public static class LabAdvisor
                 notes.Add(new(AdviceKind.Practice, "Standard 2-tier keeps the root offline and issues from one enterprise CA, the usual AD CS shape. A one-tier enterprise root also works for a small lab; choose Custom hierarchy for it."));
             }
         }
-        else if (Has(Basics))
+        else if (Has(RootCeremony))
+        {
+            architecture = LabPresets.Ceremony;
+            architectureWhy = "a ceremony rehearsal needs one offline root and nothing else";
+            notes.Add(new(AdviceKind.Practice, "One offline machine is enough to rehearse the people and the procedure: charter, root key, signing, CRL, backup and closeout. The key is destroyed at the end and is never trusted anywhere."));
+        }
+        else
         {
             architecture = LabPresets.SingleTier;
             architectureWhy = "issuing by hand needs no Active Directory";
             notes.Add(new(AdviceKind.Convenience, "Issuing by hand needs no Active Directory, so Single-tier is one online standalone root: the smallest lab. A production root stays offline."));
         }
-        else
-        {
-            architecture = LabPresets.Standard;
-            architectureWhy = "a two-tier enterprise lab shows ML-DSA through a whole chain and through enrollment";
-            notes.Add(new(AdviceKind.Convenience, "Standard 2-tier shows ML-DSA on a root, an issuing CA and the certificates the domain enrolls for. Single-tier is the one-machine alternative."));
-        }
 
-        // Cryptography. ECDSA P-384 unless ADWS, SCEP, or older devices need RSA. Web and forward secrecy
+        // Cryptography. Keep RSA for directory, sign-in and device compatibility. Web and forward secrecy
         // add an ECDSA hierarchy beside that RSA one. Post-quantum adds ML-DSA beside the classical hierarchy.
         // Catalog order makes ML-DSA hierarchy 2 and ECDSA hierarchy 3 when both are extras.
         string crypto;
@@ -296,21 +308,32 @@ public static class LabAdvisor
         {
             crypto = "pqc";
             cryptoWhy = "you chose post-quantum experimentation";
-            notes.Add(new(AdviceKind.Experimental, "ML-DSA in AD CS is a pilot. Every CA needs Windows Server 2025 with the 2026-05 update (" + LabTransfer.MlDsaUpdate
+            if (architecture is LabPresets.SingleTier or LabPresets.Ceremony)
+                notes.Add(new(AdviceKind.Experimental, architecture == LabPresets.Ceremony
+                    ? "Use Windows Server 2025 with " + LabTransfer.MlDsaUpdate + " or later for an ML-DSA root. The sample request it signs has an ECDSA key."
+                    : "Use Windows Server 2025 with " + LabTransfer.MlDsaUpdate
+                    + " or later. Issue a test certificate with an ECDSA P-256 public key and inspect its ML-DSA issuer signature. No domain, extra client or template enrollment is needed."));
+            else notes.Add(new(AdviceKind.Experimental, "ML-DSA in AD CS is a pilot. Every CA needs Windows Server 2025 with the 2026-05 update (" + LabTransfer.MlDsaUpdate
                 + "), and enrolling clients need Windows 11 24H2 or 25H2 with the 2025-10 update (KB5067036) or later. Microsoft documents ML-DSA certificates for signing, such as code signing, and for TLS; Windows sign-in over an ML-DSA chain is not documented, and other TLS clients may not accept one."));
+        }
+        else if (architecture == LabPresets.Ceremony)
+        {
+            crypto = "rsa";
+            cryptoWhy = "RSA 4096 is the usual root key";
+            notes.Add(new(AdviceKind.Practice, "Rehearse with the algorithm and key protection you intend for production. RSA 4096 in software is only the starting point."));
         }
         else if (rsaUses.Count > 0)
         {
             crypto = "rsa";
-            cryptoWhy = "ADWS, SCEP, or older devices need RSA";
-            notes.Add(new(AdviceKind.Requirement, Titles(rsaUses) + (rsaUses.Count == 1 ? " needs" : " need")
-                + " RSA: domain controller certificates for ADWS, SCEP, and older devices that cannot validate ECDSA."));
+            cryptoWhy = "Foundry favors RSA for " + Titles(rsaUses);
+            notes.Add(new(AdviceKind.Practice, "Foundry recommends an RSA path for " + Titles(rsaUses)
+                + ". Test the certificate chain and actual operation on representative clients."));
         }
         else
         {
             crypto = "ecc";
             cryptoWhy = "ECDSA P-384 is the classical hierarchy when nothing needs RSA";
-            notes.Add(new(AdviceKind.Practice, "ECDSA P-384 with SHA-384 is the classical hierarchy. Nothing chosen needs RSA for ADWS, SCEP, or older devices."));
+            notes.Add(new(AdviceKind.Practice, "ECDSA P-384 with SHA-384 is the classical hierarchy. The selected uses have no RSA preference."));
         }
 
         var parallel = LabHierarchies.FamilyOrder.Where(id => id != crypto && id switch
@@ -331,7 +354,7 @@ public static class LabAdvisor
             notes.Add(new(AdviceKind.Practice, "Internal web and Remote Desktop use ECDSA P-384 and SHA-384."));
         if (parallel.Contains("pqc"))
         {
-            var hosts = parallel.Count == 1 ? " The lab adds LAB-ROOTCA02 and LAB-ISSCA02 for it." : "";
+            var hosts = " The lab adds LAB-ROOTCA02 and LAB-ISSCA02 for it.";
             notes.Add(new(AdviceKind.Practice, "Post-quantum adds a separate ML-DSA issuing CA beside the classical one." + hosts + " Sign-in stays classical."));
             notes.Add(new(AdviceKind.Experimental, "The ML-DSA CAs need Windows Server 2025 with the 2026-05 update (" + LabTransfer.MlDsaUpdate
                 + "), and a client needs a current Windows 11 update to build the chain. The lab tests code signing over it; TLS over an ML-DSA chain is not tested."));
@@ -373,7 +396,7 @@ public static class LabAdvisor
                 + (Has(ServerTls) ? "" : " It does not add the IIS server.")));
         if (Has(Smime))
         {
-            notes.Add(new(AdviceKind.Requirement, "S/MIME adds a test user, patient0, with a mail address, a Key Recovery Agent, and a Secure Email template that requires key archival. You enroll on LAB-CL01 and recover the key on the CA."));
+            notes.Add(new(AdviceKind.Requirement, "S/MIME adds a test user, labuser, with a mail address, a Key Recovery Agent, and a Secure Email template that requires key archival. You enroll on LAB-CL01 and recover the key on the CA."));
             notes.Add(new(AdviceKind.Practice, "Archive encryption keys only. Keep the Key Recovery Agent certificate long-lived, and keep its old keys after renewal: an archived key can only be recovered with the KRA key it was encrypted to."));
         }
         if (Has(NetworkAccess))
@@ -382,6 +405,14 @@ public static class LabAdvisor
             notes.Add(new(AdviceKind.NotGenerated, "This version installs every lab server the same way, so NPS brings the Desktop Experience to the CAs too. The Hardened checklist shows Server Core as open; choose Server Core and turn NPS off to close it."));
         if (Has(NetworkDevices))
             notes.Add(new(AdviceKind.Requirement, "Network devices enroll over SCEP, so the lab adds NDES on LAB-NDES01."));
+        if (Has(HsmSimulator) && architecture == LabPresets.Hardened)
+            notes.Add(new(AdviceKind.NotGenerated, "Hardened requires keys generated in a real device. Use a separate Standard lab for simulator practice."));
+        else if (Has(HsmSimulator))
+        {
+            notes.Add(new(AdviceKind.Requirement, "The HSM simulator adds LAB-HSM01 running Utimaco's SecurityServer simulator. The online CAs connect to it through the Utimaco CryptoServer Key Storage Provider; an offline root gets its own simulator so it stays off the network."));
+            if (Has(PostQuantum))
+                notes.Add(new(AdviceKind.Experimental, "Utimaco's Windows key storage provider holds RSA and ECDSA keys, not ML-DSA. The ML-DSA CA keys stay in the Microsoft Software Key Storage Provider, and a test step makes ML-DSA keys in the Quantum Protect simulator over PKCS#11 instead."));
+        }
         if (Has(LegacyDevices))
             notes.Add(new(AdviceKind.Requirement, "Legacy IoT and network appliances need RSA: those devices cannot validate ECDSA. This does not add NDES. Network devices (SCEP) still does."));
         if (Has(EnrollmentWeb))
@@ -440,15 +471,6 @@ public static class LabAdvisor
         // After the primary family is set, so the extra list does not drop the family that is about to become primary.
         var parallel = recommendation.Parallel ?? [];
         return LabDesigner.SetParallel(catalog, result, parallel.Count > 0, parallel);
-    }
-
-    /// <summary>Forgets the use cases, for a design the person makes by hand. Nothing else changes.</summary>
-    public static Dictionary<string, string> Forget(Catalog catalog, IReadOnlyDictionary<string, string> answers)
-    {
-        var result = new Dictionary<string, string>(answers, StringComparer.Ordinal);
-        result.Remove(Question);
-        result.Remove(LabScenarios.Question);
-        return LabDesigner.Resolve(catalog, result);
     }
 
     /// <summary>Where the design differs from what its use cases recommend, and why the recommendation was made.</summary>

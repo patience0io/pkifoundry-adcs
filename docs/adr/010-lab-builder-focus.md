@@ -1,6 +1,6 @@
 # ADR 010: The product is a lab builder
 
-Status: Accepted. Supersedes ADR 001 and ADR 005. Narrows ADR 003 and ADR 006. The start screen of four lab cards is replaced by the lab designer in [ADR 011](011-lab-designer.md).
+Status: Accepted. Supersedes ADR 001 and ADR 005. Narrows ADR 003 and ADR 006. The start screen of four lab cards is replaced by the lab designer in [ADR 011](011-lab-designer.md). [ADR 037](037-production-preparation.md) adds preparing for production, without deploying it.
 
 Through 0.4.0 the start page offered four goals: assess an existing PKI, design a new PKI, build from a design, and build a lab. Only the lab was finished. The other three were an assessment loop with a CA summary script, findings, a GenAI prompt and decisions, plus two goals marked coming soon. They added a page before every lab, a goal field and branches throughout the code, and wording that described a product the app was not.
 

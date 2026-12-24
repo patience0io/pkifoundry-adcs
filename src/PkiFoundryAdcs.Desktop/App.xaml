@@ -127,6 +127,54 @@
       <Setter Property="Foreground" Value="#0F5C5A" />
       <Setter Property="BorderBrush" Value="#99C5C3" />
     </Style>
+    <!-- The round notes button. Tag is the count on its badge. A thicker amber edge means an issue is open. -->
+    <Style x:Key="NotesToggle" TargetType="ToggleButton">
+      <Setter Property="Width" Value="34" />
+      <Setter Property="Height" Value="34" />
+      <Setter Property="Background" Value="#EEF6F6" />
+      <Setter Property="BorderBrush" Value="#99C5C3" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ToggleButton">
+            <Grid>
+              <Border x:Name="Round" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                      BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="17">
+                <Path x:Name="Bubble" Fill="#0F5C5A" Width="16" Height="15" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
+                      Data="M2,3.5 C2,2.1 3.1,1 4.5,1 H11.5 C12.9,1 14,2.1 14,3.5 V9 C14,10.4 12.9,11.5 11.5,11.5 H7.2 L4.2,14.2 C3.9,14.5 3.4,14.3 3.4,13.9 V11.5 H4.5 C3.1,11.5 2,10.4 2,9 Z" />
+              </Border>
+              <Border x:Name="Badge" Background="#347A78" CornerRadius="8" Height="16" MinWidth="16" Padding="4,0" Margin="0,-3,-5,0"
+                      HorizontalAlignment="Right" VerticalAlignment="Top">
+                <TextBlock Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Foreground="White" FontSize="10" FontWeight="SemiBold"
+                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Border>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="Tag" Value="{x:Null}">
+                <Setter TargetName="Badge" Property="Visibility" Value="Collapsed" />
+              </Trigger>
+              <Trigger Property="BorderThickness" Value="2">
+                <Setter TargetName="Badge" Property="Background" Value="#F59E0B" />
+                <Setter TargetName="Round" Property="BorderBrush" Value="#F59E0B" />
+              </Trigger>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Round" Property="Background" Value="#DCEEEA" />
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Round" Property="Background" Value="#DCEEEA" />
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Round" Property="Background" Value="#347A78" />
+                <Setter TargetName="Round" Property="BorderBrush" Value="#2A6361" />
+                <Setter TargetName="Bubble" Property="Fill" Value="White" />
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <Style x:Key="ChipButtonMuted" TargetType="Button" BasedOn="{StaticResource ChipButton}">
       <Setter Property="Background" Value="#F8FAFC" />
       <Setter Property="Foreground" Value="#64748B" />
@@ -163,6 +211,40 @@
               </Trigger>
               <Trigger Property="IsPressed" Value="True">
                 <Setter TargetName="Row" Property="Background" Value="#E6F1F0" />
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="DesignerHelp" TargetType="Button">
+      <Setter Property="Width" Value="26" />
+      <Setter Property="Height" Value="26" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="HorizontalAlignment" Value="Right" />
+      <Setter Property="VerticalAlignment" Value="Top" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Grid Background="Transparent">
+              <Border x:Name="Disc" Width="18" Height="18" CornerRadius="9"
+                      BorderThickness="1" BorderBrush="#9EBEBD" Background="#F4FAF9">
+                <TextBlock x:Name="Question" Text="?" Foreground="#256C6A" FontSize="12" FontWeight="SemiBold"
+                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+              </Border>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Disc" Property="Background" Value="#347A78" />
+                <Setter TargetName="Question" Property="Foreground" Value="White" />
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Disc" Property="BorderBrush" Value="#0F5C5A" />
+                <Setter TargetName="Disc" Property="BorderThickness" Value="2" />
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Disc" Property="Background" Value="#0F5C5A" />
+                <Setter TargetName="Question" Property="Foreground" Value="White" />
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -476,6 +558,84 @@
               </Trigger>
               <Trigger Property="IsEnabled" Value="False">
                 <Setter TargetName="RootGrid" Property="Opacity" Value="0.5" />
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <!-- A small chevron in place of the stock Windows circle, on every expander. -->
+    <Style TargetType="Expander">
+      <Setter Property="Foreground" Value="{StaticResource Ink}" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Stretch" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Expander">
+            <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" SnapsToDevicePixels="True">
+              <DockPanel>
+                <ToggleButton x:Name="HeaderSite" DockPanel.Dock="Top" Margin="1" MinHeight="24" Padding="{TemplateBinding Padding}"
+                              Content="{TemplateBinding Header}" ContentTemplate="{TemplateBinding HeaderTemplate}"
+                              Foreground="{TemplateBinding Foreground}" FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}"
+                              FontWeight="{TemplateBinding FontWeight}" FontStyle="{TemplateBinding FontStyle}"
+                              IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                  <ToggleButton.FocusVisualStyle>
+                    <Style>
+                      <Setter Property="Control.Template">
+                        <Setter.Value>
+                          <ControlTemplate>
+                            <Rectangle Margin="-1" RadiusX="5" RadiusY="5" Stroke="#347A78" StrokeThickness="1.5" StrokeDashArray="2 1" />
+                          </ControlTemplate>
+                        </Setter.Value>
+                      </Setter>
+                    </Style>
+                  </ToggleButton.FocusVisualStyle>
+                  <ToggleButton.Template>
+                    <ControlTemplate TargetType="ToggleButton">
+                      <Border Background="Transparent" Padding="{TemplateBinding Padding}">
+                        <Grid>
+                          <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="20" />
+                            <ColumnDefinition Width="*" />
+                          </Grid.ColumnDefinitions>
+                          <Path x:Name="Chevron" Data="M 0,0 L 4,4 L 0,8" Width="5" Height="9" Stretch="None" Stroke="{StaticResource Muted}" StrokeThickness="1.6"
+                                StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.4,0.45">
+                            <Path.RenderTransform>
+                              <RotateTransform Angle="0" />
+                            </Path.RenderTransform>
+                          </Path>
+                          <ContentPresenter Grid.Column="1" Margin="4,0,0,0" HorizontalAlignment="Stretch" VerticalAlignment="Center" RecognizesAccessKey="True" />
+                        </Grid>
+                      </Border>
+                      <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True">
+                          <Setter TargetName="Chevron" Property="RenderTransform">
+                            <Setter.Value>
+                              <RotateTransform Angle="90" />
+                            </Setter.Value>
+                          </Setter>
+                        </Trigger>
+                        <Trigger Property="IsMouseOver" Value="True">
+                          <Setter TargetName="Chevron" Property="Stroke" Value="#0F766E" />
+                        </Trigger>
+                      </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                  </ToggleButton.Template>
+                </ToggleButton>
+                <ContentPresenter x:Name="ExpandSite" Focusable="False" Visibility="Collapsed" Margin="{TemplateBinding Padding}"
+                                  HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+              </DockPanel>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsExpanded" Value="True">
+                <Setter TargetName="ExpandSite" Property="Visibility" Value="Visible" />
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Opacity" Value="0.56" />
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>

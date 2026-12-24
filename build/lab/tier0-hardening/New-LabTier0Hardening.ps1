@@ -7,15 +7,15 @@ This script follows that with one GPO. It does not import Microsoft's GPO backup
 Active Directory Tier Model module. The Tier 0 admin created by the baseline stays in Domain Admins and
 Enterprise Admins, so this lab can still install an enterprise CA.
 
-1. Save this file in D:\PkiFoundry on the domain controller, next to lab-directory.target.json from the baseline step.
+1. Save this file in C:\PkiFoundry on the domain controller, next to lab-directory.target.json from the baseline step.
 2. Compare the file hash with the one PKI Foundry for AD CS shows for this script:
 
-   Get-FileHash D:\PkiFoundry\New-LabTier0Hardening.ps1 -Algorithm SHA256
+   Get-FileHash C:\PkiFoundry\New-LabTier0Hardening.ps1 -Algorithm SHA256
 
 3. Open Windows PowerShell as an administrator, in the domain, and run:
 
-   Set-Location D:\PkiFoundry
-   .\New-LabTier0Hardening.ps1 -Lab -TargetPath D:\PkiFoundry\lab-directory.target.json
+   Set-Location C:\PkiFoundry
+   .\New-LabTier0Hardening.ps1 -Lab -TargetPath C:\PkiFoundry\lab-directory.target.json
 
 4. On a domain controller, run gpupdate /force and then auditpol /get /category:* to see the audit settings.
    This script does not restart the computer.

@@ -43,8 +43,29 @@ public sealed class Observation
     /// <summary>For a readiness file, whether the server was joined to a domain. Copied from the file.</summary>
     public bool? DomainJoined { get; set; }
 
+    /// <summary>For a readiness file, the domain the server was in. Copied from the file. Null for a workgroup or an older row.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Domain { get; set; }
+
+    /// <summary>For a readiness file, the IPv4 addresses the server reported. Copied from the file. Null for an older row.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Ipv4 { get; set; }
+
     /// <summary>For a readiness file from script version 3 or later, "Server" or "Server Core". Copied from the file.</summary>
     public string? InstallationType { get; set; }
+
+    /// <summary>
+    /// For a readiness file from script version 3 (module version 5) or later, the key providers Windows had registered:
+    /// each CSP and KSP name. Copied from the file, so the Key storage step can skip a check readiness already made.
+    /// Null for an older file.
+    /// </summary>
+    public List<string>? KeyProviders { get; set; }
+
+    /// <summary>For a readiness file that lists key providers, what the TPM holds. Null when Windows had no TPM provider or the file is older.</summary>
+    public TpmFacts? Tpm { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public KeyReadinessSnapshot? KeyReadiness { get; set; }
 
     /// <summary>For a directory check, whether OU=Tier0 and the Tier 0 admin were both found. Null when it did not look.</summary>
     public bool? Tier0Present { get; set; }
@@ -87,6 +108,39 @@ public sealed class ServerFacts
 
     /// <summary>CNG post-quantum algorithms detected in Microsoft Software Key Storage Provider (e.g. ML-DSA, Composite-ML-DSA). Script version 4 and later; null before.</summary>
     public IReadOnlyList<string>? PqcAlgorithms { get; init; }
+
+    /// <summary>The CSPs and KSPs Windows has registered, read from the registry. Module version 5 and later; null before.</summary>
+    public IReadOnlyList<KeyProviderFact>? KeyProviders { get; init; }
+
+    /// <summary>What the TPM holds, through the Microsoft Platform Crypto Provider. Null when that provider is not registered.</summary>
+    public TpmFacts? Tpm { get; init; }
+
+    public KeyCapabilities? Capabilities { get; init; }
+}
+
+/// <summary>One registered key provider: its name, "csp" (CryptoAPI) or "ksp" (CNG), and a CSP's provider type.</summary>
+public sealed class KeyProviderFact
+{
+    public required string Name { get; init; }
+
+    public required string Api { get; init; }
+
+    public int? Type { get; init; }
+
+    public string? Version { get; init; }
+}
+
+/// <summary>
+/// What the TPM reported through certutil -csptest: whether it answered, the largest RSA key, and the ECDSA curves
+/// (nistP256, nistP384). A Hyper-V or physical TPM 2.0 usually holds RSA up to 2048 bits.
+/// </summary>
+public sealed class TpmFacts
+{
+    public required bool Available { get; init; }
+
+    public int? RsaMaxBits { get; init; }
+
+    public IReadOnlyList<string>? EccCurves { get; init; }
 }
 
 public sealed class ServerReadinessDocument
@@ -341,18 +395,18 @@ public static class DirectoryTarget
             "Run these yourself. Foundry does not run them.",
             "Before you run a copied script on a server, compare Get-FileHash <file> -Algorithm SHA256 with the hash Foundry shows for that copy.",
             "",
-            "1. Save Get-LabServerReadiness.ps1 in " + workDir + " and run it with -IntendedRole domain-controller -OutputPath " + workDir + "\\server-readiness-$env:COMPUTERNAME.json",
-            "2. Save New-LabDirectory.ps1 and this target file in " + workDir + ", then run New-LabDirectory.ps1 -Lab -TargetPath " + workDir + "\\lab-directory.target.json",
+            "1. Save Get-LabServerReadiness.ps1 in " + workDir + " and run it with -IntendedRole domain-controller -OutputPath (Join-Path " + LabHost.Quote(workDir) + " (\"server-readiness-$env:COMPUTERNAME.json\"))",
+            "2. Save New-LabDirectory.ps1 and this target file in " + workDir + ", then run New-LabDirectory.ps1 -Lab -TargetPath " + LabHost.PathArg(Path.Combine(workDir, "lab-directory.target.json")),
             "3. Reboot the lab machine yourself, then sign in to the new forest."
         };
         if (document.Options.Contains(OptionTier0, StringComparer.Ordinal))
         {
-            lines.Add("4. From " + workDir + ", run New-LabTier0Baseline.ps1 -Lab -TargetPath " + workDir + "\\lab-directory.target.json");
-            lines.Add("5. From " + workDir + ", run Get-LabDirectoryCheck.ps1 -Lab -TargetPath " + workDir + "\\lab-directory.target.json -OutputPath " + workDir + "\\directory-check.json");
+            lines.Add("4. From " + workDir + ", run New-LabTier0Baseline.ps1 -Lab -TargetPath " + LabHost.PathArg(Path.Combine(workDir, "lab-directory.target.json")));
+            lines.Add("5. From " + workDir + ", run Get-LabDirectoryCheck.ps1 -Lab -TargetPath " + LabHost.PathArg(Path.Combine(workDir, "lab-directory.target.json")) + " -OutputPath " + LabHost.PathArg(Path.Combine(workDir, "directory-check.json")));
         }
         else
         {
-            lines.Add("4. From " + workDir + ", run Get-LabDirectoryCheck.ps1 -Lab -TargetPath " + workDir + "\\lab-directory.target.json -OutputPath " + workDir + "\\directory-check.json");
+            lines.Add("4. From " + workDir + ", run Get-LabDirectoryCheck.ps1 -Lab -TargetPath " + LabHost.PathArg(Path.Combine(workDir, "lab-directory.target.json")) + " -OutputPath " + LabHost.PathArg(Path.Combine(workDir, "directory-check.json")));
         }
 
         lines.Add("");
@@ -384,11 +438,52 @@ public static class ObservationStore
     /// <summary>An import that has not been replaced. A replaced row keeps the blockers it had.</summary>
     public static bool IsCurrent(Observation observation) => observation.SupersededAt is null;
 
+    /// <summary>
+    /// The readiness file that belongs to one server, from <paramref name="observations"/> (the caller decides whether
+    /// replaced rows count). A file belongs to the server whose name it reports. A file whose name matches no server
+    /// with its role, such as one read before the computer was renamed, goes to a server of that role that has no file
+    /// of its own, in inventory order. A lab with two root CAs or two issuing CAs keeps each server's file apart.
+    /// </summary>
+    public static Observation? ReadinessFor(IEnumerable<Observation> observations, LabMachine machine, IEnumerable<LabMachine> machines)
+    {
+        if (machine.ReadinessRole is null)
+            return null;
+        var rows = observations
+            .Where(item => item.ModuleId == ReadinessModule && string.Equals(item.Role, machine.ReadinessRole, StringComparison.Ordinal))
+            .ToList();
+        var exact = rows.LastOrDefault(item => SameHost(item.Host, machine.Name));
+        if (exact is not null)
+            return exact;
+
+        var peers = machines.Where(item => string.Equals(item.ReadinessRole, machine.ReadinessRole, StringComparison.Ordinal)).ToList();
+        var waiting = peers.Where(peer => !rows.Any(item => SameHost(item.Host, peer.Name))).ToList();
+        var index = waiting.FindIndex(peer => string.Equals(peer.Key, machine.Key, StringComparison.Ordinal));
+        var strays = rows.Where(item => !peers.Any(peer => SameHost(item.Host, peer.Name))).ToList();
+        var hosts = strays.Select(item => (item.Host ?? "").Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (index < 0 || index >= hosts.Count)
+            return null;
+        return strays.LastOrDefault(item => string.Equals((item.Host ?? "").Trim(), hosts[index], StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>The readiness file for one server, counting only rows that have not been replaced.</summary>
+    public static Observation? CurrentReadinessFor(LabProject project, LabMachine machine, IEnumerable<LabMachine> machines) =>
+        ReadinessFor(project.Observations.Where(IsCurrent), machine, machines);
+
+    // A role-only match is useful for naming suggestions, never for rejecting another machine's key.
+    public static Observation? ExactReadinessFor(LabProject project, LabMachine machine) =>
+        project.Observations.LastOrDefault(row => IsCurrent(row) && row.ModuleId == ReadinessModule
+            && row.Role == machine.ReadinessRole && SameHost(row.Host, machine.Name));
+
+    private static bool SameHost(string? host, string name) =>
+        string.Equals((host ?? "").Trim(), name, StringComparison.OrdinalIgnoreCase);
+
     public static string Describe(Observation observation)
     {
         if (observation.ModuleId == DirectoryCheckModule)
             return "The directory check";
         var host = string.IsNullOrWhiteSpace(observation.Host) ? "A server" : observation.Host;
+        if (observation.ModuleId == KeyReadiness.HostModule)
+            return host + " · host for " + observation.KeyReadiness?.Capabilities?.GuestName;
         var role = RoleLabel(observation.Role);
         return role.Length == 0 ? host : host + " (" + role + ")";
     }
@@ -403,8 +498,10 @@ public static class ObservationStore
             var errors = ValidateReadiness(readiness.Value);
             if (errors.Count > 0)
                 return ParseResult<string>.Fail(errors);
+            if (readiness.Value.IntendedRole == KeyReadiness.HostRole)
+                return ParseResult<string>.Ok(FormatReadiness(readiness.Value));
             return ParseResult<string>.Ok(FormatReadiness(readiness.Value)
-                + FormatAssessment(WithPlan(ObservationEvaluator.Readiness(readiness.Value, ReadinessContext.For(project, readiness.Value)), readiness.Value, plan), readiness.Value.Synthetic));
+                + FormatAssessment(WithPlan(ObservationEvaluator.Readiness(readiness.Value, ReadinessContext.For(project, readiness.Value)), readiness.Value, plan, project), readiness.Value.Synthetic));
         }
 
         var check = DocumentReader.Read<DirectoryCheckDocument>(json, DirectoryCheckDocument.Version);
@@ -436,7 +533,7 @@ public static class ObservationStore
             if (errors.Count > 0)
                 return errors;
             if (!string.Equals(moduleId, "lab-server-readiness", StringComparison.Ordinal))
-                return ["Import that file on the server readiness step."];
+                return ["Import that file on Read the servers."];
             var description = string.IsNullOrWhiteSpace(note) ? null : note.Trim();
             if (description is { Length: > 80 })
                 return ["The description needs to be 80 characters or fewer."];
@@ -463,7 +560,9 @@ public static class ObservationStore
         string? note,
         DateTimeOffset now)
     {
-        var folder = ProjectArtifacts.Folder(project, projectFilePath, ReadinessModule);
+        var hostCheck = document.IntendedRole == KeyReadiness.HostRole;
+        var module = hostCheck ? KeyReadiness.HostModule : ReadinessModule;
+        var folder = ProjectArtifacts.Folder(project, projectFilePath, module);
         if (folder is null)
             return ["The lab file has no folder."];
 
@@ -472,23 +571,33 @@ public static class ObservationStore
             host = document.Collector.ComputerName;
         host = (host ?? "").Trim();
         var role = document.IntendedRole;
-        var fileName = ReadinessFileName(host, role);
-        Directory.CreateDirectory(folder);
-        var relative = ProjectArtifacts.RelativeFolder(project, projectFilePath, ReadinessModule) + "/" + fileName;
+        var guest = document.Server?.Capabilities?.GuestName;
+        var fileName = ReadinessFileName(host, guest == null ? role : role + "-" + guest);
+        var relative = ProjectArtifacts.RelativeFolder(project, projectFilePath, module) + "/" + fileName;
         var hash = Hashing.TextSha256(json);
-        var previous = project.Observations.FirstOrDefault(item =>
-            item.ModuleId == ReadinessModule
+        var existing = project.Observations.Where(item =>
+            item.ModuleId == module
             && IsCurrent(item)
             && string.Equals(item.Host, host, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(item.Role, role, StringComparison.Ordinal));
-        var assessment = WithPlan(
+            && string.Equals(item.Role, role, StringComparison.Ordinal)
+            && string.Equals(item.KeyReadiness?.Capabilities?.GuestName, guest, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (existing.Length > 1)
+            return ["Resolve conflicting observations for this target before importing."];
+        var previous = existing.SingleOrDefault();
+        if ((project.Hardened != null && CaPreflight.Applies(project) || hostCheck) && previous != null && previous.Sha256 != hash
+            && previous.ObservedAt >= document.ObservedAt)
+            return ["A current observation has the same or a later collection time. Collect a fresh file for this target."];
+        Directory.CreateDirectory(folder);
+        var assessment = hostCheck ? new ObservationAssessment([],
+            [document.Server!.Capabilities!.HostSummary(), "Host visibility does not establish guest or CertSvc access."]) : WithPlan(
             ObservationEvaluator.Readiness(document, ReadinessContext.For(project, document)),
             document,
-            LabInventory.Plan(project));
+            LabInventory.Plan(project),
+            project);
         var fresh = new Observation
         {
             SchemaVersion = ServerReadinessDocument.Version,
-            ModuleId = ReadinessModule,
+            ModuleId = module,
             RelativePath = relative,
             ObservedAt = document.ObservedAt,
             Host = host,
@@ -499,7 +608,12 @@ public static class ObservationStore
             Sha256 = hash,
             OnNetwork = document.Server is { } facts ? facts.Ipv4.Count > 0 : null,
             DomainJoined = document.Server?.PartOfDomain,
+            Domain = document.Server is { PartOfDomain: true } member ? member.Domain : null,
+            Ipv4 = document.Server?.Ipv4.ToList(),
             InstallationType = document.Server?.InstallationType,
+            KeyProviders = document.Server?.KeyProviders?.Select(item => item.Name).ToList(),
+            Tpm = document.Server?.Tpm,
+            KeyReadiness = KeyReadiness.Capture(project, document),
             Blockers = assessment.Blockers.ToList(),
             Notes = assessment.Notes.ToList()
         };
@@ -515,7 +629,12 @@ public static class ObservationStore
             previous.Sha256 = hash;
             previous.OnNetwork = fresh.OnNetwork;
             previous.DomainJoined = fresh.DomainJoined;
+            previous.Domain = fresh.Domain;
+            previous.Ipv4 = fresh.Ipv4;
             previous.InstallationType = fresh.InstallationType;
+            previous.KeyProviders = fresh.KeyProviders;
+            previous.Tpm = fresh.Tpm;
+            previous.KeyReadiness ??= fresh.KeyReadiness;
             previous.Blockers = fresh.Blockers;
             previous.Notes = fresh.Notes;
             project.UpdatedAt = now;
@@ -552,16 +671,21 @@ public static class ObservationStore
                 continue;
             // A file kept before the facts were copied gets them now, from the same hashed file.
             if (document.Server is { } facts
-                && (observation.OnNetwork is null || observation.DomainJoined is null
-                    || (observation.InstallationType is null && facts.InstallationType is not null)))
+                && (observation.OnNetwork is null || observation.DomainJoined is null || observation.Ipv4 is null
+                    || (observation.InstallationType is null && facts.InstallationType is not null)
+                    || (observation.KeyProviders is null && facts.KeyProviders is not null)))
             {
                 observation.OnNetwork = facts.Ipv4.Count > 0;
                 observation.DomainJoined = facts.PartOfDomain;
+                observation.Domain = facts.PartOfDomain ? facts.Domain : null;
+                observation.Ipv4 = facts.Ipv4.ToList();
                 observation.InstallationType = facts.InstallationType;
+                observation.KeyProviders = facts.KeyProviders?.Select(item => item.Name).ToList();
+                observation.Tpm = facts.Tpm;
                 changed = true;
             }
 
-            var assessment = WithPlan(ObservationEvaluator.Readiness(document, ReadinessContext.For(project, document)), document, plan);
+            var assessment = WithPlan(ObservationEvaluator.Readiness(document, ReadinessContext.For(project, document)), document, plan, project);
             if (observation.Blockers.SequenceEqual(assessment.Blockers) && observation.Notes.SequenceEqual(assessment.Notes))
                 continue;
             observation.Blockers = assessment.Blockers.ToList();
@@ -572,10 +696,13 @@ public static class ObservationStore
         return changed;
     }
 
-    private static ObservationAssessment WithPlan(ObservationAssessment assessment, ServerReadinessDocument document, LabInventoryPlan? plan) =>
+    private static ObservationAssessment WithPlan(ObservationAssessment assessment, ServerReadinessDocument document, LabInventoryPlan? plan, LabProject? project) =>
         plan is null
             ? assessment
-            : new ObservationAssessment(assessment.Blockers, assessment.Notes.Concat(ObservationEvaluator.AgainstPlan(document, plan)).ToList());
+            : new ObservationAssessment(assessment.Blockers, assessment.Notes
+                .Concat(ObservationEvaluator.AgainstPlan(document, plan))
+                .Concat(project is null ? [] : ObservationEvaluator.AgainstKeyStorage(document, plan, DesignAnswers.Latest(project.Answers), project))
+                .ToList());
 
     private static string StatusName(CollectionStatus status) => status switch
     {
@@ -682,8 +809,14 @@ public static class ObservationStore
             errors.Add("moduleId must be lab-server-readiness.");
         if (document.SourceKind != SourceKind.Discovery)
             errors.Add("sourceKind must be discovery.");
-        if (!ServerReadinessDocument.Roles.Contains(document.IntendedRole, StringComparer.Ordinal))
+        if (document.IntendedRole != KeyReadiness.HostRole && !ServerReadinessDocument.Roles.Contains(document.IntendedRole, StringComparer.Ordinal))
             errors.Add("intendedRole is not one of the known roles.");
+        if (KeyReadiness.Validate(document.ModuleVersion, document.IntendedRole, document.Server?.KeyProviders, document.Server?.Capabilities) is { } error)
+            errors.Add(error);
+        if (document.Collector == null || string.IsNullOrWhiteSpace(document.Collector.ComputerName)
+            || document.Server is { } target && (string.IsNullOrWhiteSpace(target.ComputerName)
+                || document.ModuleVersion == "6" && !string.Equals(target.ComputerName, document.Collector.ComputerName, StringComparison.OrdinalIgnoreCase)))
+            errors.Add("Check the collector and target computer names.");
         if (document.Status == CollectionStatus.Ok && document.Server is null)
             errors.Add("status ok requires a server object.");
         if (document.Server is { SystemDriveFreeBytes: < 0 })
@@ -725,6 +858,14 @@ public static class ObservationStore
         };
         if (server.PqcAlgorithms is { Count: > 0 })
             lines.Add("PQC CNG: " + string.Join(", ", server.PqcAlgorithms));
+        if (server.Capabilities is { } caps)
+        {
+            lines.Add($"Platform: {caps.Platform} ({caps.Confidence}). TPM: {caps.TpmProbe}. Providers: {caps.ProviderProbe}.");
+            lines.Add($"Yubico USB: {caps.YubicoUsb}. Card reader: {caps.CardReader}. Connector: {caps.Connector}.");
+            lines.Add($"CloudHSM client: {caps.CloudHsmClient}. Utimaco client: {caps.UtimacoClient}.");
+            if (caps.GuestName != null)
+                lines.Add(caps.HostSummary() + $". USB passthrough: {caps.UsbPassthrough}. Check guest and service access separately.");
+        }
         return string.Join(Environment.NewLine, lines);
     }
 

@@ -3,15 +3,15 @@ HOW TO USE
 PKI Foundry for AD CS does not run this file. You do. It changes the computer: it installs IIS and publishes a folder for CRLs and CA certificates.
 Run it on the lab PKI web server (LAB-PKIWEB01 in the design inventory), not on a CA and not on the domain controller.
 
-1. Save this file in D:\PkiFoundry on the web server.
+1. Save this file in C:\PkiFoundry on the web server.
 2. Compare the file hash with the one PKI Foundry for AD CS shows for this script:
 
-   Get-FileHash D:\PkiFoundry\New-LabPkiWebServer.ps1 -Algorithm SHA256
+   Get-FileHash C:\PkiFoundry\New-LabPkiWebServer.ps1 -Algorithm SHA256
 
 3. Open an elevated Windows PowerShell session and run it. Name each online CA's computer account with -PublisherAccount,
    so that CA can write its CRLs here through the share:
 
-   New-Item -ItemType Directory -Force -Path D:\PkiFoundry | Out-Null; Set-Location D:\PkiFoundry
+   New-Item -ItemType Directory -Force -Path C:\PkiFoundry | Out-Null; Set-Location C:\PkiFoundry
    .\New-LabPkiWebServer.ps1 -Lab -PublisherAccount 'LAB\LAB-ISSCA01$'
 
 4. Give the site a stable name. On the lab domain controller, for example:

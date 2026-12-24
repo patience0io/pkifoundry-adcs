@@ -2,14 +2,14 @@
 HOW TO USE
 PKI Foundry for AD CS does not run this file. You do. It joins this computer to the lab domain.
 
-1. On the lab server, create D:\PkiFoundry and save this file there as Join-LabDomain.ps1.
+1. On the lab server, create C:\PkiFoundry and save this file there as Join-LabDomain.ps1.
 2. Compare the file hash with the one PKI Foundry for AD CS shows for this script:
 
-   Get-FileHash D:\PkiFoundry\Join-LabDomain.ps1 -Algorithm SHA256
+   Get-FileHash C:\PkiFoundry\Join-LabDomain.ps1 -Algorithm SHA256
 
 3. Open an elevated Windows PowerShell session and run the line PKI Foundry for AD CS shows for this server. For example:
 
-   Set-Location D:\PkiFoundry
+   Set-Location C:\PkiFoundry
    .\Join-LabDomain.ps1 -Lab -DomainName lab.example -ExpectedName LAB-ISSCA01 -DnsServer 10.10.10.10 -JoinAccount LAB\Administrator
 
 4. Type CONFIRM when asked, then enter the password of a domain account that may join computers.

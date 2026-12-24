@@ -26,7 +26,8 @@
     "answers": { "type": "array" },
     "moduleProgress": {
       "type": "array",
-      "description": "Human records that a journey step is done. Importing evidence does not write this list."
+      "items": { "type": "object", "properties": { "hardened": { "$ref": "hardened-lab.v1.json#/$defs/snapshot" } } },
+      "description": "Human records that a journey step is done, or that the person stated it was in place already. Importing evidence does not write this list."
     },
     "scriptArtifacts": {
       "type": "array",
@@ -34,11 +35,33 @@
     },
     "observations": {
       "type": "array",
-      "description": "Read-only discovery files kept with the project. Server readiness keeps one row per computer and role. Importing does not record a journey step. A readiness row copies a few facts from its file (onNetwork, domainJoined, installationType) and a directory check row tier0Present, so the preset checklist can say what was observed."
+      "items": {
+        "type": "object",
+        "properties": {
+          "keyReadiness": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["moduleVersion", "projectId"],
+            "properties": {
+              "moduleVersion": { "type": "string" },
+              "projectId": { "type": "string" },
+              "configuration": { "anyOf": [{ "$ref": "hardened-lab.v1.json#/$defs/configuration" }, { "type": "null" }] },
+              "workloads": { "type": ["string", "null"] },
+              "providers": { "type": ["array", "null"] },
+              "capabilities": { "type": ["object", "null"] }
+            }
+          }
+        }
+      },
+      "description": "Read-only discovery files kept with the project. Server readiness keeps one row per computer and role. Importing does not record a journey step. A readiness row copies a few facts from its file (onNetwork, domainJoined, installationType, keyProviders as names, and tpm) and a directory check row tier0Present, so the preset checklist can say what was observed."
+    },
+    "createdWith": {
+      "type": ["string", "null"],
+      "description": "Foundry version that created the lab. Unknown for older labs."
     },
     "savedWith": {
       "type": ["string", "null"],
-      "description": "The Patience0 version that last saved this file, such as 0.3.0."
+      "description": "The PKI Foundry version that last saved this file, such as 0.3.0."
     },
     "machineNames": {
       "type": "array",
@@ -46,19 +69,25 @@
     },
     "machineAddresses": {
       "type": "array",
-      "description": "The person's own fixed IPv4 addresses for lab machines, each with the machine key it replaces the planned address for. Each is inside the design's lab network. They lock once server readiness is recorded."
+      "description": "The person's own fixed IPv4 addresses for lab machines, each with the machine key it replaces the planned address for. Each is inside the design's lab network, and locks once server readiness is recorded. When the person's own network gives the addresses, these are the ones they typed, on any network."
+    },
+    "vmwareMacBlock": {
+      "type": ["integer", "null"],
+      "minimum": 0,
+      "maximum": 64511,
+      "description": "The project's block of 64 VMware manual MAC addresses. Missing or null preserves the original IPv4-based mapping."
     },
     "hyperVHost": {
       "type": ["object", "null"],
-      "description": "The Hyper-V host's settings for building lab VMs: switch mode (create or existing) and name, server and client template VHDX paths, VM folder, memory in GB, processors, and the external uplink switch name. Patience0 writes commands from them and runs none."
+      "description": "The Hyper-V host's settings for building lab VMs: switch mode (create or existing) and name, server and client template VHDX paths, VM folder, memory in GB, processors, and the external uplink switch name. PKI Foundry writes commands from them and runs none."
     },
     "hostPrepared": {
       "type": ["object", "null"],
-      "description": "The one-time Hyper-V host setup a finished guide went through: the SHA-256 of the VM script saved in the lab working directory on the host, the template VHDX paths made read-only, the template paths patched with the ML-DSA update, whether the transfer disk was created, and the time. Later VM guides fold those lines away; the host check still runs for every VM."
+      "description": "The one-time Hyper-V host setup a finished guide went through: the SHA-256 of the VM script saved in the lab working directory on the host, the template VHDX paths made read-only, the template paths patched with the ML-DSA update and when, whether the transfer disk was created, and the time. Later VM guides fold those lines away; the host check still runs for every VM."
     },
     "machineBuilds": {
       "type": "array",
-      "description": "Lab machines the person marked as built, each with its machine key, name and time. A built machine's name does not change."
+      "description": "Lab machines the person marked as built, each with its machine key, name and time. A built machine's name does not change. disk is own when the VM no longer needs its template, or shared when it does. It is absent when Foundry does not know, which counts as shared."
     },
     "machineJoins": {
       "type": "array",
@@ -66,19 +95,21 @@
     },
     "caInstalls": {
       "type": "array",
-      "description": "Lab CAs the person marked installed, each with the CA step, the machine key and name, the -KeyAlgorithm the design had then, the time, and auditLines: whether the guide the person finished included the CA audit lines. A mark counts only while the design names the same key."
+      "items": { "$ref": "hardened-lab.v1.json#/$defs/install" },
+      "description": "Installation marks. Migrated labs also match the machine, hierarchy, tier, provider and custody boundary."
     },
+    "hardened": { "$ref": "hardened-lab.v1.json" },
     "inventoryConfirmed": {
       "type": ["object", "null"],
       "description": "When the person confirmed the lab inventory's names and addresses before building VMs, with a snapshot of them. A change to a name or address asks again."
     },
     "activity": {
       "type": "array",
-      "description": "What the person did in the guides: each entry has a time, the activity (build, collect, inventory), the machine, the guide page, and the outcome (opened, done, skipped, stopped, cancelled, built, already-built, imported, confirmed, not-built). Patience0 records what the person told it; it runs nothing."
+      "description": "What the person did in the guides: each entry has a time, the activity (build, collect, inventory), the machine, the guide page, and the outcome (opened, done, skipped, stopped, cancelled, built, already-built, imported, confirmed, not-built). PKI Foundry records what the person told it; it runs nothing."
     },
     "ceremonies": {
       "type": "array",
-      "description": "Optional ceremony sheets the operator typed: root key generation, issuing CA signing, offline CRL signing, or CA key backup. Each may record an optional protection mode (single-operator, witnessed, dual-control, split-knowledge, or quorum), enforcement mechanism, M-of-N quorum counts, participants with roles and attestations, a checklist, sealed envelope and seal identifiers with distinct storage locations, chain-of-custody transfers, recovery procedures and exercise outcomes, exceptions, and a transcript hash the operator copied. Never holds passwords, secret components, shares, or private keys. An ordinary lab has none. Foundry does not fetch the transcript from the CA."
+      "description": "Optional ceremony sheets the operator typed: root key generation, issuing CA signing, offline CRL signing, CA key backup, or in a rehearsal signing a sample request or a sample CRL. Each may record an optional protection mode (single-operator, witnessed, dual-control, split-knowledge, or quorum), enforcement mechanism, M-of-N quorum counts, participants with roles and attestations, a checklist, sealed envelope and seal identifiers with distinct storage locations, chain-of-custody transfers, recovery procedures and exercise outcomes, exceptions, and a transcript hash the operator copied. Never holds passwords, secret components, shares, or private keys. An ordinary lab has none. Foundry does not fetch the transcript from the CA."
     },
     "environmentPrep": {
       "type": ["object", "null"],
@@ -88,13 +119,44 @@
       "type": "array",
       "description": "Operator and independent witness ratifications for build and test steps. Required before recording each build/test step when witnessed build-step ratification is enabled. Never stores passwords, secret components, or private keys."
     },
+    "notes": {
+      "type": "array",
+      "description": "Notes and issues people wrote on the steps. Never evidence. A removed note keeps its place without its text."
+    },
+    "production": {
+      "type": ["object", "null"],
+      "description": "The production design this lab prepares for: startedAt, source (lab or assess), and one decision per question with an id, a value (absent while undecided) and a reason. It can hold real production names. Reports and exports leave it out."
+    },
+    "notesAuthor": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The last name given on a note, offered for the next one."
+    },
     "participants": {
       "type": "array",
-      "description": "Reusable roster of build and ceremony participants (name, role, optional affiliation) shared across step ratification cards and key ceremony sheets. Never stores passwords or secrets."
+      "description": "Reusable roster of build and ceremony participants (name, role, optional affiliation, and in a signing ceremony signingCertificate: the public certificate of their ceremony key, base64 DER) shared across step ratification cards and key ceremony sheets. Never stores passwords, private keys, or secrets."
+    },
+    "seals": {
+      "type": "array",
+      "description": "A witnessed ceremony's seal log, only appended: each step witnessed and sealed, and each seal broken with its reason, who agreed, and the steps it reopened. Each entry carries a SHA-256 of the step's recorded content and a SHA-256 over its own fields and the previous entry's hash, so the log is a tamper-evident hash chain. When the charter turns on signing keys, a charter seal also records each participant's certificate thumbprint (keys), and every entry carries the signatures of the participants it needs (signatures: name, thumbprint, public certificate, signature). Under the charter's quorum, a step or closeout seal lists everyone present (present), and they all sign or confirm it. Never holds a private key or password."
+    },
+    "charter": {
+      "type": ["object", "null"],
+      "description": "A witnessed ceremony's charter: purpose, location, planned start, the participants who agreed to it, requireSigningKeys when each participant signs with a password-protected key, and the attendance quorum: quorum (how many must be present to seal a step, break a seal or close the ceremony; null on a charter from before the quorum, which keeps the earlier rules), auditorAtKeySteps, and preset (lab, standard or hardened). Null until written."
+    },
+    "closeout": {
+      "type": ["object", "null"],
+      "description": "A witnessed ceremony's closeout: the put-away items the operator confirmed, the end time, exceptions, the participants who attested to the close, and the number and hash of the notes at that time. Null until written."
     },
     "allowSoloRatificationDrill": {
       "type": "boolean",
       "description": "Optional lab-only flag allowing one operator to practice the witnessed build-step ratification workflow solo. Solo ratifications are explicitly labeled in the journal, Markdown report, and HTML lab record."
+    },
+    "readinessResponses": {
+      "type": "object",
+      "description": "Optional operator Yes / No / Unsure responses to contextual lab prerequisite and readiness checks."
     }
   }
 }

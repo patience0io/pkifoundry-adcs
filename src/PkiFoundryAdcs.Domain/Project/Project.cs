@@ -31,6 +31,9 @@ public sealed class LabProject
     /// <summary>The PKI Foundry for AD CS version that last saved this file, such as 0.5.0. Null for files saved before it was kept.</summary>
     public string? SavedWith { get; set; }
 
+    /// <summary>Unknown for earlier files. Never infer the creator from the last writer.</summary>
+    public string? CreatedWith { get; init; }
+
     /// <summary>Shown under the lab name and on the report. It does not name a CA or a domain.</summary>
     public string Organization { get; set; } = "";
 
@@ -51,6 +54,10 @@ public sealed class LabProject
     /// <summary>The person's own fixed addresses for lab machines, by machine key. A machine without one keeps the planned address.</summary>
     public List<MachineAddress> MachineAddresses { get; set; } = [];
 
+    /// <summary>Reserved at creation, even if the lab switches to VMware later. Null preserves legacy VMs.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? VmwareMacBlock { get; set; }
+
     /// <summary>The Hyper-V host's switch, templates and VM folder, once the person saves them. Null until then.</summary>
     public HyperVHost? HyperVHost { get; set; }
 
@@ -66,11 +73,21 @@ public sealed class LabProject
     /// <summary>The lab CAs the person marked installed, each with the key the design had then.</summary>
     public List<CaInstall> CaInstalls { get; set; } = [];
 
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public HardenedLab? Hardened { get; set; }
+
     /// <summary>When the person confirmed the inventory's names and addresses before building, and what they were.</summary>
     public InventoryConfirmation? InventoryConfirmed { get; set; }
 
     /// <summary>What the person did in the guides, step by step, for the report.</summary>
     public List<ActivityEntry> Activity { get; set; } = [];
+
+    /// <summary>What people wrote on the steps: notes, and issues that stay open until someone closes them. Never evidence.</summary>
+    public List<StepNote> Notes { get; set; } = [];
+
+    /// <summary>The last name given on a note, offered for the next one. Null until someone gives one.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? NotesAuthor { get; set; }
 
     /// <summary>Optional ceremony sheets. An ordinary lab has none. Each one is what the operator typed, not a check Foundry made.</summary>
     public List<Ceremony> Ceremonies { get; set; } = [];
@@ -84,8 +101,24 @@ public sealed class LabProject
     /// <summary>Reusable ceremony and build participants roster (names, roles, optional affiliations) shared across ratification and ceremony sheets.</summary>
     public List<CeremonyPerson> Participants { get; set; } = [];
 
+    /// <summary>The witnessed ceremony's seal log: seals and breaks, in order, each hash-chained to the one before. Only appended.</summary>
+    public List<StepSeal> Seals { get; set; } = [];
+
+    /// <summary>The witnessed ceremony's charter. Null until it is written.</summary>
+    public CeremonyCharter? Charter { get; set; }
+
+    /// <summary>The witnessed ceremony's closeout. Null until it is written.</summary>
+    public CeremonyCloseout? Closeout { get; set; }
+
+    /// <summary>The production design this lab prepares for, or null. Reports and exports leave it out.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ProductionPlan? Production { get; set; }
+
     /// <summary>Optional lab-only setting allowing one person to practice witnessed ratification solo; clearly labeled as a solo lab drill in all reports.</summary>
     public bool AllowSoloRatificationDrill { get; set; }
+
+    /// <summary>Optional operator responses (Yes / No / Unsure) to contextual lab prerequisite checks.</summary>
+    public Dictionary<string, AssessAnswer> ReadinessResponses { get; set; } = [];
 }
 
 /// <summary>
@@ -144,118 +177,27 @@ public static class ProjectStore
         }
 
         var path = Path.Combine(AppDataDirectory(), "labs");
-        if (!Directory.Exists(path))
-            MoveEarlierFolder(path);
         Directory.CreateDirectory(path);
         return path;
-    }
-
-    /// <summary>
-    /// 0.26.0 moved the app folder from Patience0\AdcsPkiFoundry to Patience0\PkiFoundryAdcs. Versions before 0.5.0
-    /// kept projects in Patience0\PKI\projects. The first start moves the newest earlier folder that is still present.
-    /// Nothing is moved when the destination already exists.
-    /// </summary>
-    private static void MoveEarlierFolder(string path)
-    {
-        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        var parent = Path.GetDirectoryName(path)!;
-        var previousApp = Path.Combine(local, "Patience0", "AdcsPkiFoundry");
-        if (!Directory.Exists(parent) && Directory.Exists(previousApp))
-        {
-            try
-            {
-                Directory.Move(previousApp, parent);
-                return;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // The earlier folder stays where it is. Its labs can still be opened with Open a lab file.
-            }
-        }
-
-        var earlier = Path.Combine(local, "Patience0", "PKI", "projects");
-        if (!Directory.Exists(earlier) || Directory.Exists(path))
-            return;
-        try
-        {
-            Directory.CreateDirectory(parent);
-            Directory.Move(earlier, path);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // The earlier folder stays where it is. Its labs can still be opened with Open a lab file.
-        }
     }
 
     /// <summary>Where a new project is saved: a folder of its own, named by its id.</summary>
     public static string NewProjectPath(LabProject project) =>
         Path.Combine(DefaultDirectory(), project.Id, ProjectArtifacts.ProjectFileName);
 
-    /// <summary>
-    /// Moves each project saved the older way (projects/&lt;id&gt;.json with artifacts/&lt;id&gt;/) into a folder of its own,
-    /// projects/&lt;id&gt;/project.json with artifacts/&lt;step id&gt;/, and rewrites its stored paths. Returns what could not be moved.
-    /// </summary>
-    public static IReadOnlyList<string> MoveIntoFolders(string directory, DateTimeOffset now)
-    {
-        var problems = new List<string>();
-        if (!Directory.Exists(directory))
-            return problems;
-
-        foreach (var file in Directory.EnumerateFiles(directory, "*.json").ToList())
-        {
-            var loaded = Load(file);
-            if (!loaded.IsSuccess || loaded.Value is not { } project || string.IsNullOrWhiteSpace(project.Id)
-                || project.Id.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || project.Id.Contains("..", StringComparison.Ordinal))
-                continue;
-
-            var folder = Path.Combine(directory, project.Id);
-            var target = Path.Combine(folder, ProjectArtifacts.ProjectFileName);
-            if (File.Exists(target))
-            {
-                problems.Add(Path.GetFileName(file) + " was not moved: " + project.Id + " already has a folder.");
-                continue;
-            }
-
-            try
-            {
-                Directory.CreateDirectory(folder);
-                var oldArtifacts = Path.Combine(directory, "artifacts", project.Id);
-                if (Directory.Exists(oldArtifacts))
-                    Directory.Move(oldArtifacts, Path.Combine(folder, "artifacts"));
-
-                var prefix = "artifacts/" + project.Id + "/";
-                foreach (var artifact in project.ScriptArtifacts.Where(item => item.RelativePath.StartsWith(prefix, StringComparison.Ordinal)))
-                    artifact.RelativePath = "artifacts/" + artifact.RelativePath[prefix.Length..];
-                foreach (var observation in project.Observations.Where(item => item.RelativePath.StartsWith(prefix, StringComparison.Ordinal)))
-                    observation.RelativePath = "artifacts/" + observation.RelativePath[prefix.Length..];
-
-                // Keep the saved time: moving is not a change to the project.
-                var updated = project.UpdatedAt;
-                Save(target, project, updated);
-                File.Delete(file);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                problems.Add(Path.GetFileName(file) + " was not moved: " + ex.Message);
-            }
-        }
-
-        var shared = Path.Combine(directory, "artifacts");
-        if (Directory.Exists(shared) && !Directory.EnumerateFileSystemEntries(shared).Any())
-            Directory.Delete(shared);
-        return problems;
-    }
-
-    public static LabProject Create(string name, DateTimeOffset now)
+    public static LabProject Create(string name, DateTimeOffset now, IEnumerable<int>? reservedVmwareMacBlocks = null)
     {
         var trimmed = name.Trim();
         if (trimmed.Length == 0)
             throw new ArgumentException("A lab name is required.", nameof(name));
 
+        var id = Guid.NewGuid().ToString("n");
         return new LabProject
         {
             SchemaVersion = LabProject.Version,
-            Id = Guid.NewGuid().ToString("n"),
+            CreatedWith = ProjectOverviews.AppVersion,
+            Id = id,
+            VmwareMacBlock = LabVmware.AllocateMacBlock(id, reservedVmwareMacBlocks),
             Name = trimmed,
             CreatedAt = now,
             UpdatedAt = now
@@ -264,50 +206,84 @@ public static class ProjectStore
 
     public static void Save(string path, LabProject project, DateTimeOffset now)
     {
-        project.UpdatedAt = now;
-        project.SavedWith = ProjectOverviews.AppVersion;
-        var json = JsonSerializer.Serialize(project, JsonSettings.Strict);
+        HardenedLab.Validate(project);
+        if (project.SchemaVersion != LabProject.Version || VersionError(project.SavedWith) is { })
+            throw new InvalidDataException("Cannot save a lab from an incompatible version.");
         var directory = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(directory))
-            Directory.CreateDirectory(directory);
+        if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
 
-        var temp = path + ".tmp";
-        File.WriteAllText(temp, json);
-        File.Move(temp, path, overwrite: true);
+        // Serialize saves across installed versions. A lab may already have been open during an upgrade.
+        using var lease = new FileStream(path + ".save.lock", FileMode.CreateNew, FileAccess.Write,
+            FileShare.None, 1, FileOptions.DeleteOnClose);
+        var replacing = File.Exists(path);
+        string? backup = null;
+        if (replacing)
+        {
+            using var header = JsonDocument.Parse(File.ReadAllText(path));
+            var root = header.RootElement;
+            if (root.GetProperty("id").GetString() != project.Id || root.GetProperty("schemaVersion").GetString() != LabProject.Version)
+                throw new InvalidDataException("The destination contains another lab or an unsupported schema.");
+            var writer = root.TryGetProperty("savedWith", out var saved) ? saved.GetString() : null;
+            if (VersionError(writer) is { } error) throw new InvalidDataException(error);
+            if (writer != ProjectOverviews.AppVersion || !root.TryGetProperty("createdWith", out _))
+                backup = path + ".before-" + ProjectOverviews.AppVersion + "-" + Guid.NewGuid().ToString("N") + ".bak";
+        }
+
+        var oldTime = project.UpdatedAt;
+        var oldVersion = project.SavedWith;
+        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            project.UpdatedAt = now;
+            project.SavedWith = ProjectOverviews.AppVersion;
+            File.WriteAllText(temp, JsonSerializer.Serialize(project, JsonSettings.Strict));
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    if (backup != null) File.Replace(temp, path, backup);
+                    else File.Move(temp, path, overwrite: replacing);
+                    return;
+                }
+                catch (Exception ex) when (attempt < 10 && ex is (IOException or UnauthorizedAccessException))
+                {
+                    Thread.Sleep(50);
+                }
+            }
+        }
+        catch
+        {
+            project.SavedWith = oldVersion;
+            project.UpdatedAt = oldTime;
+            File.Delete(temp);
+            throw;
+        }
+    }
+
+    private static string? VersionError(string? saved)
+    {
+        if (saved == null || saved == ProjectOverviews.AppVersion) return null;
+        if (!Version.TryParse(saved, out var writer) || !Version.TryParse(ProjectOverviews.AppVersion, out var current))
+            return "Unrecognized saved application version. Open this lab in the version that wrote it.";
+        return writer > current ? $"This lab was saved with Foundry {writer}. Use that version or a newer one." : null;
     }
 
     private static bool IsProjectId(string? id) =>
         id is { Length: 32 } && id.All(ch => ch is >= '0' and <= '9' or >= 'a' and <= 'f');
 
-    /// <summary>
-    /// Fields that project files from earlier versions carry. A lab file keeps them empty or at their lab values; they are
-    /// dropped on load. A file made for an assessment or a production design is refused, since this product builds labs only.
-    /// </summary>
-    private static readonly string[] EarlierFields = ["kind", "goal", "environment", "collectionPreference", "evidence", "analyses", "decisions", "prompts"];
-
     public static ParseResult<LabProject> Load(string path)
     {
-        string json;
-        try
-        {
-            json = DropEarlierFields(File.ReadAllText(path));
-        }
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
-        {
-            return ParseResult<LabProject>.Fail("The file is not a lab file: " + ex.Message);
-        }
-        catch (EarlierGoalException ex)
-        {
-            return ParseResult<LabProject>.Fail(ex.Message);
-        }
-
+        var json = File.ReadAllText(path);
         var parsed = DocumentReader.Read<LabProject>(json, LabProject.Version);
         if (!parsed.IsSuccess || parsed.Value is null)
             return parsed;
 
         var project = parsed.Value;
+        if (VersionError(project.SavedWith) is { } reason) return ParseResult<LabProject>.Fail(reason);
         if (!IsProjectId(project.Id))
             return ParseResult<LabProject>.Fail("The lab id must be 32 lower-case hexadecimal characters.");
+        if (project.VmwareMacBlock is < 0 or >= LabVmware.MacBlockCount)
+            return ParseResult<LabProject>.Fail("The saved VMware MAC block is outside the supported range.");
         project.Answers ??= [];
         project.ModuleProgress ??= [];
         project.ScriptArtifacts ??= [];
@@ -319,6 +295,22 @@ public static class ProjectStore
         project.CaInstalls ??= [];
         project.Activity ??= [];
         project.Ceremonies ??= [];
+        project.ReadinessResponses ??= new Dictionary<string, AssessAnswer>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            HardenedLab.Validate(project);
+        }
+        catch (JsonException ex)
+        {
+            return ParseResult<LabProject>.Fail(ex.Message);
+        }
+        if (project.Production is { } production && (production.Decisions is null || production.Decisions.Any(item => string.IsNullOrEmpty(item?.Id))
+            || production.Decisions.Select(item => item.Id).Distinct(StringComparer.Ordinal).Count() != production.Decisions.Count))
+            return ParseResult<LabProject>.Fail("The production plan in this lab file is not valid.");
+        project.Notes ??= [];
+        if (project.Notes.Any(note => note is null || string.IsNullOrEmpty(note.Id) || note.ModuleId is null)
+            || project.Notes.Select(note => note.Id).Distinct(StringComparer.Ordinal).Count() != project.Notes.Count)
+            return ParseResult<LabProject>.Fail("A note in this lab file is not valid.");
         foreach (var progress in project.ModuleProgress)
         {
             progress.ScriptHashes ??= [];
@@ -331,10 +323,15 @@ public static class ProjectStore
             ceremony.Checks ??= [];
             ceremony.Envelopes ??= [];
             ceremony.CustodyTransfers ??= [];
+            if (ceremony.PhysicalSecurity is not null)
+                ceremony.PhysicalSecurity.FacilityControls ??= [];
         }
 
         foreach (var observation in project.Observations)
         {
+            if (observation == null || observation.KeyReadiness is { } snapshot && (snapshot.ProjectId != project.Id
+                || KeyReadiness.Validate(snapshot.ModuleVersion, observation.Role, snapshot.Providers, snapshot.Capabilities) != null))
+                return ParseResult<LabProject>.Fail("Invalid saved readiness metadata.");
             observation.Blockers ??= [];
             observation.Notes ??= [];
         }
@@ -346,28 +343,5 @@ public static class ProjectStore
         }
 
         return ParseResult<LabProject>.Ok(project);
-    }
-
-    private sealed class EarlierGoalException(string message) : Exception(message);
-
-    private static string DropEarlierFields(string json)
-    {
-        if (System.Text.Json.Nodes.JsonNode.Parse(json) is not System.Text.Json.Nodes.JsonObject root)
-            return json;
-        if (!EarlierFields.Any(root.ContainsKey))
-            return json;
-
-        var goal = root["goal"]?.GetValue<string>();
-        if (goal is not null && goal != "lab")
-            throw new EarlierGoalException("This file was made by an earlier version for '" + goal + "'. PKI Foundry for AD CS opens lab files only.");
-        foreach (var name in new[] { "evidence", "analyses", "decisions", "prompts" })
-        {
-            if (root[name] is System.Text.Json.Nodes.JsonArray { Count: > 0 })
-                throw new EarlierGoalException("This file holds assessment evidence or decisions from an earlier version. PKI Foundry for AD CS opens lab files only.");
-        }
-
-        foreach (var name in EarlierFields)
-            root.Remove(name);
-        return root.ToJsonString();
     }
 }

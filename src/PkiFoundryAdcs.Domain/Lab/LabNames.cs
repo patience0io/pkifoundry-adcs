@@ -51,6 +51,9 @@ public static class LabNames
     /// <summary>Private IP-restricted lab SMTP relay for PKI pending-approval and CRL expiration alerts.</summary>
     public const string SmtpRelay = "smtp-relay";
 
+    /// <summary>The Utimaco SecurityServer simulator the online CAs keep their keys in. Not domain-joined; readiness does not read it.</summary>
+    public const string HsmSimulator = "hsm-simulator";
+
     /// <summary>Site B / Secondary Region Disaster Resiliency servers (Active-Active Issuing CA, redundant HTTP CDP/AIA, OCSP).</summary>
     public const string IssuingCaDr = "issuing-ca-dr";
     public const string PkiWebDr = "pki-web-dr";
@@ -68,7 +71,7 @@ public static class LabNames
     public static string? NameLock(LabProject project, LabMachine machine) =>
         Settled(project, machine)
         ?? (LabHost.IsBuilt(project, machine.Key)
-            ? machine.Name + " is marked built, so its name stays. Mark it not built on the VMs step to rename it."
+            ? machine.Name + " is marked built, so its name stays. Mark it not built on Create the VMs to rename it."
             : null);
 
     /// <summary>
@@ -104,7 +107,7 @@ public static class LabNames
 
     /// <summary>True when at least one machine with a fixed address can still change it.</summary>
     public static bool AnyAddressOpen(LabProject project, LabInventoryPlan plan) =>
-        plan.Subnet is not null && plan.Machines.Any(machine => machine.Address is not null && AddressLock(project, machine) is null);
+        plan.OwnNetwork ? plan.ToBuild.Any(machine => !machine.Offline) : plan.Subnet is not null && plan.Machines.Any(machine => machine.Address is not null && AddressLock(project, machine) is null);
 
     /// <summary>Keeps only the names and addresses of locked machines, for Use suggested names and Use planned IPs.</summary>
     public static void ResetOpen(LabProject project, LabInventoryPlan plan, bool names)
@@ -132,7 +135,7 @@ public static class LabNames
         if (LabJoin.Joined(project, machine.Key) is not null)
             return machine.Name + " is joined to the domain, so its name and address stay.";
         if (machine.ReadinessRole is not null
-            && project.Observations.Any(item => item.ModuleId == ObservationStore.ReadinessModule && item.Role == machine.ReadinessRole))
+            && ObservationStore.CurrentReadinessFor(project, machine, LabInventory.Plan(project).Machines) is not null)
             return "Readiness read " + machine.Name + ", so its name and address stay. Later steps rely on them.";
         return null;
     }
@@ -149,6 +152,8 @@ public static class LabNames
         IReadOnlyDictionary<string, string>? answers = null)
     {
         answers ??= DesignAnswers.Latest(project.Answers);
+        if (LabAddressing.IsOwn(answers))
+            return LabAddressing.Apply(project, addressesByKey);
         var planned = LabInventory.Plan(answers, project.MachineNames);
         var effective = LabInventory.Plan(answers, project.MachineNames, project.MachineAddresses);
         if (planned.Subnet is not { } subnet)

@@ -9,7 +9,7 @@ IMPORTANT SECURITY DISTINCTION:
   - It NEVER stores or scripts the CA private key backup password. Private key archival remains a
     manual, ceremony-controlled operation (Backup-LabCa.ps1 or HSM backup custody).
 
-1. Save this file in your working directory (such as D:\PkiFoundry) on the Domain Controller and Issuing CA.
+1. Save this file in your working directory (such as C:\PkiFoundry) on the Domain Controller and Issuing CA.
 2. Compare the file hash with the one PKI Foundry for AD CS shows for this script:
 
    Get-FileHash .\New-LabAutomatedCaBackup.ps1 -Algorithm SHA256
@@ -20,7 +20,7 @@ IMPORTANT SECURITY DISTINCTION:
 
 4. On each online Enterprise Issuing CA, install the gMSA and register the nightly Scheduled Task:
 
-   .\New-LabAutomatedCaBackup.ps1 -Lab -RegisterTask -GmsaName gMSA-PkiBackup -BackupRoot D:\PkiFoundry\Backups\Daily -RetentionDays 14
+   .\New-LabAutomatedCaBackup.ps1 -Lab -RegisterTask -GmsaName gMSA-PkiBackup -BackupRoot C:\PkiFoundry\Backups\Daily -RetentionDays 14
 
 5. Run an immediate test backup and inspect the output folder:
 
@@ -61,7 +61,7 @@ param(
 
     [string[]] $AllowedCaServer = @(),
 
-    [string] $BackupRoot = 'D:\PkiFoundry\Backups\Daily',
+    [string] $BackupRoot = '',
 
     [ValidateRange(1, 365)]
     [int] $RetentionDays = 14,
@@ -180,6 +180,7 @@ try {
 
 $folder = if ([string]::IsNullOrWhiteSpace($WorkDir)) { (Get-Location).ProviderPath } else { $WorkDir.TrimEnd('\') }
 New-Item -ItemType Directory -Force -Path $folder | Out-Null
+if ([string]::IsNullOrWhiteSpace($BackupRoot)) { $BackupRoot = Join-Path $folder 'Backups\Daily' }
 New-Item -ItemType Directory -Force -Path $BackupRoot | Out-Null
 
 # Grant the gMSA Modify permissions on BackupRoot

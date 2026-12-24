@@ -40,12 +40,25 @@ PKI Foundry for AD CS writes lab designs, scripts and guides. It is a local edit
 - The app manifest does not request administrator rights
 - Unsigned development builds are labeled. The label verifies the application assembly with `WinVerifyTrust`. A signature that does not verify gets its own warning. Revocation is not checked, so the check stays offline. A framework-dependent host executable can carry Microsoft's signature even when this product's build does not.
 
+## CA keys and evidence
+
+A host observation describes VM configuration. A guest probe describes provider capabilities. Neither shows how a particular CA key was generated. Completed installation events and read-only observations are unsigned. Matching the certificate and public key ties the records together. It cannot exclude an earlier export or establish device origin on its own. Keep independent evidence and hashes under access control. Review custody, generation, export and signing permissions separately under [ADR 032](adr/032-hardened-ca-keys.md).
+
+Treat the hypervisor administrators, VM protection material and recovery copies as part of a vTPM's custody boundary. Configure provider credentials outside Foundry. Report ZIPs omit the original lab files but can still disclose host names, public identifiers and reviewed references. Review them before sharing. Regenerate deployment packages after a change. Foundry cannot revoke commands already copied out of a lab.
+
 ## Residual risk
 
 - Free-text answers are not scanned for secrets. Do not type a password into the organization, the description or a name.
+- A note is checked for obvious passwords and private keys before it is saved. The check misses anything that does not look like one. Removing a note deletes its text from the lab file, not from earlier exports, backups or file history. A password that was pasted into a note should be changed.
+- Notes can hold real names and addresses from error messages. The report archive leaves notes out unless the person includes them. The report and Save HTML include them unless the box is cleared.
+- *In place, stated by you* is someone's word. Foundry shows it apart from recorded steps, gives it no evidence, and compares it with imported files when there are any.
 - An imported file can be wrong or hostile. A gate checks what the file says. It cannot prove the file came from the server it names. The SHA-256 ties the record to a file, not the file to a server.
 - A kept script's hash proves the file is the one Foundry copied. Release builds also carry Authenticode signatures on the binaries and the scripts (see [releasing.md](releasing.md)). Development builds are unsigned and labeled.
 - A lab file holds the lab's names and addresses. Treat it as lab material. Do not commit it.
+- A lab with an intended production design also holds production CA names, addresses, people's names and reasons. So does each pack in its `production` folder. Neither is encrypted. Protect both as you protect PKI documents. The lab report and the report archive leave them out, but a copy of the lab folder does not.
+- Someone could present a preparation pack as an approval. Every document in it says that it is not one, open items come first, and it has no overall mark. A signature on it is still the signer's own judgment.
+- A key or device from a rehearsal could be reused in production. The ceremony kit has a reset checklist. Foundry cannot check that anyone followed it.
+- A rehearsal root is a real CA with a real key, often in software. If someone trusts its certificate or keeps a backup, anyone with the key can issue certificates that are accepted. The closeout asks people to destroy the key and its copies. Foundry cannot check that they did.
 - The scripts are written for an isolated lab. Running one on a production network is outside what they are designed for, even though `-Lab` and the typed confirmation make that a deliberate act.
 - The PKI Security Posture score is a design projection or a questionnaire result. It is not a certification of a PKI.
 - The operator-run posture collector performs HTTP GET and HEAD with redirects off. The desktop app does not. A CDP or AIA URL is still fetched by that script on the machine where the operator runs it.

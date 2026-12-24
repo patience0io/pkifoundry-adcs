@@ -6,7 +6,10 @@ namespace PkiFoundryAdcs.Domain;
 /// </summary>
 public static class StepGates
 {
-    public static IReadOnlyList<string> Check(LabProject project, string moduleId)
+    public static IReadOnlyList<string> Check(LabProject project, string moduleId) => Check(project, moduleId, witness: true);
+
+    /// <summary>The gate, with or without the witness: without, it is what must be true before a witness is asked for.</summary>
+    public static IReadOnlyList<string> Check(LabProject project, string moduleId, bool witness)
     {
         var baseErrors = moduleId switch
         {
@@ -15,10 +18,13 @@ public static class StepGates
             "lab-server-readiness" => Readiness(project),
             "lab-directory-check" => DirectoryCheck(project),
             LabJoin.Module => LabJoin.Missing(project),
-            LabCa.EnterpriseRoot or LabCa.Root or LabCa.Enterprise or LabCa.Root2 or LabCa.Enterprise2 => LabCa.Missing(project, moduleId),
+            LabCa.EnterpriseRoot or LabCa.Root or LabCa.Enterprise or LabCa.Root2 or LabCa.Enterprise2
+                or LabCa.Root3 or LabCa.Enterprise3 => LabCa.Missing(project, moduleId),
             _ => Array.Empty<string>()
         };
-        var ratification = LabRatification.Gate(project, moduleId);
+        var ratification = witness
+            ? LabRatification.Gate(project, moduleId).Concat(LabSeals.Gate(project, moduleId)).ToList()
+            : LabSeals.OrderGate(project, moduleId).ToList();
         if (ratification.Count == 0)
             return baseErrors;
         if (baseErrors.Count == 0)
@@ -39,6 +45,9 @@ public static class StepGates
         var errors = new List<string>();
         foreach (var row in rows)
         {
+            // CA-specific blockers are enforced on the corresponding CA, never waived by the shared collection step.
+            if (project.Hardened != null && CaPreflight.Applies(project) && row.Role is "root-ca" or "enterprise-ca")
+                continue;
             if (row.Status is null)
                 errors.Add(ObservationStore.Describe(row) + " was imported before Foundry evaluated observations. Import it again.");
             errors.AddRange(row.Blockers);

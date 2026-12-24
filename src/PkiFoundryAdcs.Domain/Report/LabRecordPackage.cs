@@ -4,10 +4,7 @@ using System.Text;
 namespace PkiFoundryAdcs.Domain;
 
 /// <summary>
-/// A complete, self-contained export zip of the lab report: interactive HTML report, Markdown report,
-/// sequential As-Built Runbook, ALL applicable scripts for the design (even if never manually copied during the lab)
-/// with a SHA-256 manifest, plus the lab file, history, and imported evidence.
-/// Any key file or password file is strictly left out and listed in LeftOut.txt.
+/// Regenerate the report from a disposable copy. Never package lab-folder files.
 /// </summary>
 public static class LabRecordPackage
 {
@@ -42,16 +39,52 @@ public static class LabRecordPackage
     public static IReadOnlyList<string> Export(
         string projectFilePath,
         string zipPath,
-        string html,
-        string? markdownReport = null,
-        LabRunbookDocument? runbook = null,
-        string? runbookMarkdown = null,
-        string? contentRoot = null)
+        string template,
+        JourneyCatalog catalog,
+        IReadOnlyList<Citation> citations,
+        string contentRoot,
+        LabRunbookDocument? expected = null,
+        bool includeNotes = false)
     {
         var directory = Path.GetDirectoryName(projectFilePath);
         if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
             return ["The lab folder is not there."];
 
+        // A save dialog or a reused document can outlive evidence. Refuse stale output before replacing any file.
+        var project = ProjectStore.Load(projectFilePath).Value;
+        if (project == null || expected != null && !LabRunbook.CurrentCaCommands(project, expected))
+            throw new InvalidOperationException("The saved lab or CA release decisions changed. Save and regenerate the report.");
+        // Keep decision inputs, but omit journals, attachments, free text and historical file references.
+        // Step notes go in only when the person asks for them: they can hold real names, addresses and error text.
+        project.Activity.Clear();
+        project.ScriptArtifacts.Clear();
+        project.Ceremonies.Clear();
+        project.EnvironmentPrep = null;
+        project.Participants.Clear();
+        project.Charter = null;
+        project.Production = null;
+        project.Closeout = null;
+        project.Scope = "";
+        project.Seals.Clear();
+        foreach (var ratification in project.StepRatifications) ratification.Note = null;
+        foreach (var step in project.ModuleProgress)
+        {
+            step.Reason = null;
+            if (step.Ratification != null) step.Ratification.Note = null;
+        }
+        foreach (var item in project.Observations)
+        {
+            item.RelativePath = "Local evidence retained separately";
+            item.Note = null;
+            item.Notes.Clear();
+            for (int i = 0; i < item.Blockers.Count; i++) item.Blockers[i] = "Resolve local readiness blocker.";
+        }
+        var now = DateTimeOffset.UtcNow;
+        var journey = JourneyPlanner.Plan(catalog, project);
+        var runbook = LabRunbook.Build(project, journey, contentRoot, now, includeNotes);
+        var html = LabRecordHtml.Write(template, project, citations, now, journey, contentRoot, includeNotes);
+        var markdownReport = ReportWriter.Write(project, citations, now, journey, includeNotes);
+        var runbookMarkdown = LabRunbook.WriteMarkdown(project, runbook, LabScorecard.Evaluate(project, journey, now), now);
         var leftOut = new List<string>();
         var root = Path.GetFullPath(directory);
         var prefix = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
@@ -93,9 +126,17 @@ public static class LabRecordPackage
                 if (!string.IsNullOrWhiteSpace(contentRoot))
                 {
                     var fullSource = Path.Combine(contentRoot, script.RelativeSourcePath.Replace('/', Path.DirectorySeparatorChar));
-                    if (File.Exists(fullSource) && !IsKeptOut(fullSource) && writtenEntries.Add(script.BundlePath))
+                    if (!script.RelativeSourcePath.EndsWith(".ps1", StringComparison.OrdinalIgnoreCase)
+                        || Path.IsPathRooted(script.RelativeSourcePath) || script.RelativeSourcePath.Split('/').Contains("..")
+                        || !File.Exists(fullSource) || IsKeptOut(fullSource))
+                        throw new InvalidOperationException("Expected bundled script unavailable.");
+                    var bytes = File.ReadAllBytes(fullSource);
+                    if (Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)) != script.Sha256)
+                        throw new InvalidOperationException("Script changed during export.");
+                    if (writtenEntries.Add(script.BundlePath))
                     {
-                        archive.CreateEntryFromFile(fullSource, script.BundlePath);
+                        using var stream = archive.CreateEntry(script.BundlePath).Open();
+                        stream.Write(bytes);
                     }
                 }
 
@@ -112,29 +153,14 @@ public static class LabRecordPackage
                 WriteUniqueText("scripts/SHA256SUMS.txt", manifest.ToString());
         }
 
-        // Include the project file, saved artifacts, ceremony forms, and imported observations (excluding keys/secrets).
-        foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
-        {
-            var full = Path.GetFullPath(file);
-            if (string.Equals(full, Path.GetFullPath(zipPath), StringComparison.OrdinalIgnoreCase))
-                continue;
-            if (!full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                continue;
-            var relative = full[prefix.Length..].Replace(Path.DirectorySeparatorChar, '/');
-            if (relative.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
-                continue;
-            if (IsKeptOut(full))
-            {
-                leftOut.Add(relative);
-                continue;
-            }
-
-            if (writtenEntries.Add(relative))
-                archive.CreateEntryFromFile(full, relative);
-        }
+        // Inventory omissions locally only. Never read the contents or put names in the archive.
+        foreach (var file in Directory.EnumerateFiles(root, "*", new EnumerationOptions
+            { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint }))
+            if (!string.Equals(file, Path.GetFullPath(zipPath), StringComparison.OrdinalIgnoreCase))
+                leftOut.Add(file[prefix.Length..].Replace(Path.DirectorySeparatorChar, '/'));
 
         var howTo = new StringBuilder();
-        howTo.AppendLine("PKI Foundry for AD CS — Exported Lab Report & Artifact Bundle");
+        howTo.AppendLine("PKI Foundry for AD CS: lab report");
         howTo.AppendLine("=========================================================");
         howTo.AppendLine();
         howTo.AppendLine("1. Extract all files from this zip to a folder.");
@@ -147,7 +173,7 @@ public static class LabRecordPackage
         howTo.AppendLine("  report.md           Full Markdown lab report");
         howTo.AppendLine("  RUNBOOK.md          Sequential step-by-step As-Built Guide in execution order");
         howTo.AppendLine("  scripts/            Every PowerShell script required by this lab design + SHA256SUMS.txt");
-        howTo.AppendLine("  artifacts/          Any scripts, ceremony forms, or observations already saved in the lab folder");
+        howTo.AppendLine("  Reviewed evidence references only. Local history, forms, attachments and raw files are omitted.");
         howTo.AppendLine();
         howTo.AppendLine("Foundry writes scripts and guides. It does not run them and does not store passwords or private keys.");
         howTo.AppendLine("A step marked recorded is operator-attested. An imported file is checked only as far as its contents.");
@@ -155,11 +181,7 @@ public static class LabRecordPackage
 
         if (leftOut.Count > 0)
         {
-            var skipped = new StringBuilder();
-            skipped.AppendLine("Left out, because a lab report does not carry keys or passwords:");
-            foreach (var path in leftOut)
-                skipped.AppendLine("- " + path);
-            WriteUniqueText("LeftOut.txt", skipped.ToString());
+            WriteUniqueText("LeftOut.txt", $"{leftOut.Count} local files omitted. Review originals in the lab folder.");
         }
 
         return leftOut;
