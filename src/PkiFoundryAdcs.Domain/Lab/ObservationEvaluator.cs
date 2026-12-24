@@ -8,7 +8,8 @@ public sealed record ObservationAssessment(IReadOnlyList<string> Blockers, IRead
 /// </summary>
 /// <param name="ForestMode">The lab's directory answer: new (this lab builds the forest), existing, none, or null when unanswered.</param>
 /// <param name="Domain">The lab domain's name, or null when not answered yet.</param>
-public sealed record ReadinessContext(bool Offline, string? ForestMode, string? Domain)
+/// <param name="ForestExists">The lab's own forest is there: its step is recorded, or stated as in place.</param>
+public sealed record ReadinessContext(bool Offline, string? ForestMode, string? Domain, bool ForestExists = false)
 {
     public static ReadinessContext? For(LabProject? project, ServerReadinessDocument document)
     {
@@ -18,11 +19,11 @@ public sealed record ReadinessContext(bool Offline, string? ForestMode, string? 
         var name = document.Server?.ComputerName ?? document.Collector.ComputerName;
         var machine = plan.Machines.FirstOrDefault(item => string.Equals(item.Name, name, StringComparison.OrdinalIgnoreCase))
             ?? plan.Machines.FirstOrDefault(item => item.ReadinessRole == document.IntendedRole);
-        return new ReadinessContext(machine?.Offline == true, JourneyPlanner.ForestMode(project), DirectoryTarget.Domain(project));
+        return new ReadinessContext(machine?.Offline == true, JourneyPlanner.ForestMode(project), DirectoryTarget.Domain(project), LabInPlace.ForestExists(project));
     }
 
     /// <summary>The lab builds a new forest, so no member can join a domain until its domain controller is promoted.</summary>
-    public bool DomainLater => ForestMode == JourneyPlanner.ForestNew;
+    public bool DomainLater => ForestMode == JourneyPlanner.ForestNew && !ForestExists;
 
     public bool NoDirectory => ForestMode == JourneyPlanner.ForestNone;
 
@@ -58,7 +59,13 @@ public static class ObservationEvaluator
         switch (document.IntendedRole)
         {
             case "domain-controller" or "child-domain-controller":
-                if (server.PartOfDomain)
+                // Once the forest exists, its domain controller is in the domain, as it should be.
+                var expected = context is { ForestExists: true }
+                    && (document.IntendedRole == "child-domain-controller" || string.Equals(server.Domain, context.Domain, StringComparison.OrdinalIgnoreCase)
+                        || context.Domain?.EndsWith("." + server.Domain, StringComparison.OrdinalIgnoreCase) == true);
+                if (server.PartOfDomain && context is { ForestExists: true } && !expected)
+                    blockers.Add(who + " is in " + server.Domain + ", but the design's domain is " + context.DomainName + ". Correct the design, or read the right server.");
+                else if (server.PartOfDomain && !expected)
                     blockers.Add(who + " is already joined to " + server.Domain + ". " + (document.IntendedRole == "domain-controller"
                         ? "The forest script builds a new forest on a workgroup computer and refuses a joined one."
                         : "The child domain script promotes a workgroup computer and refuses a joined one."));
@@ -113,17 +120,86 @@ public static class ObservationEvaluator
     public static IReadOnlyList<string> AgainstPlan(ServerReadinessDocument document, LabInventoryPlan plan)
     {
         var notes = new List<string>();
-        var machine = plan.ToBuild.FirstOrDefault(item => item.ReadinessRole == document.IntendedRole);
-        if (machine is null || document.Server is not { } server)
+        if (document.Server is not { } server)
+            return notes;
+        // A lab can have two servers with one role, such as a root CA per hierarchy: the file belongs to the one it names.
+        var peers = plan.ToBuild.Where(item => item.ReadinessRole == document.IntendedRole).ToList();
+        var machine = peers.FirstOrDefault(item => string.Equals(item.Name, server.ComputerName.Trim(), StringComparison.OrdinalIgnoreCase))
+            ?? peers.FirstOrDefault();
+        if (machine is null)
             return notes;
 
         var who = Who(server.ComputerName, ObservationStore.RoleLabel(document.IntendedRole));
-        if (!string.Equals(server.ComputerName, machine.Name, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(server.ComputerName.Trim(), machine.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            if (peers.Count > 1)
+            {
+                // Which of them it is cannot be told, so its address is not compared with either.
+                notes.Add(who + " is named " + server.ComputerName + ", but the inventory names no " + ObservationStore.RoleLabel(document.IntendedRole) + " that way. It names "
+                    + string.Join(" and ", peers.Select(item => item.Name)) + ". Rename the computer to the one it is, or rename it in the inventory, before the CA and domain steps.");
+                return notes;
+            }
+
             notes.Add(who + " is named " + server.ComputerName + ", but the inventory names it " + machine.Name + ". Rename the computer, or rename it in the inventory, before the CA and domain steps.");
+        }
         if (machine.Address is { } planned && !server.Ipv4.Contains(planned, StringComparer.Ordinal))
             notes.Add(who + " reported " + (server.Ipv4.Count == 0 ? "no IPv4 address" : string.Join(", ", server.Ipv4)) + ", not its planned fixed address " + planned + ".");
         if (machine.Address is not null && plan.DnsServer is { } dns && !server.DnsServers.Contains(dns, StringComparer.Ordinal))
             notes.Add(who + " does not use the lab DNS server " + dns + ".");
+        return notes;
+    }
+
+    /// <summary>
+    /// Compares a CA's readiness file with where the design puts its key: whether Windows has the provider, whether a
+    /// TPM can hold the key, and whether a hardware provider is installed that the design does not use. Each is a note.
+    /// A file from before the script listed key providers adds nothing.
+    /// </summary>
+    public static IReadOnlyList<string> AgainstKeyStorage(ServerReadinessDocument document, LabInventoryPlan plan,
+        IReadOnlyDictionary<string, string> answers, LabProject? project = null)
+    {
+        var notes = new List<string>();
+        if (document.Server is not { KeyProviders: { } providers } server)
+            return notes;
+        var peers = plan.ToBuild.Where(item => item.ReadinessRole == document.IntendedRole).ToList();
+        var machine = peers.FirstOrDefault(item => string.Equals(item.Name, server.ComputerName.Trim(), StringComparison.OrdinalIgnoreCase))
+            ?? (peers.Count == 1 ? peers[0] : null);
+        if (machine is null || LabKeyStorage.AlgorithmFor(answers, machine.Key) is not { } algorithm)
+            return notes;
+        var provider = machine.KeyProvider?.Name ?? (project?.Hardened is null ? LabKeyStorage.NameFor(answers, algorithm)
+            : HardenedLab.ProviderNameForMachine(project, machine.Key, algorithm));
+        if (string.IsNullOrWhiteSpace(provider))
+            return notes;
+
+        var who = Who(server.ComputerName, ObservationStore.RoleLabel(document.IntendedRole));
+        var listed = providers.Any(item => string.Equals(item.Name, provider, StringComparison.OrdinalIgnoreCase));
+        if (string.Equals(provider, LabKeyStorage.TpmName, StringComparison.OrdinalIgnoreCase))
+        {
+            if (!string.Equals(machine.Name, server.ComputerName.Trim(), StringComparison.OrdinalIgnoreCase))
+                return notes;
+            if (LabKeyStorage.TpmSupport(algorithm, server.Tpm) == false)
+                notes.Add(LabKeyStorage.TpmMismatch(who, algorithm, server.Tpm));
+            else if (server.Tpm is not { Available: true } tpm)
+                notes.Add(who + " has no TPM that answers, and the design creates its " + algorithm + " key in the " + LabKeyStorage.TpmName
+                    + ". Turn on the VM's virtual TPM, or the computer's TPM, and read it again.");
+            else if (LabKeyStorage.TpmSupport(algorithm, tpm) is null)
+                notes.Add(who + " has not reported limits for " + algorithm + ". TPM compatibility is pending. Repeat readiness on this CA.");
+        }
+        else if (!listed && !LabKeyStorage.IsBuiltInSoftware(provider))
+        {
+            notes.Add(who + " does not have " + provider + " yet. Install it before the Key storage step: the CA install creates the " + algorithm + " key there.");
+        }
+
+        // A hardware provider the design does not use, such as an HSM's KSP on a CA whose key stays in software.
+        if (LabKeyStorage.IsBuiltInSoftware(provider))
+        {
+            var hardware = providers
+                .Where(item => CspKspCatalog.Classify(item.Name) == LabKeyStorage.Custom)
+                .Select(item => item.Name)
+                .ToList();
+            if (hardware.Count > 0)
+                notes.Add(who + " has " + string.Join(" and ", hardware) + " installed, which the provider catalog lists as an HSM, but the design keeps this CA's key in the " + provider + ".");
+        }
+
         return notes;
     }
 

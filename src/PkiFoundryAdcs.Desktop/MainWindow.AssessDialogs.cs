@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
@@ -47,7 +48,7 @@ public partial class MainWindow
             Style = Chip("ChipButtonPrimary"),
             Padding = new Thickness(14, 6, 14, 6),
             Margin = new Thickness(0, 0, 8, 0),
-            ToolTip = "Close this popup, mark the section reviewed, collapse it, and advance to the next section."
+            ToolTip = "Mark this section reviewed and go to the next one."
         };
         markCloseBtn.Click += (_, _) =>
         {
@@ -63,6 +64,8 @@ public partial class MainWindow
             Padding = new Thickness(14, 6, 14, 6)
         };
         doneBtn.Click += (_, _) => dlg.Close();
+        AutomationProperties.SetAutomationId(dlg, "AssessDialog");
+        AutomationProperties.SetAutomationId(doneBtn, "AssessDialogClose");
         headBtns.Children.Add(doneBtn);
         DockPanel.SetDock(headBtns, Dock.Right);
         headDock.Children.Add(headBtns);
@@ -133,6 +136,14 @@ public partial class MainWindow
         };
         DockPanel.SetDock(copyBtn, Dock.Right);
         top.Children.Add(copyBtn);
+        // Run lines for the assessment collector get its code summary beside Copy.
+        if (CodeSummaryWindow.ForCommand(label, command, command, null) is { } explain)
+        {
+            explain.Margin = new Thickness(0, 0, 6, 0);
+            DockPanel.SetDock(explain, Dock.Right);
+            top.Children.Add(explain);
+        }
+
         top.Children.Add(new TextBlock
         {
             Text = label,
@@ -162,7 +173,7 @@ public partial class MainWindow
         var (exists, _, scriptText) = LoadCollectorScript();
         var inner = new StackPanel { Margin = new Thickness(0, 6, 0, 2) };
         inner.Children.Add(CommandCopyBlock(
-            $"1) Create C:\\Temp\\PkiFoundry on {targetHostLabel}:",
+            $"Create C:\\Temp\\PkiFoundry on {targetHostLabel}:",
             @"New-Item -ItemType Directory -Force -Path C:\Temp\PkiFoundry | Out-Null; Set-Location C:\Temp\PkiFoundry"));
 
         var bar = new WrapPanel { Margin = new Thickness(0, 0, 0, 4) };
@@ -190,6 +201,11 @@ public partial class MainWindow
             StatusText.Text = "Copied Get-PkiPostureAssessment.ps1 to clipboard.";
         };
         bar.Children.Add(copyScriptBtn);
+        if (CodeSummaryWindow.ForFile("Get-PkiPostureAssessment.ps1", "Assess") is { } explain)
+        {
+            explain.Margin = new Thickness(0, 0, 8, 4);
+            bar.Children.Add(explain);
+        }
         inner.Children.Add(bar);
 
         inner.Children.Add(new TextBlock
@@ -203,7 +219,7 @@ public partial class MainWindow
 
         inner.Children.Add(new Expander
         {
-            Header = "Inspect full plaintext script (" + scriptText.Split('\n').Length + " lines — strictly read-only)",
+            Header = "Read the script (" + scriptText.Split('\n').Length + " lines, read-only)",
             FontSize = 11.5,
             Foreground = (Brush)FindResource("Muted"),
             IsExpanded = false,
@@ -234,7 +250,7 @@ public partial class MainWindow
             Margin = new Thickness(0, 0, 0, 10),
             Child = new Expander
             {
-                Header = $"Prep on {targetHostLabel}: Create C:\\Temp\\PkiFoundry & copy Get-PkiPostureAssessment.ps1",
+                Header = $"First, on {targetHostLabel}: create C:\\Temp\\PkiFoundry and copy the script to it",
                 FontSize = 12,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = TealInk,
@@ -348,8 +364,8 @@ public partial class MainWindow
 
         OpenAssessSectionDialog(
             "sec-ca",
-            "1. CA Inventory, AD Trust Stores & Cryptography",
-            "Discover every Root CA, NTAuth CA, AIA cert, and Enterprise Issuing CA published in Active Directory — catch legacy SHA-1 or decommissioned CAs still trusted by endpoints.",
+            "1. CAs, trust and algorithms",
+            "Find every CA that Active Directory publishes, including old ones your computers still trust.",
             (dlg, refresh) =>
             {
                 var body = new StackPanel();
@@ -358,7 +374,7 @@ public partial class MainWindow
                 var disc = new StackPanel();
                 disc.Children.Add(new TextBlock
                 {
-                    Text = "Run this once from any domain-joined machine. It reads Trusted Roots, NTAuth, AIA, Enrollment Services, and every published Certificate Template in AD — catching forgotten SHA-1 roots as well as weak leaf templates (e.g., RSA-1024/2048 or legacy SHA-1 CSPs hiding beneath an RSA-4096 Root).",
+                    Text = "Run this once on any domain computer. It reads the CA certificates and templates that AD publishes, and changes nothing. A strong root can still have weak templates under it.",
                     FontSize = 12,
                     Foreground = (Brush)FindResource("Muted"),
                     TextWrapping = TextWrapping.Wrap,
@@ -366,12 +382,12 @@ public partial class MainWindow
                 });
                 disc.Children.Add(StageOnTargetMachineBlock(dlg, "this domain-joined machine (workstation, jump host, or DC)"));
                 disc.Children.Add(CommandCopyBlock(
-                    "Read-only AD PKI + Template crypto-floor inventory (add -ForestDnsName <fqdn> for trusted forests):",
+                    "Read the CAs and templates in AD (add -ForestDnsName <fqdn> for a trusted forest):",
                     @"Set-Location C:\Temp\PkiFoundry; .\Get-PkiPostureAssessment.ps1 -Scope AdInventory -OutputPath .\ad-pki-inventory.json -Detailed"));
-                disc.Children.Add(ImportJsonActionBar(dlg, refresh, "Import AD Inventory JSON..."));
+                disc.Children.Add(ImportJsonActionBar(dlg, refresh, "Import the AD results…"));
                 body.Children.Add(CollapsibleDialogCard(
                     "step-a",
-                    "Step A — Discover AD CAs, Trust Stores & Published Template Crypto Floor (optional)",
+                    "Step A: Read Active Directory (optional)",
                     _assessment.AdTrustEntries.Count > 0 ? "Imported \u2713" : "Optional",
                     _assessment.AdTrustEntries.Count > 0 ? "#DCFCE7" : "#F1F5F9",
                     _assessment.AdTrustEntries.Count > 0 ? "#166534" : "#475569",
@@ -382,7 +398,7 @@ public partial class MainWindow
                 var triage = new StackPanel();
                 var legendToggle = new Expander
                 {
-                    Header = "(?) What do Trusted Root, NTAuth, Enrollment Services, and AD AIA mean?",
+                    Header = "What do Trusted Root, NTAuth, Enrollment Services and AIA mean?",
                     FontSize = 11.5,
                     Foreground = TealInk,
                     Margin = new Thickness(0, 0, 0, 8),
@@ -408,7 +424,7 @@ public partial class MainWindow
 
                 triage.Children.Add(new TextBlock
                 {
-                    Text = "CAs published across multiple AD stores (Enrollment Services, NTAuth, AD AIA, Trusted Root) are grouped by certificate thumbprint so you triage each unique CA once. Hover any store pill (?) to see what that AD store controls.",
+                    Text = "A CA in several AD stores is listed once. Point at a store name to see what it controls.",
                     FontSize = 12,
                     Foreground = (Brush)FindResource("Muted"),
                     TextWrapping = TextWrapping.Wrap,
@@ -428,7 +444,7 @@ public partial class MainWindow
                         Margin = new Thickness(0, 0, 0, 10),
                         Child = new TextBlock
                         {
-                            Text = "No AD trust-store entries imported yet. Import ad-pki-inventory.json above, or add your known Root / NTAuth / Issuing CAs manually below.",
+                            Text = "Nothing imported yet. Import ad-pki-inventory.json above, or add the CAs you know below.",
                             FontSize = 12,
                             Foreground = (Brush)FindResource("Muted"),
                             TextWrapping = TextWrapping.Wrap
@@ -473,7 +489,7 @@ public partial class MainWindow
                         {
                             (CaLifecycleStatus.ActiveProduction, "Active production"),
                             (CaLifecycleStatus.LegacyMigrating, "Legacy / migrating"),
-                            (CaLifecycleStatus.DecommissionedStillTrusted, "Decommissioned — still in AD"),
+                            (CaLifecycleStatus.DecommissionedStillTrusted, "Retired, but still in AD"),
                             (CaLifecycleStatus.Unsure, "Unsure / needs triage")
                         };
                         for (var i = 0; i < statusOpts.Length; i++)
@@ -543,7 +559,7 @@ public partial class MainWindow
                                 LabKeyStorage.QuasiHardware => ("#CCFBF1", "#115E59"),
                                 _ => ("#FEF3C7", "#92400E")
                             };
-                            var kPill = MiniPill((entry.KspObserved ? "Observed: " : "") + entry.KspCategoryLabel(), kBg, kInk);
+                            var kPill = MiniPill((entry.KspObserved ? "Configured: " : "Declared: ") + entry.KspCategoryLabel(), kBg, kInk);
                             if (!string.IsNullOrWhiteSpace(entry.KspProvider))
                                 kPill.ToolTip = "CSP/KSP: " + entry.KspProvider;
                             line1.Children.Add(kPill);
@@ -590,7 +606,7 @@ public partial class MainWindow
                             + (string.IsNullOrWhiteSpace(entry.SignatureHash) ? "" : $" / {entry.SignatureHash}")
                             + $" · Valid: {entry.ValidityRangeDisplay}"
                             + (string.IsNullOrWhiteSpace(entry.DnsHostName) ? "" : $" · Host: {entry.DnsHostName}")
-                            + (entry.PublishedTemplateCount > 0 ? $" · {entry.PublishedTemplateCount} template(s)" : "")
+                            + (entry.PublishedTemplateCount > 0 ? " · " + Words.Count(entry.PublishedTemplateCount, "template") : "")
                             + shortThumbMeta;
                         info.Children.Add(new TextBlock { Text = meta, FontSize = 11.5, Foreground = (Brush)FindResource("Muted"), TextWrapping = TextWrapping.Wrap });
                         row.Children.Add(info);
@@ -602,7 +618,7 @@ public partial class MainWindow
 
                 // Collapsible manual add CA mini-form (stays collapsed by default so imported inventories stay uncluttered)
                 var addStack = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
-                addStack.Children.Add(new TextBlock { Text = "Enter a CA name and its store, algorithm, signature hash, and status (useful when you cannot run the AD script):", FontSize = 11.5, Foreground = (Brush)FindResource("Muted"), Margin = new Thickness(0, 0, 0, 6) });
+                addStack.Children.Add(new TextBlock { Text = "For when you can't run the AD script:", FontSize = 11.5, Foreground = (Brush)FindResource("Muted"), Margin = new Thickness(0, 0, 0, 6) });
                 var addRow = new WrapPanel { Orientation = Orientation.Horizontal };
 
                 var storeCombo = new ComboBox { Width = 136, MinHeight = 32, Margin = new Thickness(0, 0, 6, 6), FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
@@ -624,7 +640,7 @@ public partial class MainWindow
                 var lifeCombo = new ComboBox { Width = 210, MinHeight = 32, Margin = new Thickness(0, 0, 6, 6), FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
                 foreach (var l in new[]
                 {
-                    (CaLifecycleStatus.DecommissionedStillTrusted, "Decommissioned — still in AD"),
+                    (CaLifecycleStatus.DecommissionedStillTrusted, "Retired, but still in AD"),
                     (CaLifecycleStatus.ActiveProduction, "Active production"),
                     (CaLifecycleStatus.LegacyMigrating, "Legacy / migrating"),
                     (CaLifecycleStatus.Unsure, "Unsure / needs triage")
@@ -669,7 +685,7 @@ public partial class MainWindow
 
                 var addExpander = new Expander
                 {
-                    Header = "+ Add a CA / trust entry manually (optional)",
+                    Header = "Add a CA by hand (optional)",
                     FontSize = 12,
                     FontWeight = FontWeights.SemiBold,
                     Foreground = TealInk,
@@ -690,10 +706,10 @@ public partial class MainWindow
 
                 body.Children.Add(CollapsibleDialogCard(
                     "step-b",
-                    $"Step B — Triage Unique Published CAs ({groupedCas.Count} unique CA cert(s))",
+                    $"Step B: Sort the published CAs ({groupedCas.Count})",
                     _assessment.TrustHygieneRiskCount > 0
-                        ? $"{_assessment.TrustHygieneRiskCount} risk(s)"
-                        : groupedCas.Count > 0 ? $"{groupedCas.Count} CA(s) · Clean" : "None yet",
+                        ? Words.Count(_assessment.TrustHygieneRiskCount, "risk")
+                        : groupedCas.Count > 0 ? Words.Count(groupedCas.Count, "CA") + " · Clean" : "None yet",
                     _assessment.TrustHygieneRiskCount > 0 ? "#FEE2E2" : groupedCas.Count > 0 ? "#DCFCE7" : "#F1F5F9",
                     _assessment.TrustHygieneRiskCount > 0 ? "#991B1B" : groupedCas.Count > 0 ? "#166534" : "#475569",
                     triage, refresh, _assessment.TrustHygieneRiskCount > 0 ? "#FCA5A5" : null));
@@ -715,7 +731,7 @@ public partial class MainWindow
                     {
                         tplCard.Children.Add(new TextBlock
                         {
-                            Text = "An RSA-4096 or ECDSA P-384 Root CA does not protect endpoints if published templates still issue RSA-1024/2048 or legacy SHA-1 CSP leaf certificates:",
+                            Text = "A strong root does not help a computer whose own certificate is weak. These templates can still issue one:",
                             FontSize = 12,
                             Foreground = (Brush)FindResource("Muted"),
                             TextWrapping = TextWrapping.Wrap,
@@ -729,14 +745,14 @@ public partial class MainWindow
                             tr.Children.Add(sev);
                             var txt = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
                             txt.Inlines.Add(new Run(t.Name) { FontWeight = FontWeights.SemiBold });
-                            txt.Inlines.Add(new Run($" ({t.Algorithm}) — {t.Issue}") { Foreground = (Brush)FindResource("Muted"), FontSize = 11.5 });
+                            txt.Inlines.Add(new Run($" ({t.Algorithm}): {t.Issue}") { Foreground = (Brush)FindResource("Muted"), FontSize = 11.5 });
                             tr.Children.Add(txt);
                             tplCard.Children.Add(tr);
                         }
                     }
                     body.Children.Add(CollapsibleDialogCard(
                         "step-tpl",
-                        $"Published Leaf Certificate Templates ({_assessment.FlaggedTemplates.Count} flagged of {Math.Max(_assessment.PublishedTemplateTotal, _assessment.FlaggedTemplates.Count)})",
+                        $"Published templates ({_assessment.FlaggedTemplates.Count} flagged of {Math.Max(_assessment.PublishedTemplateTotal, _assessment.FlaggedTemplates.Count)})",
                         _assessment.FlaggedTemplates.Count == 0 ? "CNSA 1.0 OK" : $"{_assessment.FlaggedTemplates.Count} flagged",
                         _assessment.FlaggedTemplates.Count == 0 ? "#DCFCE7" : _assessment.HighRiskTemplateCount > 0 ? "#FEE2E2" : "#FEF3C7",
                         _assessment.FlaggedTemplates.Count == 0 ? "#166534" : _assessment.HighRiskTemplateCount > 0 ? "#991B1B" : "#92400E",
@@ -747,17 +763,17 @@ public partial class MainWindow
                 var rootCard = new StackPanel();
                 rootCard.Children.Add(new TextBlock
                 {
-                    Text = "Even when AD Enrollment Services shows 1 active Issuing CA, an Offline Root CA database can contain 4–6 active unrevoked Subordinate CA certificates from past migrations or rebuilds. Run this read-only command on your Standalone Root CA to compare every unrevoked cert minted by the Root against AD.",
+                    Text = "Run on the offline root to compare issued subordinate certificates with AD and check the active certificate, key provider and export policy. Keep the root offline.",
                     FontSize = 12,
                     Foreground = (Brush)FindResource("Muted"),
                     TextWrapping = TextWrapping.Wrap,
                     Margin = new Thickness(0, 0, 0, 8)
                 });
-                rootCard.Children.Add(StageOnTargetMachineBlock(dlg, "your Offline Standalone Root CA"));
+                rootCard.Children.Add(StageOnTargetMachineBlock(dlg, "your offline root CA"));
                 rootCard.Children.Add(CommandCopyBlock(
-                    "Read-only Root CA ledger audit (run on Offline Standalone Root CA):",
+                    "Read the root CA's records (run on the offline root):",
                     "Set-Location C:\\Temp\\PkiFoundry; .\\Get-PkiPostureAssessment.ps1 -Scope RootAudit -OutputPath .\\root-subca-ledger.json -Detailed\r\n# Or quick manual check:\r\ncertutil -view -restrict \"Disposition=20\" -out \"RequestID,CommonName,NotAfter,SerialNumber\""));
-                rootCard.Children.Add(ImportJsonActionBar(dlg, refresh, "Import Root SubCA Ledger JSON..."));
+                rootCard.Children.Add(ImportJsonActionBar(dlg, refresh, "Import root ledger and key check…"));
 
                 if (_assessment.RootIssuedSubCas.Count > 0)
                 {
@@ -773,8 +789,8 @@ public partial class MainWindow
                         Child = new TextBlock
                         {
                             Text = matchOk
-                                ? $"Ledger reconciled: {_assessment.RootIssuedSubCas.Count} active unrevoked SubCA cert(s) in Root DB matches {_assessment.ExpectedActiveSubCaCount} expected active Issuing CA(s) in AD."
-                                : $"MISMATCH: Root CA DB contains {_assessment.RootIssuedSubCas.Count} active unrevoked cert(s), but only {_assessment.ExpectedActiveSubCaCount} active Issuing CA(s) are published in AD ({_assessment.UnaccountedRootSubCaCount} unaccounted!). Revoke any retired or unknown SubCAs.",
+                                ? $"They match: the root has {Words.Count(_assessment.RootIssuedSubCas.Count, "CA certificate")} not revoked, and AD publishes {Words.Count(_assessment.ExpectedActiveSubCaCount, "active issuing CA")}."
+                                : $"They don't match: the root has {Words.Count(_assessment.RootIssuedSubCas.Count, "CA certificate")} not revoked, and AD publishes {Words.Count(_assessment.ExpectedActiveSubCaCount, "active issuing CA")}. {_assessment.UnaccountedRootSubCaCount} unaccounted for. Find out what each one is, and revoke any that is retired or unknown.",
                             FontSize = 12,
                             Foreground = matchOk ? Freeze("#065F46") : Freeze("#991B1B"),
                             TextWrapping = TextWrapping.Wrap
@@ -790,10 +806,10 @@ public partial class MainWindow
                 }
                 body.Children.Add(CollapsibleDialogCard(
                     "step-c",
-                    "Step C — Offline Standalone Root CA SubCA Ledger Audit",
+                    "Step C: Check what the offline root signed",
                     _assessment.RootIssuedSubCas.Count == 0
                         ? "Optional"
-                        : _assessment.UnaccountedRootSubCaCount > 0 ? $"{_assessment.UnaccountedRootSubCaCount} shadow SubCA(s)" : "Reconciled \u2713",
+                        : _assessment.UnaccountedRootSubCaCount > 0 ? _assessment.UnaccountedRootSubCaCount + " unaccounted for" : "Matches \u2713",
                     _assessment.RootIssuedSubCas.Count == 0 ? "#F1F5F9" : _assessment.UnaccountedRootSubCaCount > 0 ? "#FEE2E2" : "#DCFCE7",
                     _assessment.RootIssuedSubCas.Count == 0 ? "#475569" : _assessment.UnaccountedRootSubCaCount > 0 ? "#991B1B" : "#166534",
                     rootCard, refresh, _assessment.UnaccountedRootSubCaCount > 0 ? "#FCA5A5" : null));
@@ -805,7 +821,7 @@ public partial class MainWindow
                 // D1: Per-CA Inventory pulled straight from Step B (Validity From -> To, CNSA/NIST deadline, & per-CA CSP/KSP)
                 arch.Children.Add(new TextBlock
                 {
-                    Text = $"Per-CA Key Protection & CNSA Validity Check ({groupedCas.Count} CA(s) from Step B)",
+                    Text = $"Key protection and dates for each CA ({groupedCas.Count} from step B)",
                     FontSize = 12.5,
                     FontWeight = FontWeights.SemiBold,
                     Margin = new Thickness(0, 2, 0, 4)
@@ -822,7 +838,7 @@ public partial class MainWindow
                         Margin = new Thickness(0, 0, 0, 10),
                         Child = new TextBlock
                         {
-                            Text = "No CAs imported yet. Import AD inventory in Step A (or add CAs in Step B) to inspect every CA's From -> To validity, CNSA 2030/2035 deadline status, and per-CA CSP/KSP — or configure your overall Online Issuing CA and Offline Root CA key protection below.",
+                            Text = "No CAs yet. Import them in step A or add them in step B to see each one's dates and key provider. Or answer for all of them below.",
                             FontSize = 11.5,
                             Foreground = Freeze("#075985"),
                             TextWrapping = TextWrapping.Wrap
@@ -833,7 +849,7 @@ public partial class MainWindow
                 {
                     arch.Children.Add(new TextBlock
                     {
-                        Text = "Each CA discovered in Step B is listed below with its validity window (From \u2192 To), expiration/CNSA timeline check, and CSP/KSP provider. Running -Scope LocalCa (on Issuing CAs) or -Scope RootAudit (on Offline Roots) auto-populates the exact Windows CSP/KSP provider; otherwise select how each CA's private key is protected.",
+                        Text = "LocalCa and RootAudit check the configured provider and the installed key. Manual selections are declarations. See CA key protection for the observed results.",
                         FontSize = 11.5,
                         Foreground = (Brush)FindResource("Muted"),
                         TextWrapping = TextWrapping.Wrap,
@@ -844,7 +860,7 @@ public partial class MainWindow
                     {
                         var caEntry = group.Primary;
                         var isRoot = caEntry.IsRootCa && !group.Stores.Contains("IssuingCa", StringComparer.OrdinalIgnoreCase);
-                        var roleText = isRoot ? "Offline Root CA" : group.Stores.Contains("IssuingCa", StringComparer.OrdinalIgnoreCase) ? "Online Issuing CA" : "Intermediate / Trust CA";
+                        var roleText = isRoot ? "Offline root CA" : group.Stores.Contains("IssuingCa", StringComparer.OrdinalIgnoreCase) ? "Online issuing CA" : "Intermediate or trusted CA";
                         var (roleBg, roleInk) = isRoot ? ("#E0F2FE", "#075985") : ("#CCFBF1", "#115E59");
                         var currentCaKsp = group.Entries.Select(e => e.KspMode).FirstOrDefault(m => !string.IsNullOrWhiteSpace(m)) ?? "";
                         var currentProvider = group.Entries.Select(e => e.KspProvider).FirstOrDefault(p => !string.IsNullOrWhiteSpace(p)) ?? "";
@@ -874,16 +890,16 @@ public partial class MainWindow
                             ? new[]
                             {
                                 ("", "Unsure / needs clarification"),
-                                (LabKeyStorage.Software, "Pure Software"),
-                                (LabKeyStorage.QuasiHardware, "Quasi-hardware (bound later)"),
+                                (LabKeyStorage.Software, "Software"),
+                                (LabKeyStorage.QuasiHardware, "Software-then-hardware (bound later)"),
                                 (LabKeyStorage.Native, "Minted in a vTPM, smart card, or YubiKey"),
                                 (LabKeyStorage.Custom, "Named HSM")
                             }
                             : new[]
                             {
                                 ("", "Unsure / needs clarification"),
-                                (LabKeyStorage.Software, "Pure Software (-10)"),
-                                (LabKeyStorage.QuasiHardware, "Quasi-hardware, bound later (5/8)"),
+                                (LabKeyStorage.Software, "Software (-10)"),
+                                (LabKeyStorage.QuasiHardware, "Software-then-hardware, bound later (5/8)"),
                                 (LabKeyStorage.Native, "Minted in the device (8/8)"),
                                 (LabKeyStorage.Custom, "Named HSM (8/8)")
                             };
@@ -901,7 +917,10 @@ public partial class MainWindow
                             if (kspPicker.SelectedItem is ComboBoxItem ci && ci.Tag is string chosen)
                             {
                                 foreach (var e in group.Entries)
+                                {
                                     e.KspMode = chosen;
+                                    e.KspObserved = false;
+                                }
                                 _assessment.SyncKeyProtectionFromPerCaInventory();
                                 refresh();
                             }
@@ -927,7 +946,7 @@ public partial class MainWindow
                             caHead.Children.Add(cPill);
                         }
                         if (isKspObs)
-                            caHead.Children.Add(MiniPill("Observed KSP", "#DCFCE7", "#166534"));
+                            caHead.Children.Add(MiniPill("Configured provider", "#DCFCE7", "#166534"));
                         caInfo.Children.Add(caHead);
 
                         var validLine = $"Algorithm: {caEntry.Algorithm}"
@@ -939,7 +958,7 @@ public partial class MainWindow
                         {
                             caInfo.Children.Add(new TextBlock
                             {
-                                Text = $"Expired on {caEntry.NotAfterUtc} — remove stale certificate from AD trust stores or renew/replace.",
+                                Text = $"Expired on {caEntry.NotAfterUtc}. Remove it from AD, or replace it.",
                                 FontSize = 11,
                                 FontWeight = FontWeights.SemiBold,
                                 Foreground = Freeze("#991B1B"),
@@ -951,7 +970,7 @@ public partial class MainWindow
                         {
                             caInfo.Children.Add(new TextBlock
                             {
-                                Text = $"Won't expire before deadline: valid until {caEntry.NotAfterUtc}, exceeding NIST IR 8547's 2030 RSA-2048 deprecation deadline.",
+                                Text = $"Valid until {caEntry.NotAfterUtc}, past 2030, when NIST IR 8547 deprecates RSA-2048.",
                                 FontSize = 11,
                                 FontWeight = FontWeights.SemiBold,
                                 Foreground = Freeze("#991B1B"),
@@ -963,7 +982,7 @@ public partial class MainWindow
                         {
                             caInfo.Children.Add(new TextBlock
                             {
-                                Text = $"Won't expire before deadline: classical {caEntry.Algorithm} is valid until {caEntry.NotAfterUtc}, past the 2035 CNSA 2.0 / NIST IR 8547 transition deadline.",
+                                Text = $"Valid until {caEntry.NotAfterUtc}, past 2035, when NIST IR 8547 disallows {caEntry.Algorithm}.",
                                 FontSize = 11,
                                 Foreground = Freeze("#92400E"),
                                 TextWrapping = TextWrapping.Wrap,
@@ -972,10 +991,10 @@ public partial class MainWindow
                         }
 
                         var provLine = !string.IsNullOrWhiteSpace(currentProvider)
-                            ? $"Discovered CSP/KSP: {currentProvider}  [{caEntry.KspCategoryLabel()}]"
+                            ? $"Configured provider · {currentProvider}"
                             : caEntry.IsMlDsa
-                                ? "CSP/KSP not yet observed locally (Windows ML-DSA uses Microsoft Software KSP unless backed by a PQC-capable HSM)."
-                                : "CSP/KSP not yet observed via -Scope LocalCa / -Scope RootAudit — clarify on the right.";
+                                ? "Provider not read yet. On Windows, ML-DSA keys are in software unless an HSM supports them."
+                                : "Provider not read yet. Choose it on the right.";
                         caInfo.Children.Add(new TextBlock { Text = provLine, FontSize = 11, Foreground = (Brush)FindResource("Muted"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) });
 
                         caRow.Children.Add(caInfo);
@@ -999,14 +1018,14 @@ public partial class MainWindow
                         {
                             new TextBlock
                             {
-                                Text = "1) Online Issuing CA Key Protection (Network-Reachable CAs — Risk 2 Exfiltration Defense)" + (_assessment.IsObserved("kspMode") ? " · Observed" : ""),
+                                Text = "Online issuing CA keys" + (_assessment.IsObserved("kspMode") ? " · Observed" : ""),
                                 FontSize = 12,
                                 FontWeight = FontWeights.SemiBold,
                                 Margin = new Thickness(0, 0, 0, 2)
                             },
                             new TextBlock
                             {
-                                Text = "Applies to network-reachable online issuing CAs. Software is 0/8 and a -10 point deduction. A software key bound later is 5/8. A key minted in the device or a named HSM is 8/8.",
+                                Text = "Out of 8 points: 0 for a software key, with 10 more taken off, because it can be copied off the server. 5 for a software key moved into hardware. 8 for one created in hardware.",
                                 FontSize = 11.5,
                                 Foreground = (Brush)FindResource("Muted"),
                                 TextWrapping = TextWrapping.Wrap,
@@ -1037,9 +1056,9 @@ public partial class MainWindow
                     ("software-exposed", "Software, not air-gapped, no ceremony (0/4)"),
                     (LabKeyStorage.Software, "Software, air-gapped, no ceremony (1/4)"),
                     ("software-ceremony", "Software, air-gapped, witnessed ceremony (2/4)"),
-                    (LabKeyStorage.QuasiHardware, "Quasi-hardware: created in software, then bound (3/4 with ceremony)"),
-                    (LabKeyStorage.Native, "Pure hardware: minted in a vTPM, smart card, or YubiKey (4/4 with ceremony)"),
-                    (LabKeyStorage.Custom, "Pure hardware: named HSM or other KSP (4/4 with ceremony)")
+                    (LabKeyStorage.QuasiHardware, "Software-then-hardware: created in software, then bound (3/4 with ceremony)"),
+                    (LabKeyStorage.Native, "Hardware: minted in a vTPM, smart card, or YubiKey (4/4 with ceremony)"),
+                    (LabKeyStorage.Custom, "Hardware: named HSM or other KSP (4/4 with ceremony)")
                 ], custodySelection, v =>
                 {
                     _assessment.OfflineRootKeyMode = v is "software-exposed" or "software-ceremony" ? LabKeyStorage.Software : v;
@@ -1083,7 +1102,7 @@ public partial class MainWindow
                         {
                             new TextBlock
                             {
-                                Text = "2) Offline Root CA Key Protection & Custody" + (_assessment.IsObserved("offlineRootKspMode") ? " · Observed" : ""),
+                                Text = "Offline root CA key" + (_assessment.IsObserved("offlineRootKspMode") ? " · Observed" : ""),
                                 FontSize = 12,
                                 FontWeight = FontWeights.SemiBold,
                                 Foreground = Freeze("#115E59"),
@@ -1091,7 +1110,7 @@ public partial class MainWindow
                             },
                             new TextBlock
                             {
-                                Text = "Software and no ceremony is 0/4 if the root is not air-gapped, and 1/4 once it is. A witnessed ceremony raises software to 2/4. That is 1 point under hardware. A key created in software and then bound is 3/4. A key minted in a vTPM, smart card, YubiKey, or HSM is 4/4. An imported vTPM or smart card starts as quasi-hardware until you record that the key was minted there.",
+                                Text = "Out of 4 points: 0 for a software key on a networked root, 1 once it is offline, 2 with a witnessed ceremony, 3 for a software key moved into hardware, 4 for one created in hardware. An imported vTPM or smart card counts as 3 until you record that the key was created there.",
                                 FontSize = 11.5,
                                 Foreground = Freeze("#0F5C5A"),
                                 TextWrapping = TextWrapping.Wrap,
@@ -1105,7 +1124,7 @@ public partial class MainWindow
                 // D3: Overall Hierarchy & Fallback Validity Assumptions (for manual questionnaires & Remediation Lab export)
                 arch.Children.Add(new TextBlock
                 {
-                    Text = "Overall Hierarchy & Fallback Validity Parameters (feeds NIST advisory & Remediation Lab export)",
+                    Text = "Hierarchy and lifetimes",
                     FontSize = 11.5,
                     FontWeight = FontWeights.SemiBold,
                     Foreground = (Brush)FindResource("Muted"),
@@ -1124,7 +1143,7 @@ public partial class MainWindow
                     _assessment.OfflineRootIsolation = v is "ad-2" or "ad-3" or "standalone-2" ? AssessAnswer.Yes : AssessAnswer.No;
                     refresh();
                 });
-                arch.Children.Add(LabeledAssess("Active production hierarchy shape", hierBox, _assessment.IsObserved("hierarchy")));
+                arch.Children.Add(LabeledAssess("Hierarchy", hierBox, _assessment.IsObserved("hierarchy")));
 
                 var g1 = new UniformGrid { Columns = 3 };
                 var aBox = AssessCombo("DlgAlgorithm",
@@ -1144,17 +1163,17 @@ public partial class MainWindow
                 var ivBox = AssessCombo("DlgIssVal", [("2", "2 years"), ("3", "3 years"), ("5", "5 years (default)"), ("8", "8 years"), ("10", "10 years")],
                     _assessment.IssuingValidityYears.ToString(CultureInfo.InvariantCulture),
                     v => { if (int.TryParse(v, out var n)) { _assessment.IssuingValidityYears = n; refresh(); } });
-                g1.Children.Add(LabeledAssess("Primary active CA algorithm", aBox, _assessment.IsObserved("keyAlgorithm")));
+                g1.Children.Add(LabeledAssess("Main CA algorithm", aBox, _assessment.IsObserved("keyAlgorithm")));
                 g1.Children.Add(LabeledAssess("Root CA validity", rvBox, _assessment.IsObserved("rootValidityYears")));
                 g1.Children.Add(LabeledAssess("Issuing CA validity", ivBox, _assessment.IsObserved("issuingValidityYears")));
                 arch.Children.Add(g1);
 
                 var stepDBadge = groupedCas.Count > 0
-                    ? $"{groupedCas.Count} CA(s) · Online: {(string.IsNullOrWhiteSpace(_assessment.KspMode) ? "Unsure" : LabKeyStorage.ModeInfo(_assessment.KspMode).ShortTitle)}"
+                    ? $"{Words.Count(groupedCas.Count, "CA")} · Online: {(string.IsNullOrWhiteSpace(_assessment.KspMode) ? "Unsure" : LabKeyStorage.ModeInfo(_assessment.KspMode).ShortTitle)}"
                     : $"{_assessment.KeyAlgorithm} · Online: {(string.IsNullOrWhiteSpace(_assessment.KspMode) ? "Unsure" : LabKeyStorage.ModeInfo(_assessment.KspMode).ShortTitle)}";
                 body.Children.Add(CollapsibleDialogCard(
                     "step-d",
-                    "Step D — Per-CA Key Protection, Validity & Architecture Parameters",
+                    "Step D: Keys, dates and hierarchy",
                     stepDBadge,
                     "#F1F5F9", "#475569",
                     arch, refresh));
@@ -1170,8 +1189,8 @@ public partial class MainWindow
     {
         OpenAssessSectionDialog(
             "sec-rev",
-            "2. Revocation, CDP/AIA & Client Reachability",
-            "Verify HTTP CDP/AIA & OCSP architecture (Azure Blob, S3, CDN, reverse proxy, or web server) and run prescriptive on-network + off-network reachability checks.",
+            "2. Revocation",
+            "Check that clients can reach your CRLs, CA certificates and OCSP, from inside and outside your network.",
             (dlg, refresh) =>
             {
                 var body = new StackPanel();
@@ -1187,7 +1206,7 @@ public partial class MainWindow
                     Margin = new Thickness(0, 0, 0, 12),
                     Child = new TextBlock
                     {
-                        Text = "Architecture-neutral guidance: HTTP CDP and AIA endpoints do not require IIS. Azure Blob Storage + Front Door/CDN, AWS S3 + CloudFront, reverse proxies, and load-balanced web servers are all valid — the critical requirements are plain HTTP (not HTTPS-only), space-free URLs, HTTP listed before LDAP in CDP extensions, and reliable off-network reachability.",
+                        Text = "You don't need IIS. Object storage, a CDN, a proxy or any web server works, if the addresses use plain HTTP, have no spaces, come before LDAP in the certificate, and can be reached from outside.",
                         FontSize = 12,
                         Foreground = Freeze("#115E59"),
                         TextWrapping = TextWrapping.Wrap
@@ -1196,26 +1215,26 @@ public partial class MainWindow
 
                 // Step 1: Grab a recently issued sample certificate (contains current CDP/AIA/OCSP URLs)
                 var sampleCard = new StackPanel();
-                sampleCard.Children.Add(new TextBlock { Text = "Step A — Export One Recently Issued Sample Certificate (No Private Key)", FontSize = 14, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
+                sampleCard.Children.Add(new TextBlock { Text = "Step A: Export a recent certificate, without its private key", FontSize = 14, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
                 sampleCard.Children.Add(new TextBlock
                 {
-                    Text = "Grab a recently issued certificate so it carries your current CDP, AIA, and OCSP extensions. Use either the 1-line PowerShell export below on any domain machine, or export via GUI: open Manage Computer Certificates (certlm.msc -> Personal -> Certificates) or Certification Authority (certsrv.msc -> Issued Certificates), right-click a recent cert -> All Tasks -> Export -> No, do not export private key -> Base-64 encoded X.509 (.CER) -> save as C:\\Temp\\PkiFoundry\\sample-issued-cert.cer.",
+                    Text = "A recent certificate has your current addresses in it. Run the line below on a domain computer. Or open certlm.msc, right-click a certificate under Personal, and choose All Tasks, Export. Don't export the private key. Save it as C:\\Temp\\PkiFoundry\\sample-issued-cert.cer.",
                     FontSize = 12,
                     Foreground = (Brush)FindResource("Muted"),
                     TextWrapping = TextWrapping.Wrap,
                     Margin = new Thickness(0, 0, 0, 8)
                 });
                 sampleCard.Children.Add(CommandCopyBlock(
-                    "Option 1 — PowerShell 1-liner (exports the newest machine certificate from LocalMachine\\My as .cer, no private key):",
+                    "Export the newest computer certificate, without its private key:",
                     "$c = Get-ChildItem Cert:\\LocalMachine\\My | Sort-Object NotBefore -Descending | Select-Object -First 1; Export-Certificate -Cert $c -FilePath C:\\Temp\\PkiFoundry\\sample-issued-cert.cer | Out-Null; \"Exported: $($c.Subject) (issued $($c.NotBefore))\""));
                 body.Children.Add(DialogCard(sampleCard));
 
                 // Step B: On-network & Off-network Prescriptive Verification using that SAME sample cert
                 var verify = new StackPanel();
-                verify.Children.Add(new TextBlock { Text = "Step B — Run Full-Chain Verification (On-Network & Off-Network)", FontSize = 14, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
+                verify.Children.Add(new TextBlock { Text = "Step B: Check the whole chain, inside and outside your network", FontSize = 14, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
                 verify.Children.Add(new TextBlock
                 {
-                    Text = "Using the same sample-issued-cert.cer for both checks means you never have to type or guess URLs — the script walks the entire chain (Leaf -> Issuing CA -> Root CA) and follows HTTP AIA certificates in memory to probe every tier automatically.",
+                    Text = "Use the same certificate for both. The script reads the addresses from it and from each CA above it.",
                     FontSize = 12,
                     Foreground = (Brush)FindResource("Muted"),
                     TextWrapping = TextWrapping.Wrap,
@@ -1224,25 +1243,25 @@ public partial class MainWindow
 
                 verify.Children.Add(StageOnTargetMachineBlock(dlg, "each verification machine (on-network and off-network)"));
                 verify.Children.Add(CommandCopyBlock(
-                    "1) On-network scripted verification (domain-joined machine — full-chain certutil -verify -urlfetch + HTTP/OCSP probes):",
+                    "1. On a domain computer:",
                     @"Set-Location C:\Temp\PkiFoundry; .\Get-PkiPostureAssessment.ps1 -Scope RevocationVerify -NetworkContext OnNetwork -SampleCertPath .\sample-issued-cert.cer -OutputPath .\rev-onnet.json -Detailed"));
 
                 verify.Children.Add(CommandCopyBlock(
-                    "2) Off-network / external verification (copy Get-PkiPostureAssessment.ps1 + sample-issued-cert.cer to an off-VPN / non-domain machine):",
+                    "2. On a computer off the domain and the VPN, after copying the script and the certificate to it:",
                     @"Set-Location C:\Temp\PkiFoundry; .\Get-PkiPostureAssessment.ps1 -Scope RevocationVerify -NetworkContext OffNetwork -SampleCertPath .\sample-issued-cert.cer -OutputPath .\rev-offnet.json -Detailed"));
 
                 verify.Children.Add(CommandCopyBlock(
-                    "Optional quick manual full-chain CLI check (note: certutil -URL only checks one cert at a time, not parent issuers):",
+                    "Or check by hand (certutil -URL checks only one certificate, not the CAs above it):",
                     "certutil -verify -urlfetch C:\\Temp\\PkiFoundry\\sample-issued-cert.cer | Select-String -Pattern \"Verified|Failed|ERROR|Revocation\""));
 
-                verify.Children.Add(ImportJsonActionBar(dlg, refresh, "Import Verification JSON (On-Net / Off-Net)..."));
+                verify.Children.Add(ImportJsonActionBar(dlg, refresh, "Import the results…"));
 
                 // Probe results table (if any imported)
                 if (_assessment.RevocationProbes.Count > 0)
                 {
                     verify.Children.Add(new TextBlock
                     {
-                        Text = $"IMPORTED REVOCATION PROBE RESULTS ({_assessment.RevocationProbes.Count})",
+                        Text = $"RESULTS ({_assessment.RevocationProbes.Count})",
                         FontSize = 10.5,
                         FontWeight = FontWeights.SemiBold,
                         Foreground = (Brush)FindResource("Muted"),
@@ -1258,7 +1277,7 @@ public partial class MainWindow
                         var txt = new TextBlock { FontSize = 11.5, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
                         txt.Inlines.Add(new Run($"[{p.Scope} · {p.Protocol}] ") { FontWeight = FontWeights.SemiBold, Foreground = TealInk });
                         txt.Inlines.Add(new Run(p.Url));
-                        txt.Inlines.Add(new Run($" — {p.Detail}") { Foreground = (Brush)FindResource("Muted") });
+                        txt.Inlines.Add(new Run($": {p.Detail}") { Foreground = (Brush)FindResource("Muted") });
                         pr.Children.Add(txt);
                         verify.Children.Add(pr);
                     }
@@ -1268,14 +1287,14 @@ public partial class MainWindow
 
                 // Step C: Revocation Controls
                 var ctrls = new StackPanel();
-                ctrls.Children.Add(new TextBlock { Text = "Step C — Confirm Revocation & Reachability Controls", FontSize = 14, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
-                ctrls.Children.Add(AssessTriStateRow("External HTTP CDP/AIA endpoint (plain HTTP, space-free URLs)", _assessment.HttpCdp, _assessment.IsObserved("hasHttpCdp"), v => { _assessment.HttpCdp = v; refresh(); }));
-                ctrls.Children.Add(AssessTriStateRow("Online Responder (OCSP) deployed for Issuing CA", _assessment.Ocsp, _assessment.IsObserved("hasOcsp"), v => { _assessment.Ocsp = v; refresh(); }));
+                ctrls.Children.Add(new TextBlock { Text = "Step C: Confirm the answers", FontSize = 14, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
+                ctrls.Children.Add(AssessTriStateRow("CRLs and CA certificates are on a plain HTTP address", _assessment.HttpCdp, _assessment.IsObserved("hasHttpCdp"), v => { _assessment.HttpCdp = v; refresh(); }));
+                ctrls.Children.Add(AssessTriStateRow("The issuing CAs have an Online Responder (OCSP)", _assessment.Ocsp, _assessment.IsObserved("hasOcsp"), v => { _assessment.Ocsp = v; refresh(); }));
                 if (_assessment.ParallelMlDsa == AssessAnswer.Yes && _assessment.Ocsp == AssessAnswer.Yes)
-                    ctrls.Children.Add(AssessTriStateRow("Dedicated PQC ML-DSA Online Responder", _assessment.PqcOcsp, _assessment.IsObserved("hasPqcOcsp"), v => { _assessment.PqcOcsp = v; refresh(); }));
-                ctrls.Children.Add(AssessTriStateRow("Resilient CRL schedule & automated publishing sync", _assessment.CrlAutomation, _assessment.IsObserved("hasCrlAutomation"), v => { _assessment.CrlAutomation = v; refresh(); }));
-                ctrls.Children.Add(AssessTriStateRow("On-network CRL/OCSP verified (certutil -verify -urlfetch)", _assessment.OnNetworkRevocationVerified, _assessment.IsObserved("onNetworkRevocationVerified"), v => { _assessment.OnNetworkRevocationVerified = v; refresh(); }));
-                ctrls.Children.Add(AssessTriStateRow("Off-network HTTP CRL/OCSP reachability verified", _assessment.OffNetworkRevocationVerified, _assessment.IsObserved("offNetworkRevocationVerified"), v => { _assessment.OffNetworkRevocationVerified = v; refresh(); }));
+                    ctrls.Children.Add(AssessTriStateRow("ML-DSA certificates have their own Online Responder", _assessment.PqcOcsp, _assessment.IsObserved("hasPqcOcsp"), v => { _assessment.PqcOcsp = v; refresh(); }));
+                ctrls.Children.Add(AssessTriStateRow("CRLs overlap and publish automatically", _assessment.CrlAutomation, _assessment.IsObserved("hasCrlAutomation"), v => { _assessment.CrlAutomation = v; refresh(); }));
+                ctrls.Children.Add(AssessTriStateRow("Revocation works from inside the network", _assessment.OnNetworkRevocationVerified, _assessment.IsObserved("onNetworkRevocationVerified"), v => { _assessment.OnNetworkRevocationVerified = v; refresh(); }));
+                ctrls.Children.Add(AssessTriStateRow("Revocation works from outside the network", _assessment.OffNetworkRevocationVerified, _assessment.IsObserved("offNetworkRevocationVerified"), v => { _assessment.OffNetworkRevocationVerified = v; refresh(); }));
                 body.Children.Add(DialogCard(ctrls));
 
                 return body;
@@ -1289,8 +1308,8 @@ public partial class MainWindow
     {
         OpenAssessSectionDialog(
             "sec-dr",
-            "3. Disaster Resiliency & Business Continuity",
-            "Evaluate what happens if your primary datacenter or cloud region fails today: existing endpoint validation depends on HTTP CRL/OCSP survivability first.",
+            "3. Outages and backups",
+            "What would happen if your main site failed today?",
             (dlg, refresh) =>
             {
                 var body = new StackPanel();
@@ -1304,7 +1323,7 @@ public partial class MainWindow
                     Margin = new Thickness(0, 0, 0, 12),
                     Child = new TextBlock
                     {
-                        Text = "Why revocation survivability carries the highest DR weight (7 of 15 pts): losing a single Issuing CA pauses new certificate issuance (often tolerable for a short RTO), whereas losing HTTP CRL/AIA or OCSP immediately breaks validation for existing certificates across browsers, VPNs, and APIs. Geo-redundant object storage (Azure Blob/S3 + CDN) or multi-site load-balanced HTTP endpoints protect existing workloads.",
+                        Text = "CRLs count most here, 7 of 15 points. Without an issuing CA you can't issue new certificates for a while. Without CRLs or OCSP, certificates already in use stop working.",
                         FontSize = 12,
                         Foreground = Freeze("#115E59"),
                         TextWrapping = TextWrapping.Wrap
@@ -1312,13 +1331,13 @@ public partial class MainWindow
                 });
 
                 var ctrls = new StackPanel();
-                ctrls.Children.Add(new TextBlock { Text = "Confirm Disaster Resiliency Controls (Choose Unsure If Untested)", FontSize = 14, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 8) });
-                ctrls.Children.Add(AssessTriStateRow("Multi-site HTTP CRL / AIA survivability", _assessment.RedundantHttpRevocation, _assessment.IsObserved("hasRedundantHttpRevocation"), v => { _assessment.RedundantHttpRevocation = v; refresh(); }));
+                ctrls.Children.Add(new TextBlock { Text = "Choose Unsure for anything you have not tested", FontSize = 14, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 8) });
+                ctrls.Children.Add(AssessTriStateRow("CRLs stay reachable if a site fails", _assessment.RedundantHttpRevocation, _assessment.IsObserved("hasRedundantHttpRevocation"), v => { _assessment.RedundantHttpRevocation = v; refresh(); }));
                 if (_assessment.Ocsp == AssessAnswer.Yes)
-                    ctrls.Children.Add(AssessTriStateRow("Multi-site OCSP responder redundancy", _assessment.RedundantOcsp, _assessment.IsObserved("hasRedundantOcsp"), v => { _assessment.RedundantOcsp = v; refresh(); }));
-                ctrls.Children.Add(AssessTriStateRow("Redundant multi-site Issuing CAs (active-active A/B)", _assessment.RedundantIssuingCa, _assessment.IsObserved("hasRedundantIssuingCa"), v => { _assessment.RedundantIssuingCa = v; refresh(); }));
-                ctrls.Children.Add(AssessTriStateRow("Automated daily CA DB & registry backups", _assessment.AutomatedDbBackup, _assessment.IsObserved("hasAutomatedDbBackup"), v => { _assessment.AutomatedDbBackup = v; refresh(); }));
-                ctrls.Children.Add(AssessTriStateRow("Practiced CA backup & recovery drill (past 12 mo)", _assessment.PracticedBackupDrill, false, v => { _assessment.PracticedBackupDrill = v; refresh(); }));
+                    ctrls.Children.Add(AssessTriStateRow("OCSP runs at more than one site", _assessment.RedundantOcsp, _assessment.IsObserved("hasRedundantOcsp"), v => { _assessment.RedundantOcsp = v; refresh(); }));
+                ctrls.Children.Add(AssessTriStateRow("Issuing CAs run at more than one site", _assessment.RedundantIssuingCa, _assessment.IsObserved("hasRedundantIssuingCa"), v => { _assessment.RedundantIssuingCa = v; refresh(); }));
+                ctrls.Children.Add(AssessTriStateRow("The CA database and registry are backed up every day", _assessment.AutomatedDbBackup, _assessment.IsObserved("hasAutomatedDbBackup"), v => { _assessment.AutomatedDbBackup = v; refresh(); }));
+                ctrls.Children.Add(AssessTriStateRow("You restored a CA from backup in the past year", _assessment.PracticedBackupDrill, false, v => { _assessment.PracticedBackupDrill = v; refresh(); }));
                 body.Children.Add(DialogCard(ctrls));
 
                 return body;
@@ -1332,17 +1351,17 @@ public partial class MainWindow
     {
         OpenAssessSectionDialog(
             "sec-host",
-            "4. Per-CA Host Security Controls",
-            "Run the read-only local CA collector on each active Issuing CA (or answer manually if you don't have CA host access). Importing multiple CA JSONs automatically detects cross-CA configuration drift.",
+            "4. Settings on each CA",
+            "Run the read-only collector on each issuing CA, or answer by hand. With results from more than one, Foundry shows where they differ.",
             (dlg, refresh) =>
             {
                 var body = new StackPanel();
 
                 var scriptCard = new StackPanel();
-                scriptCard.Children.Add(new TextBlock { Text = "Step A — Collect Local Settings from Each Active Issuing CA (Optional)", FontSize = 14, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
+                scriptCard.Children.Add(new TextBlock { Text = "Step A: Read each issuing CA (optional)", FontSize = 14, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
                 scriptCard.Children.Add(new TextBlock
                 {
-                    Text = "Active Directory does not replicate local CA settings like RoleSeparationEnabled, AuditFilter, CSP/KSP provider, static RPC endpoints, or scheduled backup/alert tasks. Run this read-only command on each active Issuing CA and multiselect the JSON files to merge them.",
+                    Text = "Run on each active issuing CA to check its certificate, key provider, export policy, auditing and backups. Import the JSON files together.",
                     FontSize = 12,
                     Foreground = (Brush)FindResource("Muted"),
                     TextWrapping = TextWrapping.Wrap,
@@ -1361,7 +1380,7 @@ public partial class MainWindow
                         Margin = new Thickness(0, 0, 0, 8)
                     };
                     var caStack = new StackPanel();
-                    caStack.Children.Add(new TextBlock { Text = "DISCOVERED ENTERPRISE ISSUING CAs", FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResource("Muted"), Margin = new Thickness(0, 0, 0, 6) });
+                    caStack.Children.Add(new TextBlock { Text = "ISSUING CAS FOUND", FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResource("Muted"), Margin = new Thickness(0, 0, 0, 6) });
                     foreach (var ca in _assessment.DiscoveredCas)
                     {
                         var r = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
@@ -1378,11 +1397,11 @@ public partial class MainWindow
                     scriptCard.Children.Add(caBox);
                 }
 
-                scriptCard.Children.Add(StageOnTargetMachineBlock(dlg, "each active Issuing CA server"));
+                scriptCard.Children.Add(StageOnTargetMachineBlock(dlg, "each issuing CA"));
                 scriptCard.Children.Add(CommandCopyBlock(
-                    "Read-only per-CA host command (run on each active Issuing CA):",
+                    "Run on each issuing CA:",
                     @"Set-Location C:\Temp\PkiFoundry; .\Get-PkiPostureAssessment.ps1 -Scope LocalCa -OutputPath "".\ca-$env:COMPUTERNAME.json"" -Detailed"));
-                scriptCard.Children.Add(ImportJsonActionBar(dlg, refresh, "Import Per-CA JSON(s) (Multiselect)..."));
+                scriptCard.Children.Add(ImportJsonActionBar(dlg, refresh, "Import the results…"));
 
                 var driftNotes = _assessment.RawNotes.Where(n => n.Contains("Cross-CA drift", StringComparison.OrdinalIgnoreCase) || n.Contains("CDP ordering", StringComparison.OrdinalIgnoreCase)).ToList();
                 if (driftNotes.Count > 0)
@@ -1408,11 +1427,11 @@ public partial class MainWindow
                 body.Children.Add(DialogCard(scriptCard));
 
                 var ctrls = new StackPanel();
-                ctrls.Children.Add(new TextBlock { Text = "Step B — Review Observed Host Controls (or Answer Manually)", FontSize = 14, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
-                ctrls.Children.Add(AssessTriStateRow("AD CS role separation enforced (RoleSeparationEnabled=1)", _assessment.RoleSeparation, _assessment.IsObserved("hasRoleSeparation"), v => { _assessment.RoleSeparation = v; refresh(); }));
-                ctrls.Children.Add(AssessTriStateRow("CA auditing enabled (AuditFilter = 127 + local auditpol)", _assessment.CaAuditing, _assessment.IsObserved("hasCaAuditing"), v => { _assessment.CaAuditing = v; refresh(); }));
-                ctrls.Children.Add(AssessTriStateRow("Static RPC port pinning on Issuing CA / DCs", _assessment.StaticRpc, _assessment.IsObserved("hasStaticRpc"), v => { _assessment.StaticRpc = v; refresh(); }));
-                ctrls.Children.Add(AssessTriStateRow("Proactive alerts for pending approvals & CRL expiry", _assessment.PkiAlerting, _assessment.IsObserved("hasPkiAlerting"), v => { _assessment.PkiAlerting = v; refresh(); }));
+                ctrls.Children.Add(new TextBlock { Text = "Step B: Confirm the answers", FontSize = 14, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
+                ctrls.Children.Add(AssessTriStateRow("AD CS role separation is on", _assessment.RoleSeparation, _assessment.IsObserved("hasRoleSeparation"), v => { _assessment.RoleSeparation = v; refresh(); }));
+                ctrls.Children.Add(AssessTriStateRow("CA auditing is on", _assessment.CaAuditing, _assessment.IsObserved("hasCaAuditing"), v => { _assessment.CaAuditing = v; refresh(); }));
+                ctrls.Children.Add(AssessTriStateRow("RPC uses fixed ports on CAs and domain controllers", _assessment.StaticRpc, _assessment.IsObserved("hasStaticRpc"), v => { _assessment.StaticRpc = v; refresh(); }));
+                ctrls.Children.Add(AssessTriStateRow("Alerts for pending requests and expiring CRLs", _assessment.PkiAlerting, _assessment.IsObserved("hasPkiAlerting"), v => { _assessment.PkiAlerting = v; refresh(); }));
                 body.Children.Add(DialogCard(ctrls));
 
                 return body;
@@ -1426,8 +1445,8 @@ public partial class MainWindow
     {
         OpenAssessSectionDialog(
             "sec-gov",
-            "5. Tier 0 Isolation, Governance & Ceremonies",
-            "Human-verified operational and governance controls that scripts cannot prove. Leave any unverified control as 'Unsure' so it is documented in your Follow-Up Verification Checklist.",
+            "5. Administration and ceremonies",
+            "A script can't prove these. Leave one Unsure if you can't confirm it, and the report lists it to check.",
             (dlg, refresh) =>
             {
                 var body = new StackPanel();
@@ -1441,7 +1460,7 @@ public partial class MainWindow
                     Margin = new Thickness(0, 0, 0, 12),
                     Child = new TextBlock
                     {
-                        Text = "Why 'Unsure' is a useful answer: Many PKI teams inherit an environment without signed Root Key Ceremony transcripts, witness records, or recent restore drill logs. Marking those controls 'Unsure' keeps your PKI Security Posture conservative and generates a ready-to-use audit checklist in the exported report.",
+                        Text = "Many teams inherit a PKI with no ceremony records. Unsure is a useful answer: it scores nothing, and the report turns it into a checklist.",
                         FontSize = 12,
                         Foreground = Freeze("#92400E"),
                         TextWrapping = TextWrapping.Wrap
@@ -1449,21 +1468,21 @@ public partial class MainWindow
                 });
 
                 var ctrls = new StackPanel();
-                ctrls.Children.Add(new TextBlock { Text = "Tier 0 Hardening, Operational Governance & Ceremonies", FontSize = 14, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
-                ctrls.Children.Add(AssessTriStateRow("Dedicated Tier 0 PKI management jump host / PAW", _assessment.JumpServer, false, v => { _assessment.JumpServer = v; refresh(); }));
-                ctrls.Children.Add(AssessTriStateRow("Tier 0 AD isolation & DC logon restriction GPO", _assessment.Tier0Hardening, false, v => { _assessment.Tier0Hardening = v; refresh(); }));
-                ctrls.Children.Add(AssessTriStateRow("Windows Security Baseline GPOs enforced", _assessment.SecurityBaseline, false, v => { _assessment.SecurityBaseline = v; refresh(); }));
-                ctrls.Children.Add(AssessTriStateRow("Host firewall deny-inbound segmentation", _assessment.DenyInboundFirewall, false, v => { _assessment.DenyInboundFirewall = v; refresh(); }));
-                ctrls.Children.Add(AssessTriStateRow("Formal Key Ceremonies & physical custody records", _assessment.KeyCeremony, false, v => { _assessment.KeyCeremony = v; refresh(); }));
+                ctrls.Children.Add(new TextBlock { Text = "Confirm the answers", FontSize = 14, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
+                ctrls.Children.Add(AssessTriStateRow("Administrators use a jump server or privileged workstation", _assessment.JumpServer, false, v => { _assessment.JumpServer = v; refresh(); }));
+                ctrls.Children.Add(AssessTriStateRow("Tier 0 accounts and logon limits are in place", _assessment.Tier0Hardening, false, v => { _assessment.Tier0Hardening = v; refresh(); }));
+                ctrls.Children.Add(AssessTriStateRow("The Windows security baseline is applied", _assessment.SecurityBaseline, false, v => { _assessment.SecurityBaseline = v; refresh(); }));
+                ctrls.Children.Add(AssessTriStateRow("The host firewall blocks inbound traffic by default", _assessment.DenyInboundFirewall, false, v => { _assessment.DenyInboundFirewall = v; refresh(); }));
+                ctrls.Children.Add(AssessTriStateRow("Key ceremonies are documented", _assessment.KeyCeremony, false, v => { _assessment.KeyCeremony = v; refresh(); }));
                 if (_assessment.KeyCeremony == AssessAnswer.Yes)
                 {
                     var modeBox = AssessCombo("DlgCeremonyMode",
                         LabCeremony.Modes.Select(m => (m.Id, m.Title)).ToList(),
                         _assessment.CeremonyMode,
                         v => { _assessment.CeremonyMode = v; refresh(); });
-                    ctrls.Children.Add(LabeledAssess("Key Ceremony protection mode", modeBox));
+                    ctrls.Children.Add(LabeledAssess("How the ceremony protects the key", modeBox));
                 }
-                ctrls.Children.Add(AssessTriStateRow("Witnessed change ratification (separation of duties)", _assessment.ChangeRatification, false, v => { _assessment.ChangeRatification = v; refresh(); }));
+                ctrls.Children.Add(AssessTriStateRow("A second person approves PKI changes", _assessment.ChangeRatification, false, v => { _assessment.ChangeRatification = v; refresh(); }));
                 body.Children.Add(DialogCard(ctrls));
 
                 return body;

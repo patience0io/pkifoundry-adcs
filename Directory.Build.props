@@ -11,7 +11,7 @@
     <Product>PKI Foundry for AD CS</Product>
     <Authors>Patience0</Authors>
     <Copyright>Copyright (c) Patience0 LLC</Copyright>
-    <Version>0.27.0</Version>
+    <Version>0.28.0</Version>
     <NeutralLanguage>en-US</NeutralLanguage>
   </PropertyGroup>
   <ItemGroup>

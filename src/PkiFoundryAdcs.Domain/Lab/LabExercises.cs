@@ -5,10 +5,10 @@ namespace PkiFoundryAdcs.Domain;
 /// </summary>
 public static class LabExercises
 {
-    public const string Folder = @"C:\Temp\P0.PKI";
+    private const string Folder = LabWorkspace.SystemDriveFolder;
 
     /// <summary>The lab test user the S/MIME and VPN steps sign in as. Its mail and sign-in name are this at the lab domain.</summary>
-    public const string TestUser = "patient0";
+    public const string TestUser = "labuser";
 
     /// <summary>The host part of the VPN client address pool, at the top of the lab network, clear of the planned machines.</summary>
     public const int VpnPoolStart = 55;
@@ -16,6 +16,9 @@ public static class LabExercises
 
     public static LabCommandSet? For(string moduleId, LabProject project, LabInventoryPlan plan)
     {
+        // Commands without an address would close a firewall on, or never reach, the server they leave out.
+        if (LabAddressing.Missing(moduleId, project, plan) is { Count: > 0 } missing)
+            return new(LabAddressing.MissingNote(missing), [], "");
         var domain = DirectoryTarget.Domain(project);
         var netbios = string.IsNullOrWhiteSpace(DirectoryTarget.Netbios(project)) ? "CORP" : DirectoryTarget.Netbios(project)!;
         var result = moduleId switch
@@ -43,6 +46,10 @@ public static class LabExercises
             "lab-templates-2" => ExtraTemplates(plan, project, 2),
             "lab-templates-3" => ExtraTemplates(plan, project, 3),
             "lab-pqc-test" => MlDsaTest(plan, project),
+            LabRootCeremony.SignStep => LabRootCeremony.SignCommands(project, plan),
+            LabRootCeremony.CrlStep => LabRootCeremony.CrlCommands(project, plan),
+            LabHsm.Module => LabHsm.Commands(project, plan),
+            LabHsm.PqcModule => LabHsm.PqcCommands(project, plan),
             _ => null
         };
         if (result is null)
@@ -50,8 +57,8 @@ public static class LabExercises
         var workDir = LabWorkspace.Folder(project);
         if (string.Equals(workDir, Folder, StringComparison.OrdinalIgnoreCase))
             return result;
-        var prefix = "Set-Location " + Folder + "; ";
-        var replacement = "Set-Location " + workDir + "; ";
+        var prefix = LabHost.Location(Folder) + "; ";
+        var replacement = LabHost.Location(workDir) + "; ";
         var lines = result.Lines.Select(line => line.Command is { } cmd && cmd.StartsWith(prefix, StringComparison.Ordinal)
             ? line with { Command = replacement + cmd[prefix.Length..] }
             : line).ToList();
@@ -63,7 +70,7 @@ public static class LabExercises
         var folder = LabWorkspace.Folder(project);
         return new(
             "On the domain controller, in " + folder + ", after the Tier 0 baseline. The Tier 0 admin stays in Domain Admins so the lab can still install an enterprise CA.",
-            [Line(project, "Domain controller", "Exercise-tier0", ".\\New-LabTier0Hardening.ps1 -Lab -TargetPath " + folder + "\\lab-directory.target.json")],
+            [Line(project, "Domain controller", "Exercise-tier0", ".\\New-LabTier0Hardening.ps1 -Lab -TargetPath " + LabHost.PathArg(folder + "\\lab-directory.target.json"))],
             "New-LabTier0Hardening.ps1 -Lab");
     }
 
@@ -80,7 +87,7 @@ public static class LabExercises
         var managedArg = targets.Count > 0 ? " -ManagedServer " + string.Join(",", targets) : "";
         return new(
             "On " + jump.Name + " (Desktop Experience), elevated, after it joins the domain. Installs AD CS and AD GUI/RSAT management tools (certsrv.msc, certtmpl.msc, pkiview.msc, dsa.msc, gpmc.msc, dnsmgmt.msc) and configures NLA/WinRM client hygiene. Offline Root and Policy CAs remain strictly disconnected (console only).",
-            [Line(jump.Name, "PkiJump", ".\\New-LabPkiJumpServer.ps1 -Lab" + managedArg)],
+            [Line(jump.Name, "PkiJump", ".\\New-LabPkiJumpServer.ps1 -Lab" + managedArg, RunOn: jump.Name)],
             "New-LabPkiJumpServer.ps1 -Lab");
     }
 
@@ -95,10 +102,10 @@ public static class LabExercises
             [
                 Line(project, ca.Name + " (configure 5-role separation, Appendix C AD delegation & test accounts)", "Exercise-roles",
                     ".\\Set-LabAdcsRoleSeparation.ps1 -Lab -CreateRoleAccounts" + templateArgs,
-                    "Creates the 5 Tier 0 PKI RBAC groups, delegates Public Key Services + local Backup Operators/Event Log Readers/SeSecurityPrivilege, enables RoleSeparationEnabled=1, and creates 5 non-overlapping lab role accounts."),
+                    "Creates the 5 Tier 0 PKI RBAC groups, delegates Public Key Services + local Backup Operators/Event Log Readers/SeSecurityPrivilege, enables RoleSeparationEnabled=1, and creates 5 non-overlapping lab role accounts.", RunOn: ca.Name),
                 Line(project, ca.Name + " (verify role separation, zero overlaps & Appendix C delegation)", "Exercise-roles-verify",
                     ".\\Set-LabAdcsRoleSeparation.ps1 -Lab -Verify" + templateArgs,
-                    "Read-only check confirming RoleSeparationEnabled=1, zero CA DACL or user overlaps across the 5 groups, Appendix C delegation, and printing live runas separation-of-duties test commands.")
+                    "Read-only check confirming RoleSeparationEnabled=1, zero CA DACL or user overlaps across the 5 groups, Appendix C delegation, and printing live runas separation-of-duties test commands.", RunOn: ca.Name)
             ],
             "Set-LabAdcsRoleSeparation.ps1 -Lab");
     }
@@ -175,8 +182,8 @@ public static class LabExercises
         var backupDir = LabWorkspace.BackupFolder(project);
         return new(note,
         [
-            Line(project, "Back up", "Exercise-backup", ".\\Backup-LabCa.ps1 -Lab -BackupFolder " + backupDir),
-            Line(project, "Restore drill", "Exercise-restore", ".\\Backup-LabCa.ps1 -Lab -Restore -BackupFolder " + backupDir + "\\<the folder the backup created>")
+            Line(project, "Back up", "Exercise-backup", ".\\Backup-LabCa.ps1 -Lab -BackupFolder " + LabHost.PathArg(backupDir)),
+            Line(project, "Restore drill", "Exercise-restore", ".\\Backup-LabCa.ps1 -Lab -Restore -BackupFolder " + LabHost.Quote(backupDir + "\\<the folder the backup created>"))
         ],
         "Backup-LabCa.ps1 -Lab");
     }
@@ -193,9 +200,9 @@ public static class LabExercises
             "Create the gMSA on " + dcName + ", then install NDES on " + machine.Name + ". No password is typed or stored. HTTP 80 is an isolated-lab choice for MSCEP; this script does not change the firewall.",
             [
                 Line(dcName, "Exercise-ndes-gmsa",
-                    ".\\New-LabNdes.ps1 -Lab -SetupGmsa -GmsaName gMSA-Ndes -AllowedNdesServer " + machine.Name),
+                    ".\\New-LabNdes.ps1 -Lab -SetupGmsa -GmsaName gMSA-Ndes -AllowedNdesServer " + machine.Name, RunOn: dcName),
                 Line(machine.Name, "Exercise-ndes",
-                    ".\\New-LabNdes.ps1 -Lab -Install -CAConfig \"" + config + "\" -TemplateName \"" + LabTemplates.ScepName(project) + "\" -GmsaName gMSA-Ndes")
+                    ".\\New-LabNdes.ps1 -Lab -Install -CAConfig \"" + config + "\" -TemplateName \"" + LabTemplates.ScepName(project) + "\" -GmsaName gMSA-Ndes", RunOn: machine.Name)
             ],
             "New-LabNdes.ps1 -Lab");
     }
@@ -211,15 +218,15 @@ public static class LabExercises
             "On " + machine.Name + ", which is separate from the PKI web server and from NDES. " + dns
             + " must resolve to this server: add that host record, or pass this computer's own DNS name. In-forest Kerberos only. TCP 443 is recorded; this script does not change the firewall.",
             [Line(machine.Name, "Exercise-cep",
-                ".\\New-LabEnrollmentWeb.ps1 -Lab -CAConfig \"" + config + "\" -DnsName " + dns + " -TemplateName \"" + LabTemplates.WebServerName(project) + "\"")],
+                ".\\New-LabEnrollmentWeb.ps1 -Lab -CAConfig \"" + config + "\" -DnsName " + dns + " -TemplateName \"" + LabTemplates.WebServerName(project) + "\"", RunOn: machine.Name)],
             "New-LabEnrollmentWeb.ps1 -Lab");
     }
 
-    private static LabCommandLine Line(string label, string id, string command) =>
-        new(label, id, "Set-Location " + Folder + "; " + command);
+    private static LabCommandLine Line(string label, string id, string command, string? RunOn = null) =>
+        new(label, id, LabHost.Location(Folder) + "; " + command, RunOn: RunOn);
 
-    private static LabCommandLine Line(LabProject project, string label, string id, string command, string? note = null) =>
-        new(label, id, "Set-Location " + LabWorkspace.Folder(project) + "; " + command, note);
+    private static LabCommandLine Line(LabProject project, string label, string id, string command, string? note = null, string? RunOn = null) =>
+        new(label, id, LabHost.Location(LabWorkspace.Folder(project)) + "; " + command, note, RunOn);
 
     private static LabCommandSet? Templates(LabInventoryPlan plan, LabProject project)
     {
@@ -237,17 +244,21 @@ public static class LabExercises
                 ? " -OcspTemplate \"" + LabTemplates.MlDsaOcspName(project, primary.OcspKeyAlgorithm) + "\" -OcspMlDsaAlgorithm " + ocspParam
                 : "";
             return mlDsa is null ? null : new(
-                "On " + mlDsa.Name + ", as an Enterprise Admin, after its CRL is published. Follows Microsoft's Pure ML-DSA pilot (" + primary.RootKeyAlgorithm + " root -> " + primary.IssuingKeyAlgorithm + " issuing CA -> " + primary.LeafKeyAlgorithm + " leaf" + (hasOcsp ? " and " + primary.OcspKeyAlgorithm + " OCSP" : "") + "). Sign-in, auto-enrollment and the domain controller certificate stay on the classical issuing CA.",
+                "On " + mlDsa.Name + ", as an Enterprise Admin, after its CRL is published. Follows Microsoft's Pure ML-DSA pilot (" + primary.RootKeyAlgorithm + " root → " + primary.IssuingKeyAlgorithm + " issuing CA → " + primary.LeafKeyAlgorithm + " leaf" + (hasOcsp ? " and " + primary.OcspKeyAlgorithm + " OCSP" : "") + "). Sign-in, auto-enrollment and the domain controller certificate stay on the classical issuing CA.",
                 [Line(project, mlDsa.Name, "Templates", ".\\New-LabMlDsaTemplates.ps1 -Lab"
                     + " -WebTemplate \"" + LabTemplates.MlDsaWebServerName(project) + "\""
                     + " -CodeSigningTemplate \"" + LabTemplates.MlDsaCodeSigningName(project) + "\""
-                    + " -LeafMlDsaAlgorithm " + leafParam + ocspArgs)],
+                    + " -LeafMlDsaAlgorithm " + leafParam + ocspArgs, RunOn: mlDsa.Name)],
                 "New-LabMlDsaTemplates.ps1 -Lab");
         }
 
         var ca = SigningCa(plan, project);
         return ca is null ? null : FullTemplates(plan, project, ca, "Templates");
     }
+
+    private static bool ShortTemplates(LabProject project, LabMachine ca) => (CaPreflight.Applies(project) || LabCaChoices.Applies(DesignAnswers.Latest(project.Answers)))
+        && LabHierarchies.All(project).Any(h => (h.IssuingKey == ca.Key || h.RootKey == ca.Key && !LabHierarchies.IsTwoTier(DesignAnswers.Latest(project.Answers)))
+            && !h.IsMlDsa && CaTerm.For(project, new(h.Family, CaTier.Root)).LimitLeafValidity);
 
     private static LabCommandSet FullTemplates(LabInventoryPlan plan, LabProject project, LabMachine ca, string lineId)
     {
@@ -286,20 +297,23 @@ public static class LabExercises
                 + " -WebTemplate \"" + LabTemplates.WebServerName(project) + "\""
                 + " -OcspTemplate \"" + LabTemplates.OcspName(project) + "\""
                 + (ecc is null || onEcc ? " -WebApprovalTemplate \"" + LabTemplates.WebApprovalName(project) + "\"" : "")
-                + scep + codeSigning + smartCard + serverTls + archival + nps)
+                + scep + codeSigning + smartCard + serverTls + archival + nps
+                + (ShortTemplates(project, ca) ? " -LimitLeafValidity" : ""), RunOn: ca.Name)
         };
         var note = "On " + ca.Name + ", as an Enterprise Admin, after the CA is installed. It duplicates the templates, publishes only those copies, and then creates the Group Policy PKI - Certificate Auto-Enrollment.";
+        if (ShortTemplates(project, ca))
+            note += " New workload templates are capped at 365 days. Check existing templates and remaining issuer validity.";
         if (signing)
         {
             var signer = plan.Machines.FirstOrDefault(machine => machine.IsClient)?.Name ?? ca.Name;
             note += " Then, on " + signer + " as a Domain Admin (the Code Signing template keeps its inbox Enroll rights), request a code signing certificate and sign a test script with it.";
             if (LabHierarchies.First(project) is { IsMlDsa: true } primary && ca.Key == primary.IssuingKey)
                 note += " The template keeps an RSA key under the ML-DSA CA. To try an ML-DSA key on the certificate itself, change a copy's Cryptography tab to ML-DSA:44 by hand, as Microsoft's ML-DSA template guide shows.";
-            var signedFile = LabWorkspace.Folder(project) + "\\Signed.ps1";
+            var signedFile = LabHost.PathArg(LabWorkspace.Folder(project) + "\\Signed.ps1");
             lines.Add(Line(project, signer, "Templates-sign",
                 "New-Item " + signedFile + " -Force -Value 'Write-Host signed'; "
                 + "$cert = Get-Certificate -Url ldap: -Template \"" + LabTemplates.CodeSigningName(project) + "\" -CertStoreLocation Cert:\\CurrentUser\\My; "
-                + "Set-AuthenticodeSignature " + signedFile + " -Certificate $cert.Certificate; Get-AuthenticodeSignature " + signedFile));
+                + "Set-AuthenticodeSignature " + signedFile + " -Certificate $cert.Certificate; Get-AuthenticodeSignature " + signedFile, RunOn: signer));
         }
 
         return new(note, lines, "New-LabCertificateTemplates.ps1 -Lab");
@@ -323,9 +337,9 @@ public static class LabExercises
         foreach (var machine in holders)
         {
             lines.Add(Line(machine.Name + " · create the card, elevated", "Smartcard-create-" + machine.Key,
-                ".\\New-LabVirtualSmartCard.ps1 -Lab -Create -CardName \"" + card + "\""));
+                ".\\New-LabVirtualSmartCard.ps1 -Lab -Create -CardName \"" + card + "\"", RunOn: machine.Name));
             lines.Add(Line(machine.Name + " · enroll, as the test user", "Smartcard-enroll-" + machine.Key,
-                ".\\New-LabVirtualSmartCard.ps1 -Lab -Enroll -TemplateName \"" + template + "\""));
+                ".\\New-LabVirtualSmartCard.ps1 -Lab -Enroll -TemplateName \"" + template + "\"", RunOn: machine.Name));
         }
 
         return new(
@@ -368,13 +382,13 @@ public static class LabExercises
             + ": neither shows a certificate warning. TCP 443 is recorded for " + member.Name + ".",
             [
                 Line(dc.Name + " · Remote Desktop policy and the web name", "Tls-policy",
-                    ".\\New-LabServerTls.ps1 -Lab -Policy -RdpTemplate \"" + rdp + "\" -WebName " + web + " -WebHost " + memberFqdn),
+                    ".\\New-LabServerTls.ps1 -Lab -Policy -RdpTemplate \"" + rdp + "\" -WebName " + web + " -WebHost " + memberFqdn, RunOn: dc.Name),
                 Line(member.Name + " · IIS and the request", "Tls-request",
-                    ".\\New-LabServerTls.ps1 -Lab -Request -WebName " + web + " -TemplateName \"" + LabTemplates.WebApprovalName(project) + "\" -CAConfig \"" + config + "\""),
+                    ".\\New-LabServerTls.ps1 -Lab -Request -WebName " + web + " -TemplateName \"" + LabTemplates.WebApprovalName(project) + "\" -CAConfig \"" + config + "\"", RunOn: member.Name),
                 Line(ca.Name + " · approve, as a CA manager", "Tls-approve",
-                    ".\\New-LabServerTls.ps1 -Lab -Approve -RequestId <request ID>"),
+                    ".\\New-LabServerTls.ps1 -Lab -Approve -RequestId <request ID>", RunOn: ca.Name),
                 Line(member.Name + " · retrieve and bind", "Tls-bind",
-                    ".\\New-LabServerTls.ps1 -Lab -Bind -WebName " + web + " -CAConfig \"" + config + "\" -RequestId <request ID>"),
+                    ".\\New-LabServerTls.ps1 -Lab -Bind -WebName " + web + " -CAConfig \"" + config + "\" -RequestId <request ID>", RunOn: member.Name),
                 new LabCommandLine(
                     member.Name + " · enable Remote Desktop (NLA) and trigger RDP certificate auto-enrollment",
                     "Tls-rdp-enroll",
@@ -382,19 +396,19 @@ public static class LabExercises
                     + "Set-ItemProperty -Path 'HKLM:\\System\\CurrentControlSet\\Control\\Terminal Server\\WinStations\\RDP-Tcp' -Name 'UserAuthentication' -Value 1; "
                     + "Enable-NetFirewallRule -DisplayGroup 'Remote Desktop'; "
                     + "gpupdate /target:computer /force; certutil -pulse",
-                    "Turns on Remote Desktop with NLA and its firewall rule on " + member.Name + ", applies the RDP certificate GPO, and triggers Windows Autoenrollment for " + rdp + "."),
+                    "Turns on Remote Desktop with NLA and its firewall rule on " + member.Name + ", applies the RDP certificate GPO, and triggers Windows Autoenrollment for " + rdp + ".", RunOn: member.Name),
                 Line(member.Name + " · verify Remote Desktop certificate", "Tls-rdp",
-                    ".\\New-LabServerTls.ps1 -Lab -CheckRdp -RdpTemplate \"" + rdp + "\""),
+                    ".\\New-LabServerTls.ps1 -Lab -CheckRdp -RdpTemplate \"" + rdp + "\"", RunOn: member.Name),
                 new LabCommandLine(
                     client.Name + " · verify HTTPS in browser",
                     "Tls-verify-web",
                     "gpupdate /target:computer /force; Start-Process \"https://" + web + "/web/\"",
-                    "Refreshes trusted roots on " + client.Name + " and opens https://" + web + "/web/. Click the browser padlock to confirm the certificate chains to your lab Root CA with no warning."),
+                    "Refreshes trusted roots on " + client.Name + " and opens https://" + web + "/web/. Click the browser padlock to confirm the certificate chains to your lab Root CA with no warning.", RunOn: client.Name),
                 new LabCommandLine(
                     client.Name + " · verify Remote Desktop connection",
                     "Tls-verify-rdp",
                     "mstsc /v:" + memberFqdn,
-                    "Connects to " + memberFqdn + " over RDP from " + client.Name + ". Confirm there is no untrusted-certificate warning and the padlock shows " + member.Name + "'s lab RDP certificate.")
+                    "Connects to " + memberFqdn + " over RDP from " + client.Name + ". Confirm there is no untrusted-certificate warning and the padlock shows " + member.Name + "'s lab RDP certificate.", RunOn: client.Name)
             ],
             "New-LabServerTls.ps1 -Lab");
     }
@@ -420,17 +434,17 @@ public static class LabExercises
             + "Sign in to " + holder.Name + " as " + address + " to enroll. The lab has no mail server: you see the Secure Email certificate, then recover its key on " + ca.Name + ". "
             + "The KRA template asks for five years, and the CA caps it at its own validity settings.",
             [
-                Line(dc.Name + " · test user", "Archive-user", ".\\New-LabKeyArchival.ps1 -Lab -User -UserName " + TestUser),
+                Line(dc.Name + " · test user", "Archive-user", ".\\New-LabKeyArchival.ps1 -Lab -User -UserName " + TestUser, RunOn: dc.Name),
                 Line(ca.Name + " · KRA request", "Archive-kra",
-                    ".\\New-LabKeyArchival.ps1 -Lab -RequestKra -TemplateName \"" + LabTemplates.KeyRecoveryAgentName(project) + "\" -CAConfig \"" + config + "\""),
-                Line(ca.Name + " · approve the KRA", "Archive-approve", ".\\New-LabKeyArchival.ps1 -Lab -Approve -RequestId <KRA request ID>"),
+                    ".\\New-LabKeyArchival.ps1 -Lab -RequestKra -TemplateName \"" + LabTemplates.KeyRecoveryAgentName(project) + "\" -CAConfig \"" + config + "\"", RunOn: ca.Name),
+                Line(ca.Name + " · approve the KRA", "Archive-approve", ".\\New-LabKeyArchival.ps1 -Lab -Approve -RequestId <KRA request ID>", RunOn: ca.Name),
                 Line(ca.Name + " · install the KRA", "Archive-install",
-                    ".\\New-LabKeyArchival.ps1 -Lab -InstallKra -CAConfig \"" + config + "\" -RequestId <KRA request ID>"),
-                Line(ca.Name + " · check archival", "Archive-check", ".\\New-LabKeyArchival.ps1 -Lab -CheckArchival"),
+                    ".\\New-LabKeyArchival.ps1 -Lab -InstallKra -CAConfig \"" + config + "\" -RequestId <KRA request ID>", RunOn: ca.Name),
+                Line(ca.Name + " · check archival", "Archive-check", ".\\New-LabKeyArchival.ps1 -Lab -CheckArchival", RunOn: ca.Name),
                 Line(holder.Name + " · enroll, as " + TestUser, "Archive-enroll",
-                    ".\\New-LabKeyArchival.ps1 -Lab -Enroll -TemplateName \"" + LabTemplates.SecureEmailName(project) + "\""),
+                    ".\\New-LabKeyArchival.ps1 -Lab -Enroll -TemplateName \"" + LabTemplates.SecureEmailName(project) + "\"", RunOn: holder.Name),
                 Line(ca.Name + " · recover the key", "Archive-recover",
-                    ".\\New-LabKeyArchival.ps1 -Lab -Recover -UserName " + address + " -CAConfig \"" + config + "\"")
+                    ".\\New-LabKeyArchival.ps1 -Lab -Recover -UserName " + address + " -CAConfig \"" + config + "\"", RunOn: ca.Name)
             ],
             "New-LabKeyArchival.ps1 -Lab");
     }
@@ -449,17 +463,18 @@ public static class LabExercises
         var start = plan.Subnet?.Address(VpnPoolStart) ?? "<first VPN address>";
         var end = plan.Subnet?.Address(VpnPoolEnd) ?? "<last VPN address>";
         return new(
-            "On " + server.Name + " as a domain administrator, after it joins the domain and the templates are published with -NpsTemplate. "
+            (plan.OwnNetwork ? "Replace the two VPN addresses with the ends of a free range on your network. " : "")
+            + "On " + server.Name + " as a domain administrator, after it joins the domain and the templates are published with -NpsTemplate. "
             + "VPN clients get " + start + " to " + end + ". Create the network policy in the NPS console when the server line says how, then run the check. "
             + "Sign in to " + client.Name + " as a test user who is not an admin, such as " + TestUser + ", add the VPN, and connect it. The check on " + server.Name + " then shows NPS granting access. "
             + "A Hyper-V switch does not do 802.1X, so the wired policy is staged for a switch you add; it only starts Wired AutoConfig. UDP 1812, 1813, 500 and 4500 are recorded.",
             [
                 Line(server.Name + " · NPS and the VPN", "Nps-server",
-                    ".\\New-LabNps.ps1 -Lab -Server -PoolStart " + start + " -PoolEnd " + end),
-                Line(server.Name + " · check", "Nps-check", ".\\New-LabNps.ps1 -Lab -Check"),
+                    ".\\New-LabNps.ps1 -Lab -Server -PoolStart " + start + " -PoolEnd " + end, RunOn: server.Name),
+                Line(server.Name + " · check", "Nps-check", ".\\New-LabNps.ps1 -Lab -Check", RunOn: server.Name),
                 Line(client.Name + " · VPN, as the test user", "Nps-client",
-                    ".\\New-LabNps.ps1 -Lab -Client -ServerName " + Fqdn(server, domain) + " -TemplateName \"" + LabTemplates.UserName(project) + "\""),
-                Line(dc.Name + " · wired 802.1X policy, staged", "Nps-wired", ".\\New-LabNps.ps1 -Lab -WiredPolicy")
+                    ".\\New-LabNps.ps1 -Lab -Client -ServerName " + Fqdn(server, domain) + " -TemplateName \"" + LabTemplates.UserName(project) + "\"", RunOn: client.Name),
+                Line(dc.Name + " · wired 802.1X policy, staged", "Nps-wired", ".\\New-LabNps.ps1 -Lab -WiredPolicy", RunOn: dc.Name)
             ],
             "New-LabNps.ps1 -Lab");
     }
@@ -484,12 +499,12 @@ public static class LabExercises
                 ? " -OcspTemplate \"" + LabTemplates.MlDsaOcspName(project, hierarchy.OcspKeyAlgorithm) + "\" -OcspMlDsaAlgorithm " + ocspParam
                 : "";
             return new(
-                "On " + ca.Name + ", as an Enterprise Admin, after its CRL is published. Follows Microsoft's Pure ML-DSA pilot (" + hierarchy.RootKeyAlgorithm + " root -> " + hierarchy.IssuingKeyAlgorithm + " issuing CA -> " + hierarchy.LeafKeyAlgorithm + " leaf" + (hasOcsp ? " and " + hierarchy.OcspKeyAlgorithm + " OCSP" : "") + "). "
+                "On " + ca.Name + ", as an Enterprise Admin, after its CRL is published. Follows Microsoft's Pure ML-DSA pilot (" + hierarchy.RootKeyAlgorithm + " root → " + hierarchy.IssuingKeyAlgorithm + " issuing CA → " + hierarchy.LeafKeyAlgorithm + " leaf" + (hasOcsp ? " and " + hierarchy.OcspKeyAlgorithm + " OCSP" : "") + "). "
                 + "Publishes signature-only pure ML-DSA templates on " + ca.Name + " only, with no auto-enrollment and no domain controller template.",
                 [Line(project, ca.Name, "Templates" + number, ".\\New-LabMlDsaTemplates.ps1 -Lab"
                     + " -WebTemplate \"" + LabTemplates.MlDsaWebServerName(project) + "\""
                     + " -CodeSigningTemplate \"" + LabTemplates.MlDsaCodeSigningName(project) + "\""
-                    + " -LeafMlDsaAlgorithm " + leafParam + ocspArgs)],
+                    + " -LeafMlDsaAlgorithm " + leafParam + ocspArgs, RunOn: ca.Name)],
                 "New-LabMlDsaTemplates.ps1 -Lab");
         }
 
@@ -509,7 +524,7 @@ public static class LabExercises
                 + " -UserTemplate \"" + LabTemplates.Extra(project, LabTemplates.UserBase, hierarchy.FamilyTitle) + "\""
                 + " -MachineTemplate \"" + LabTemplates.Extra(project, LabTemplates.MachineBase, hierarchy.FamilyTitle) + "\""
                 + " -WebTemplate \"" + LabTemplates.Extra(project, LabTemplates.WebServerBase, hierarchy.FamilyTitle) + "\""
-                + web)],
+                + web + (ShortTemplates(project, ca) ? " -LimitLeafValidity" : ""), RunOn: ca.Name)],
             "New-LabMlDsaTemplates.ps1 -Lab");
     }
 
@@ -532,9 +547,9 @@ public static class LabExercises
             + "Run enroll & chain verification first, then verify by signing a test script and inspecting the ML-DSA Authenticode signature.",
             [
                 Line(tester.Name + " · enroll ML-DSA code-signing certificate & verify chain", "MlDsaTest",
-                    ".\\Test-LabMlDsaChain.ps1 -Lab -TemplateName \"" + tpl + "\" -EnrollOnly"),
+                    ".\\Test-LabMlDsaChain.ps1 -Lab -TemplateName \"" + tpl + "\" -EnrollOnly", RunOn: tester.Name),
                 Line(tester.Name + " · sign test script & inspect ML-DSA Authenticode signature", "MlDsaTest-sign",
-                    ".\\Test-LabMlDsaChain.ps1 -Lab -TemplateName \"" + tpl + "\" -SignVerify")
+                    ".\\Test-LabMlDsaChain.ps1 -Lab -TemplateName \"" + tpl + "\" -SignVerify", RunOn: tester.Name)
             ],
             "Test-LabMlDsaChain.ps1 -Lab");
     }
@@ -550,7 +565,7 @@ public static class LabExercises
             "On " + string.Join(" and ", controllers.Select(machine => machine.Name)) + ", after the templates and the CRL are published. It changes nothing. "
             + "Smart card logon and Windows Hello for Business key trust or certificate trust need each one to pass. "
             + "Microsoft recommends cloud Kerberos trust for Windows Hello for Business and FIDO2 security keys, which needs Microsoft Entra ID and no PKI; this lab has no Entra ID.",
-            controllers.Select(machine => Line(machine.Name, "Kdc-" + machine.Key, ".\\Test-LabKdcCertificate.ps1 -Lab")).ToList(),
+            controllers.Select(machine => Line(machine.Name, "Kdc-" + machine.Key, ".\\Test-LabKdcCertificate.ps1 -Lab", RunOn: machine.Name)).ToList(),
             "Test-LabKdcCertificate.ps1 -Lab");
     }
 
@@ -562,47 +577,89 @@ public static class LabExercises
         var version = DesignAnswers.Value(project, DesignAnswers.QuestionOsVersion) == "2022" ? "2022" : "2025";
         return new(
             "On " + dc.Name + ". The script writes MSCT - Domain Security, MSCT - Domain Controller, and MSCT - Member Server. It cites the Windows Server 2025 Security Baseline v2602 and does not import those backups. NTLMv2 is required. The eight server Attack Surface Reduction rules are set to Block. On Windows Server 2025, sudo is disabled.",
-            [Line(dc.Name, "Baseline", ".\\New-LabSecurityBaseline.ps1 -Lab -ServerVersion " + version)],
+            [Line(dc.Name, "Baseline", ".\\New-LabSecurityBaseline.ps1 -Lab -ServerVersion " + version, RunOn: dc.Name)],
             "New-LabSecurityBaseline.ps1 -Lab");
     }
 
     private static LabCommandSet? KeyStorage(LabInventoryPlan plan, LabProject project)
     {
+        var machineScoped = CaPreflight.Applies(project) && plan.Machines.Any(m => m.KeyProvider != null);
+        var next = machineScoped ? " Review device capability and service access separately." : " Nothing to confirm; the test below is optional.";
+        var testLabel = machineScoped ? " · only when safe, create" : " · optional: create";
         var answers = DesignAnswers.Latest(project.Answers);
         var lines = new List<LabCommandLine>();
         foreach (var machine in plan.Machines.Where(item => item.Source == MachineSource.Build && item.ReadinessRole is "root-ca" or "enterprise-ca" or "policy-ca" or "standalone-ca"))
         {
             var algorithm = AlgorithmFor(answers, machine.Key);
-            var provider = algorithm is null ? null : LabKeyStorage.NameFor(answers, algorithm);
-            if (string.IsNullOrWhiteSpace(provider) || provider == LabKeyStorage.SoftwareName)
+            var provider = algorithm is null ? null : HardenedLab.ProviderNameForMachine(project, machine.Key, algorithm);
+            // A Microsoft software provider ships with Windows Server: there is nothing to confirm.
+            if (string.IsNullOrWhiteSpace(provider) || LabKeyStorage.IsBuiltInSoftware(provider))
                 continue;
+            if (machine.KeyProvider is { } assigned)
+                lines.Add(new LabCommandLine(machine.Name + " · " + HardenedDesigner.Guidance(assigned),
+                    "KspSetup-" + machine.Key, null));
             var quoted = provider.Replace("\"", "", StringComparison.Ordinal);
-            lines.Add(Line(machine.Name, "Ksp-" + machine.Key, ".\\Confirm-LabKeyStorageProvider.ps1 -Lab -Provider \"" + quoted + "\""));
+            var confirm = ".\\Confirm-LabKeyStorageProvider.ps1 -Lab -Provider \"" + quoted + "\"";
+            if (machine.KeyProvider is { } selected)
+                confirm += " -ExpectedHost " + machine.Name + " -ExpectedApi " + selected.Api;
+            var testCommand = confirm + " -TestKey -KeyAlgorithm " + algorithm;
+            var canTest = !algorithm!.StartsWith("ML-DSA", StringComparison.Ordinal);
+            var read = project.Hardened == null ? ObservationStore.CurrentReadinessFor(project, machine, plan.Machines)
+                : ObservationStore.ExactReadinessFor(project, machine);
+            CapabilityResult? matched = null;
+            if (machineScoped && LabHierarchies.All(answers).FirstOrDefault(h => h.RootKey == machine.Key || h.IssuingKey == machine.Key) is { } path)
+            {
+                var module = (machine.Key == path.RootKey ? LabCa.Root : LabCa.Enterprise) + path.Suffix;
+                matched = KeyReadiness.Evaluate(project, module, DateTimeOffset.UtcNow, HardenedDesigner.DiscoveryAge);
+                if (matched.ObservedAt == null) read = null;
+            }
+            var seenOn = read is null ? "" : " (read " + read.ObservedAt.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) + ")";
+
+            if (string.Equals(provider, LabKeyStorage.TpmName, StringComparison.OrdinalIgnoreCase))
+            {
+                // Windows always lists the TPM provider, so the listing proves nothing. What matters is the TPM itself.
+                var exact = machineScoped ? read : ObservationStore.ExactReadinessFor(project, machine);
+                var support = LabKeyStorage.TpmSupport(algorithm, exact?.Tpm);
+                if (support == false)
+                {
+                    lines.Add(new LabCommandLine(LabKeyStorage.TpmMismatch(machine.Name, algorithm, exact?.Tpm), "KspTpmNo-" + machine.Key, null));
+                    continue;
+                }
+                if (support == true && exact?.Tpm is { } fits)
+                    lines.Add(new LabCommandLine(machine.Name + " · readiness" + seenOn + " saw a TPM that holds " + LabKeyStorage.TpmLimits(fits)
+                        + ", so " + algorithm + " fits." + next, "KspSeen-" + machine.Key, null));
+                lines.Add(Line(machine.Name + (support == true ? testLabel + ", use and delete a test key in the TPM" : " · TPM compatibility pending for " + algorithm + ". Check readiness or create, use and delete a test key in the TPM"),
+                    "KspTest-" + machine.Key, testCommand, RunOn: machine.Name));
+                continue;
+            }
+
+            if (machineScoped ? matched?.ProviderRegistered == true
+                : read?.KeyProviders is { } seen && seen.Contains(provider, StringComparer.OrdinalIgnoreCase))
+                lines.Add(new LabCommandLine(machine.Name + " · readiness" + seenOn + " saw " + provider + " registered." + next, "KspSeen-" + machine.Key, null));
+            else
+                lines.Add(Line(machine.Name, "Ksp-" + machine.Key, confirm, RunOn: machine.Name));
+            // Optional: show the provider can make the CA's kind of key, not only that it is listed.
+            if (canTest)
+                lines.Add(Line(machine.Name + testLabel + ", use and delete a test key", "KspTest-" + machine.Key, testCommand, RunOn: machine.Name));
         }
 
         return lines.Count == 0
             ? null
-            : new("On each CA, after you install the provider yourself. RSA can use a CSP. ECDSA and ML-DSA use a KSP, and ML-DSA uses the KSP you name. certutil -csplist must list that name. Foundry does not download it.",
+            : new(machineScoped ? CaPreflight.Setup + " When safe, run the disposable test and retain the creation, signing, verification and cleanup results. For limited slots, nondeletable keys or ML-DSA, document an equivalent device-specific test on the CA step."
+                : "On each CA, after you install the provider yourself. RSA can use a CSP. ECDSA uses a KSP. ML-DSA uses the KSP you name only when you mark that it holds ML-DSA keys; otherwise those CAs stay on the Microsoft Software Key Storage Provider and get no line here. "
+                + "A Microsoft software provider ships with Windows, so it needs no check. When readiness already saw the provider on a CA, that CA has nothing to confirm. "
+                + "With the Microsoft Platform Crypto Provider, Windows always lists the provider, so the check is the TPM itself: readiness reports what it holds (a TPM 2.0 usually holds RSA up to 2048 bits), or the test key line shows it. Foundry does not download a provider. "
+                + "The optional -TestKey line creates a machine key of the CA's algorithm in the provider, signs and verifies a test value, and deletes it. An HSM or smart card may ask for a PIN or an operator card. Skip it on a device that cannot delete keys, has few key slots, or already holds a CA key. Windows PowerShell cannot create ML-DSA keys, so ML-DSA CAs get no test line.",
                 lines, "Confirm-LabKeyStorageProvider.ps1 -Lab");
     }
 
-    private static string? AlgorithmFor(IReadOnlyDictionary<string, string> answers, string machineKey)
-    {
-        foreach (var hierarchy in LabHierarchies.All(answers))
-        {
-            if (machineKey == hierarchy.RootKey)
-                return hierarchy.RootKeyAlgorithm;
-            if (machineKey == hierarchy.IssuingKey)
-                return hierarchy.IssuingKeyAlgorithm;
-        }
-
-        return null;
-    }
+    private static string? AlgorithmFor(IReadOnlyDictionary<string, string> answers, string machineKey) =>
+        LabKeyStorage.AlgorithmFor(answers, machineKey);
 
     private static LabCommandSet? HardwareKeyProtection(LabInventoryPlan plan, LabProject project)
     {
         var answers = DesignAnswers.Latest(project.Answers);
-        if (LabKeyStorage.Choice(answers) != LabKeyStorage.QuasiHardware)
+        if (CaPreflight.Applies(project) || LabKeyStorage.Choice(answers) != LabKeyStorage.QuasiHardware)
             return null;
         var hierarchies = LabHierarchies.All(answers);
         var classicalHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -633,13 +690,13 @@ public static class LabExercises
             lines.Add(Line(
                 machine.Name,
                 "HwProtect-PathA-" + machine.Key,
-                ".\\Protect-LabCaKeyInHardware.ps1 -Lab -Mode SmartCardRepairStore -ArchiveFolder " + LabWorkspace.Folder(project) + "\\ceremony-backup"));
+                ".\\Protect-LabCaKeyInHardware.ps1 -Lab -Mode SmartCardRepairStore -ArchiveFolder " + LabHost.PathArg(LabWorkspace.Folder(project) + "\\ceremony-backup"), RunOn: machine.Name));
             if (isOnline)
             {
                 lines.Add(Line(
                     machine.Name,
                     "HwProtect-PathB-" + machine.Key,
-                    ".\\Protect-LabCaKeyInHardware.ps1 -Lab -Mode NativeVtpmVerify"));
+                    ".\\Protect-LabCaKeyInHardware.ps1 -Lab -Mode NativeVtpmVerify", RunOn: machine.Name));
             }
         }
 
@@ -656,7 +713,8 @@ public static class LabExercises
         var answers = DesignAnswers.Latest(project.Answers);
         if (!LabFirewall.NeedsScript(answers))
             return null;
-        var deny = answers.TryGetValue(LabFirewall.QuestionPosture, out var posture) && posture == LabFirewall.DenyInbound;
+        var deny = LabFirewall.IsDenyInbound(answers);
+        var denyOutbound = LabFirewall.IsDenyOutbound(answers);
         var domainFirewall = deny && LabFirewall.HasDomainController(answers);
         var dcStatic = answers.TryGetValue(LabFirewall.QuestionDcRpc, out var dcRpc) && dcRpc == LabFirewall.Static;
         var caStatic = answers.TryGetValue(LabFirewall.QuestionCaRpc, out var caRpc) && caRpc == LabFirewall.Static;
@@ -682,25 +740,30 @@ public static class LabExercises
                     parts.Add("-FirewallPort " + token);
                 parts.Add("-FirewallPort TCP:3389");
                 parts.Add("-FirewallPort TCP:5985");
+                if (denyOutbound)
+                    parts.Add("-BlockOutbound");
             }
 
             if (domainFirewall && role == "DomainController")
             {
-                foreach (var spec in FirewallPolicies(plan, answers, machine, child))
+                foreach (var spec in FirewallPolicies(plan, answers, machine, child, denyOutbound))
                     parts.Add("-FirewallPolicy \"" + spec + "\"");
             }
 
             if (parts.Count == 2)
                 continue;
-            lines.Add(Line(machine.Name, "Ports-" + machine.Key, ".\\Set-LabNetworkPorts.ps1 " + string.Join(" ", parts)));
+            lines.Add(Line(machine.Name, "Ports-" + machine.Key, ".\\Set-LabNetworkPorts.ps1 " + string.Join(" ", parts), RunOn: machine.Name));
         }
 
-        var jumpServer = plan.Machines.FirstOrDefault(machine => machine.Key == LabNames.JumpServer && !string.IsNullOrWhiteSpace(machine.Address));
+        var jumpServer = plan.Machines.FirstOrDefault(machine => machine.Key == LabNames.JumpServer && !string.IsNullOrWhiteSpace(machine.KnownAddress));
         var note = domainFirewall
-            ? "On each computer named below, elevated. The domain controller command writes one Group Policy per role: the firewall stays on, inbound is blocked, dropped packets and successful connections are logged, and only that role's ports are allowed"
+            ? "On each computer named below, elevated. The domain controller command writes one Group Policy per role: the firewall stays on, inbound"
+                + (denyOutbound ? " AND outbound are blocked by default" : " is blocked")
+                + ", dropped packets and successful connections are logged, and only that role's known lab endpoints are allowed"
                 + (jumpServer is not null
-                    ? ". Inbound RDP (3389), WinRM/WSMan (5985, 5986), and RSAT/MMC administration on Tier 0 PKI infrastructure are restricted to " + jumpServer.Name + " (" + jumpServer.Address + ")."
+                    ? ". Inbound RDP (3389), WinRM/WSMan (5985, 5986), and RSAT/MMC administration on Tier 0 PKI infrastructure are restricted to " + jumpServer.Name + " (" + jumpServer.KnownAddress + ")."
                     : ", including TCP 3389 and TCP 5985.")
+                + (denyOutbound ? " Offline Root and Policy CAs remain strictly disconnected with no network adapter." : "")
                 + " A computer that is not in the domain still gets local allow rules. A domain controller range applies after you reboot that computer. This script does not reboot it, and it does not turn the firewall off."
             : "On each computer named below, elevated. A domain controller range applies after you reboot that computer. This script does not reboot it, and it does not turn the firewall off.";
         return lines.Count == 0
@@ -714,24 +777,42 @@ public static class LabExercises
     /// When a Tier 0 PKI jump server is present, RDP/WinRM/RSAT management ports on Tier 0 PKI roles are source-scoped to its IP.
     /// </summary>
     private static IEnumerable<string> FirewallPolicies(
-        LabInventoryPlan plan, IReadOnlyDictionary<string, string> answers, LabMachine writer, bool child)
+        LabInventoryPlan plan, IReadOnlyDictionary<string, string> answers, LabMachine writer, bool child, bool denyOutbound)
     {
         var selected = plan.Machines
             .Where(machine => machine.DomainJoined && HostName(machine.Name) && InWriterDomain(machine, writer, child))
             .ToList();
         var site = LabDesigner.Has(LabDesigner.ServerTls, answers);
-        var jumpIp = plan.Machines.FirstOrDefault(machine => machine.Key == LabNames.JumpServer && !string.IsNullOrWhiteSpace(machine.Address))?.Address;
-        foreach (var kind in new[] { "ad", "adcs", "crl", "ocsp", "ndes", "cep", "nps", "tls", "jump", "remote" })
+        var jumpIp = plan.Machines.FirstOrDefault(machine => machine.Key == LabNames.JumpServer && !string.IsNullOrWhiteSpace(machine.KnownAddress))?.KnownAddress;
+        var alertDelivery = LabDesigner.Has(LabDesigner.PkiAlerts, answers) ? LabPkiAlerts.Delivery(answers) : null;
+        foreach (var kind in new[] { "ad", "adcs", "crl", "ocsp", "ndes", "cep", "nps", "tls", "jump", "smtp", "remote" })
         {
             var members = selected.Where(machine => PolicyKind(machine.ReadinessRole, site) == kind).ToList();
             var role = members.Count == 0 ? null : PolicyFor(kind);
             if (role is null)
                 continue;
             var ports = new List<string>();
-            if (kind is not ("remote" or "jump"))
+            if (kind == "smtp")
+            {
+                var senders = alertDelivery == LabPkiAlerts.PullPkijmp && jumpIp is not null
+                    ? [jumpIp]
+                    : plan.Machines.Where(m => m.ReadinessRole == "enterprise-ca" && !string.IsNullOrWhiteSpace(m.KnownAddress)).Select(m => m.KnownAddress!).ToList();
+                if (senders.Count > 0)
+                {
+                    foreach (var ip in senders)
+                        ports.Add("TCP:25@" + ip);
+                }
+                else
+                {
+                    ports.Add("TCP:25");
+                }
+            }
+            else if (kind is not ("remote" or "jump"))
+            {
                 ports.AddRange(FirewallTokens(members[0].ReadinessRole, answers));
+            }
 
-            var isTier0Infra = kind is "ad" or "adcs" or "crl" or "ocsp" or "ndes" or "cep";
+            var isTier0Infra = kind is "ad" or "adcs" or "crl" or "ocsp" or "ndes" or "cep" or "smtp";
             if (isTier0Infra && jumpIp is not null)
             {
                 ports.Add("TCP:3389@" + jumpIp);
@@ -752,10 +833,173 @@ public static class LabExercises
                 ports.Add("TCP:5985");
             }
 
-            yield return role.Value.Policy + "|" + role.Value.Group + "|" + role.Value.Link + "|"
-                + string.Join(",", members.Select(machine => machine.Name)) + "|"
-                + string.Join(",", ports);
+            var scoped = kind == "adcs" && denyOutbound && members.Any(m => m.KeyProvider?.Setup?.Connector != null);
+            foreach (var group in members.GroupBy(m => scoped ? m.Name : ""))
+            {
+                var suffix = scoped ? " - " + group.Key : "";
+                var spec = role.Value.Policy + suffix + "|" + role.Value.Group + suffix + "|" + role.Value.Link + "|"
+                    + string.Join(",", group.Select(machine => machine.Name)) + "|"
+                    + string.Join(",", ports);
+                if (denyOutbound)
+                {
+                    var outPorts = OutboundFirewallTokens(kind, plan, answers);
+                    if (scoped && group.First() is { Offline: false, KeyProvider.Setup.Connector: { } endpoint }
+                        && HardenedDesigner.Endpoint(endpoint) is { } token)
+                        outPorts.Add(token);
+                    spec += "|" + string.Join(",", outPorts);
+                }
+                yield return spec;
+            }
         }
+    }
+
+    /// <summary>
+    /// Explicit per-role outbound allowlist endpoints when DefaultOutboundAction is set to Block.
+    /// Scopes every rule to known peer IPs in the lab inventory; never grants CAs direct Internet egress
+    /// unless the operator explicitly selects DirectDelivery.
+    /// </summary>
+    private static List<string> OutboundFirewallTokens(string kind, LabInventoryPlan plan, IReadOnlyDictionary<string, string> answers)
+    {
+        var tokens = new List<string>();
+        void AddUnique(string token)
+        {
+            if (!tokens.Contains(token, StringComparer.OrdinalIgnoreCase))
+                tokens.Add(token);
+        }
+
+        var dcIps = plan.Machines
+            .Where(m => m.ReadinessRole is "domain-controller" or "child-domain-controller" && !string.IsNullOrWhiteSpace(m.KnownAddress))
+            .Select(m => m.KnownAddress!).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var caIps = plan.Machines
+            .Where(m => m.ReadinessRole == "enterprise-ca" && !string.IsNullOrWhiteSpace(m.KnownAddress))
+            .Select(m => m.KnownAddress!).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var webIps = plan.Machines
+            .Where(m => m.ReadinessRole == "publication" && !string.IsNullOrWhiteSpace(m.KnownAddress))
+            .Select(m => m.KnownAddress!).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var ocspIps = plan.Machines
+            .Where(m => m.ReadinessRole == "ocsp" && !string.IsNullOrWhiteSpace(m.KnownAddress))
+            .Select(m => m.KnownAddress!).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var smtpIp = plan.Machines.FirstOrDefault(m => m.Key == LabNames.SmtpRelay && !string.IsNullOrWhiteSpace(m.KnownAddress))?.KnownAddress;
+        var hsmIp = plan.Machines.FirstOrDefault(m => m.Key == LabNames.HsmSimulator && !string.IsNullOrWhiteSpace(m.KnownAddress))?.KnownAddress;
+        var dcRpc = answers.TryGetValue(LabFirewall.QuestionDcRpc, out var dr) && dr == LabFirewall.Static
+            ? LabFirewall.DcRange(answers) : LabFirewall.DynamicRange;
+        var caRpc = answers.TryGetValue(LabFirewall.QuestionCaRpc, out var cr) && cr == LabFirewall.Static
+            ? LabFirewall.CaPort(answers) : LabFirewall.DynamicRange;
+        var hasAlerts = LabDesigner.Has(LabDesigner.PkiAlerts, answers);
+        var alertDelivery = hasAlerts ? LabPkiAlerts.Delivery(answers) : null;
+
+        void AddAdClientTo(string dcIp)
+        {
+            foreach (var p in new[] { "TCP:53", "UDP:53", "TCP:88", "UDP:88", "UDP:123", "TCP:135", "TCP:389", "UDP:389", "TCP:445", "TCP:464", "UDP:464", "TCP:636", "TCP:3268", "TCP:3269", "TCP:" + dcRpc })
+                AddUnique(p + "@" + dcIp);
+        }
+
+        if (kind == "ad")
+        {
+            foreach (var ip in dcIps)
+                AddAdClientTo(ip);
+            foreach (var ip in webIps)
+                AddUnique("TCP:80@" + ip);
+            foreach (var ip in ocspIps)
+                AddUnique("TCP:80@" + ip);
+            foreach (var ip in caIps)
+            {
+                AddUnique("TCP:135@" + ip);
+                AddUnique("TCP:" + caRpc + "@" + ip);
+            }
+            return tokens;
+        }
+
+        // Every domain-joined role needs outbound AD/DNS/Kerberos/LDAP/RPC to its lab DC(s).
+        foreach (var ip in dcIps)
+            AddAdClientTo(ip);
+
+        switch (kind)
+        {
+            case "adcs":
+                foreach (var ip in webIps)
+                {
+                    AddUnique("TCP:445@" + ip);
+                    AddUnique("TCP:80@" + ip);
+                }
+                foreach (var ip in ocspIps)
+                    AddUnique("TCP:80@" + ip);
+                if (hsmIp is not null && !plan.Machines.Any(m => m.KeyProvider != null))
+                    AddUnique("TCP:" + LabHsm.Port.ToString(System.Globalization.CultureInfo.InvariantCulture) + "@" + hsmIp);
+                if (hasAlerts)
+                {
+                    if (alertDelivery is LabPkiAlerts.PrivateSmtp or LabPkiAlerts.Smtp2Graph && smtpIp is not null)
+                        AddUnique("TCP:25@" + smtpIp);
+                    else if (alertDelivery == LabPkiAlerts.DirectDelivery)
+                    {
+                        AddUnique("TCP:587");
+                        AddUnique("TCP:443");
+                    }
+                    // PullPkijmp intentionally adds ZERO outbound alert rules on Issuing CAs!
+                }
+                break;
+
+            case "crl":
+                // PKIWEB only needs AD/DNS (already added).
+                break;
+
+            case "ocsp":
+                foreach (var ip in caIps)
+                {
+                    AddUnique("TCP:135@" + ip);
+                    AddUnique("TCP:" + caRpc + "@" + ip);
+                }
+                foreach (var ip in webIps)
+                    AddUnique("TCP:80@" + ip);
+                break;
+
+            case "ndes":
+            case "cep":
+            case "nps":
+            case "tls":
+            case "remote":
+                foreach (var ip in caIps)
+                {
+                    AddUnique("TCP:135@" + ip);
+                    AddUnique("TCP:" + caRpc + "@" + ip);
+                }
+                foreach (var ip in webIps)
+                    AddUnique("TCP:80@" + ip);
+                foreach (var ip in ocspIps)
+                    AddUnique("TCP:80@" + ip);
+                break;
+
+            case "jump":
+                var tier0Targets = plan.Machines
+                    .Where(m => m.DomainJoined && !m.Offline && m.Key != LabNames.JumpServer && !string.IsNullOrWhiteSpace(m.KnownAddress))
+                    .Select(m => m.KnownAddress!).Distinct(StringComparer.OrdinalIgnoreCase);
+                foreach (var ip in tier0Targets)
+                {
+                    AddUnique("TCP:3389@" + ip);
+                    AddUnique("TCP:5985@" + ip);
+                    AddUnique("TCP:5986@" + ip);
+                    AddUnique("TCP:135@" + ip);
+                    AddUnique("TCP:445@" + ip);
+                }
+                foreach (var ip in caIps)
+                    AddUnique("TCP:" + caRpc + "@" + ip);
+                foreach (var ip in webIps)
+                    AddUnique("TCP:80@" + ip);
+                foreach (var ip in ocspIps)
+                    AddUnique("TCP:80@" + ip);
+                // Pull-based monitoring sends alerts from PKIJMP01 strictly to SMTP01 (never direct Internet egress).
+                if (hasAlerts && alertDelivery == LabPkiAlerts.PullPkijmp && smtpIp is not null)
+                    AddUnique("TCP:25@" + smtpIp);
+                break;
+
+            case "smtp":
+                // Only SMTP2Graph requires outbound HTTPS 443 from SMTP01 (centralized egress boundary for Microsoft Graph).
+                if (hasAlerts && alertDelivery == LabPkiAlerts.Smtp2Graph)
+                    AddUnique("TCP:443");
+                break;
+        }
+
+        return tokens;
     }
 
     private static bool InWriterDomain(LabMachine machine, LabMachine writer, bool child)
@@ -796,6 +1040,7 @@ public static class LabExercises
         "nps" => ("NET - Firewall NPS and VPN", "Lab Firewall NPS and VPN", "Domain"),
         "tls" => ("PKI - Firewall TLS Site", "Lab Firewall TLS Site", "Domain"),
         "jump" => ("PKI - Firewall Tier 0 Jump Server", "Lab Firewall Tier 0 Jump Server", "Domain"),
+        "smtp" => ("PKI - Firewall SMTP Relay", "Lab Firewall SMTP Relay", "Domain"),
         "remote" => ("AD - Firewall Clients and members", "Lab Firewall Clients and members", "Domain"),
         _ => null
     };
@@ -867,14 +1112,14 @@ public static class LabExercises
         {
             lines.Add(Line(project, dc.Name + " (create gMSA)", "AutoBackup-gmsa",
                 ".\\New-LabAutomatedCaBackup.ps1 -Lab -SetupGmsa -GmsaName gMSA-PkiBackup -AllowedCaServer " + caNames,
-                "Creates the KDS Root Key (if absent) and gMSA-PkiBackup$ scoped strictly to your online Issuing CA(s)."));
+                "Creates the KDS Root Key (if absent) and gMSA-PkiBackup$ for your online issuing CAs only.", RunOn: dc.Name));
         }
 
         foreach (var ca in cas)
         {
             lines.Add(Line(project, ca.Name + " (register nightly task)", "AutoBackup-" + ca.Key,
-                ".\\New-LabAutomatedCaBackup.ps1 -Lab -RegisterTask -GmsaName gMSA-PkiBackup -BackupRoot " + folder + "\\Backups\\Daily -RetentionDays 14",
-                "Installs the gMSA and registers ADCS-Automated-DB-Backup (certutil -backupDB + registry export; never stores CA private key passwords)."));
+                ".\\New-LabAutomatedCaBackup.ps1 -Lab -RegisterTask -GmsaName gMSA-PkiBackup -BackupRoot " + LabHost.PathArg(folder + "\\Backups\\Daily") + " -RetentionDays 14",
+                "Installs the gMSA and registers ADCS-Automated-DB-Backup (certutil -backupDB + registry export; never stores CA private key passwords).", RunOn: ca.Name));
         }
 
         return new(
@@ -897,7 +1142,7 @@ public static class LabExercises
         {
             lines.Add(Line(project, ca.Name + " (resilient CRL schedule & Robocopy sync)", "CrlAuto-" + ca.Key,
                 ".\\New-LabCrlPublishingTask.ps1 -Lab -PublishShare " + shares + " -HttpBaseUrl " + httpBase,
-                "Sets 7-day Base CRL (24h overlap) + 1-day Delta CRL (12h overlap), writes crl-signing-schedule.txt, and registers CertSvc Event 64/65/72 + hourly Robocopy mirroring."));
+                "Sets 7-day Base CRL (24h overlap) + 1-day Delta CRL (12h overlap), writes crl-signing-schedule.txt, and registers CertSvc Event 64/65/72 + hourly Robocopy mirroring.", RunOn: ca.Name));
         }
 
         return new(
@@ -908,37 +1153,116 @@ public static class LabExercises
 
     private static LabCommandSet? PkiAlerts(LabInventoryPlan plan, string? domain, LabProject project)
     {
+        var answers = DesignAnswers.Latest(project.Answers);
+        var delivery = LabPkiAlerts.Option(answers);
         var smtp = plan.Machines.FirstOrDefault(m => m.Key == LabNames.SmtpRelay && m.Source == MachineSource.Build);
+        var jump = plan.Machines.FirstOrDefault(m => m.Key == LabNames.JumpServer && m.Source == MachineSource.Build);
         var cas = plan.Machines.Where(m => m.ReadinessRole == "enterprise-ca" && m.Source == MachineSource.Build).ToList();
-        if (smtp is null || cas.Count == 0)
+        if (cas.Count == 0)
             return null;
+        if (delivery.NeedsSmtpHost && smtp is null)
+            return null;
+
         var suffix = string.IsNullOrWhiteSpace(domain) ? "" : "." + domain.Trim();
         var mailDomain = string.IsNullOrWhiteSpace(domain) ? "lab.local" : domain.Trim();
-        var caIps = string.Join(",", cas.Select(c => c.Address).Where(a => !string.IsNullOrWhiteSpace(a)));
+        var caIps = string.Join(",", cas.Select(c => c.KnownAddress).Where(a => !string.IsNullOrWhiteSpace(a)));
         if (string.IsNullOrWhiteSpace(caIps))
             caIps = "127.0.0.1";
-        var smtpHost = smtp.Name + suffix;
-        var lines = new List<LabCommandLine>
+        var smtpHost = smtp is not null ? smtp.Name + suffix : "smtp.example.com";
+        var httpBase = LabUrls.Http(project);
+        var lines = new List<LabCommandLine>();
+
+        if (delivery.Id == LabPkiAlerts.PullPkijmp)
         {
-            Line(project, smtp.Name + " (deploy private IP-restricted SMTP relay)", "SmtpRelay-setup",
-                ".\\New-LabSmtpRelay.ps1 -Lab -AllowedClientIp " + caIps,
-                "Starts a private TCP 25 capture relay on " + smtp.Name + " allowlisted strictly to Issuing CA IP(s) (" + caIps + "). Captured emails appear in SmtpDrop.")
-        };
+            var monitorHost = jump ?? cas[0];
+            var caConfigs = string.Join(",", cas.Select(c =>
+            {
+                var cfg = ConfigFor(plan, domain, project, c) ?? (c.Name + suffix + "\\" + c.Name);
+                return "\"" + cfg + "\"";
+            }));
+
+            // Each Online Responder is read too: a configuration that is not Working, a signing certificate that has not renewed,
+            // or one that does not check issued serial numbers.
+            var responders = plan.Machines.Where(m => m.ReadinessRole == "ocsp" && m.Source == MachineSource.Build).Select(m => m.Name + suffix).ToList();
+            var responderArg = responders.Count == 0 ? "" : " -TargetOcspResponder " + string.Join(",", responders);
+            lines.Add(Line(project, monitorHost.Name + " (monitor PKI health and CRLs, to a local log)", "PkiAlerts-pull",
+                ".\\New-LabPkiAlerting.ps1 -Lab -Mode PullMonitor -TargetCaConfig " + caConfigs + responderArg + " -HttpBaseUrl " + httpBase + " -LocalOnly",
+                "Runs centrally on " + monitorHost.Name + " over read-only RPC/HTTP with NO extra SMTP01 VM (zero outbound alerting rules on Issuing CAs)."
+                + (responders.Count == 0 ? "" : " To read " + string.Join(" and ", responders) + ", give " + monitorHost.Name + "$ Read in Online Responder Management, Responder Properties, Security; until then the alert says it could not read them.")
+                + " Logs findings to pki-alerts.log and Windows Application Event Log (Source: PKI-Foundry-Alerts). To forward email internally, replace -LocalOnly with: -SmtpServer <internal-relay.corp.local> -FromAddress pki-alerts@" + mailDomain + " -ToAddress pki-admins@" + mailDomain + ".", RunOn: monitorHost.Name));
+            lines.Add(Line(project, monitorHost.Name + " (verify: run pull-based test alert)", "PkiAlerts-test",
+                ".\\New-LabPkiAlerting.ps1 -Lab -Mode PullMonitor -LocalOnly -SendTestAlert",
+                "Writes a live test alert to pki-alerts.log and Event Viewer (Application → PKI-Foundry-Alerts) on " + monitorHost.Name + ". " + LabPkiAlerts.PkijmpOutboundDisclaimer, RunOn: monitorHost.Name));
+
+            return new(
+                "Pull-Based Monitoring on " + monitorHost.Name + " (default, with no extra VM). Queries online Issuing CAs remotely over read-only RPC/HTTP so individual CAs need zero outbound alerting egress. " + LabPkiAlerts.PkijmpOutboundDisclaimer,
+                lines,
+                "New-LabPkiAlerting.ps1 -Lab");
+        }
+
+        if (delivery.Id == LabPkiAlerts.Smtp2Graph)
+        {
+            lines.Add(Line(project, smtp!.Name + " (prepare optional SMTP2Graph relay boundary)", "Smtp2Graph-setup",
+                ".\\New-LabSmtp2GraphRelay.ps1 -Lab -AllowedClientIp " + caIps + " -SenderMailbox pki-alerts@" + mailDomain,
+                "Optional third-party SMTP2Graph (" + LabPkiAlerts.Smtp2GraphRepoUrl + ") helper: restricts inbound TCP 25 to CA IPs (" + caIps + "), opens outbound HTTPS 443 ONLY on " + smtp.Name + ", and stores the Entra ID client secret via DPAPI (never in plaintext).", RunOn: smtp!.Name));
+            foreach (var ca in cas)
+            {
+                lines.Add(Line(project, ca.Name + " (register alerts → SMTP2Graph relay)", "PkiAlerts-" + ca.Key,
+                    ".\\New-LabPkiAlerting.ps1 -Lab -Mode PushSmtp -SmtpServer " + smtpHost + " -FromAddress pki-alerts@" + mailDomain + " -ToAddress pki-admins@" + mailDomain,
+                    "Sends internal TCP 25 alerts strictly to " + smtpHost + " so " + ca.Name + " needs zero direct Internet egress or OAuth2 secrets.", RunOn: ca.Name));
+            }
+            lines.Add(Line(project, cas[0].Name + " (verify: send test alert through SMTP2Graph)", "PkiAlerts-test",
+                ".\\New-LabPkiAlerting.ps1 -Lab -Mode PushSmtp -SmtpServer " + smtpHost + " -FromAddress pki-alerts@" + mailDomain + " -ToAddress pki-admins@" + mailDomain + " -SendTestAlert",
+                "Sends a live test alert through " + smtpHost + " to confirm end-to-end Microsoft Graph delivery.", RunOn: cas[0].Name));
+
+            return new(
+                "Centralized SMTP2Graph Relay on " + smtp.Name + " (" + LabPkiAlerts.Smtp2GraphRepoUrl + "). Only " + smtp.Name + " holds DPAPI-protected OAuth2 credentials and outbound HTTPS 443; Issuing CAs stay restricted to internal TCP 25.",
+                lines,
+                "New-LabPkiAlerting.ps1 -Lab");
+        }
+
+        if (delivery.Id == LabPkiAlerts.DirectDelivery)
+        {
+            var workDir = LabWorkspace.Folder(project);
+            var credFile = workDir.TrimEnd('\\') + "\\smtp-cred.xml";
+            foreach (var ca in cas)
+            {
+                lines.Add(Line(project, ca.Name + " (save the SMTP credential with DPAPI)", "PkiAlerts-cred-" + ca.Key,
+                    "Get-Credential | Export-Clixml -Path '" + credFile + "'",
+                    "Encrypts SMTP AUTH credentials locally on " + ca.Name + " using Windows DPAPI so no password is ever written into generated scripts.", RunOn: ca.Name));
+                lines.Add(Line(project, ca.Name + " (register alerts sent from the CA)", "PkiAlerts-" + ca.Key,
+                    ".\\New-LabPkiAlerting.ps1 -Lab -Mode DirectSmtp -SmtpServer smtp.example.com -SmtpPort 587 -UseSsl -CredentialPath '" + credFile + "' -FromAddress pki-alerts@" + mailDomain + " -ToAddress pki-admins@" + mailDomain,
+                    "TIER 0 WARNING: Direct delivery requires outbound TCP 587/443 from " + ca.Name + ". Replace smtp.example.com with your provider endpoint, or switch to a centralized relay.", RunOn: ca.Name));
+            }
+            lines.Add(Line(project, cas[0].Name + " (verify: send direct test alert)", "PkiAlerts-test",
+                ".\\New-LabPkiAlerting.ps1 -Lab -Mode DirectSmtp -SmtpServer smtp.example.com -SmtpPort 587 -UseSsl -CredentialPath '" + credFile + "' -FromAddress pki-alerts@" + mailDomain + " -ToAddress pki-admins@" + mailDomain + " -SendTestAlert",
+                "Sends a live STARTTLS test alert directly from " + cas[0].Name + ".", RunOn: cas[0].Name));
+
+            return new(
+                "Direct Delivery from each online Issuing CA (STARTTLS/587 with DPAPI-encrypted credentials). Warning: direct CA outbound egress weakens Tier 0 isolation; prefer SMTP01 or Pull-Based Monitoring on PKIJMP01.",
+                lines,
+                "New-LabPkiAlerting.ps1 -Lab");
+        }
+
+        // Default: Private / Traditional SMTP Relay on SMTP01
+        lines.Add(Line(project, smtp!.Name + " (deploy private IP-restricted SMTP relay)", "SmtpRelay-setup",
+            ".\\New-LabSmtpRelay.ps1 -Lab -AllowedClientIp " + caIps,
+            "Starts a private TCP 25 capture relay on " + smtp.Name + " that accepts mail only from the issuing CAs (" + caIps + "). Captured emails appear in SmtpDrop. (Legacy IIS 6.0 SMTP was removed in Windows Server 2025.)", RunOn: smtp!.Name));
 
         foreach (var ca in cas)
         {
             lines.Add(Line(project, ca.Name + " (register pending-approval & CRL expiry alerts)", "PkiAlerts-" + ca.Key,
                 ".\\New-LabPkiAlerting.ps1 -Lab -SmtpServer " + smtpHost + " -FromAddress pki-alerts@" + mailDomain + " -ToAddress pki-admins@" + mailDomain,
-                "Registers hourly ADCS-PKI-Health-Alerts Scheduled Task checking pending approval requests, Issuing/Root CRL expiry, and CA cert expiry."));
+                "Registers hourly ADCS-PKI-Health-Alerts Scheduled Task checking pending approval requests, Issuing/Root CRL expiry, and CA cert expiry.", RunOn: ca.Name));
         }
 
         var primaryCa = cas[0];
         lines.Add(Line(project, primaryCa.Name + " (verify: send test alert)", "PkiAlerts-test",
             ".\\New-LabPkiAlerting.ps1 -Lab -SmtpServer " + smtpHost + " -FromAddress pki-alerts@" + mailDomain + " -ToAddress pki-admins@" + mailDomain + " -SendTestAlert",
-            "Sends a live test alert to " + smtpHost + " — verify the captured .eml file in SmtpDrop on " + smtp.Name + "."));
+            "Sends a live test alert to " + smtpHost + ". Look for the .eml file in SmtpDrop on " + smtp.Name + ".", RunOn: primaryCa.Name));
 
         return new(
-            "Deploys an IP-restricted private lab SMTP capture relay on " + smtp.Name + " and configures hourly pending-approval & CRL-expiration alerting on each online Issuing CA.",
+            "Deploys an IP-restricted private lab SMTP capture relay on " + smtp.Name + " and configures hourly pending-approval & CRL-expiration alerting on each online Issuing CA. " + LabPkiAlerts.LegacyIisSmtpNote,
             lines,
             "New-LabPkiAlerting.ps1 -Lab");
     }
@@ -976,7 +1300,7 @@ public static class LabExercises
         {
             Line(project, runner.Name + " (A/B common-template issuance & HTTP CRL/OCSP failover test)", "DrTest-run", cmd,
                 "Tests DNS round-robin for " + pkiHost + ", HTTP /pki availability on both " + siteAWeb.Name + " and " + siteBWeb.Name
-                    + ", and enrolls from '" + templateName + "' against BOTH Site A (" + siteACa.Name + ") and Site B (" + siteBCa.Name + ").")
+                    + ", and enrolls from '" + templateName + "' against BOTH Site A (" + siteACa.Name + ") and Site B (" + siteBCa.Name + ").", RunOn: runner.Name)
         };
 
         return new(

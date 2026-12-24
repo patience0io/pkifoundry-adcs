@@ -10,11 +10,6 @@ public static class LabCaNames
 
     public const string QuestionIssuing = "ca-issuing-name";
 
-    /// <summary>The second hierarchy's names, when the person types their own.</summary>
-    public const string QuestionRoot2 = "ca-root-name-2";
-
-    public const string QuestionIssuing2 = "ca-issuing-name-2";
-
     public static string Root(LabProject project) =>
         Chosen(DesignAnswers.Latest(project.Answers), project.Organization, QuestionRoot, issuing: false);
 

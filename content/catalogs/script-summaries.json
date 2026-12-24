@@ -1,0 +1,836 @@
+{
+  "schemaVersion": 1,
+  "scripts": [
+    {
+      "id": "Get-LabCaKeyEvidence",
+      "file": "Get-LabCaKeyEvidence.ps1",
+      "title": "Inspect the installed CA signing key",
+      "runsOn": "Each CA locally, including offline roots",
+      "summary": "Reads the configured CA certificate and requests a silent CNG comparison with its associated key. Saves a new local JSON file.",
+      "points": [
+        { "kind": "certificate", "title": "Identifies the certificate", "text": "Requires one configured CA thumbprint. Records certificate dates, algorithms and a SHA-256 public key identifier." },
+        { "kind": "key", "title": "Reads key properties", "text": "Reports available provider, machine scope, export and archival flags. Unavailable properties stay unknown." }
+      ],
+      "worthKnowing": "No signing or private key export. This observation alone cannot establish generation history or prior archival."
+    },
+    {
+      "id": "Get-LabServerReadiness",
+      "file": "Get-LabServerReadiness.ps1",
+      "title": "Check a server is ready for its job",
+      "runsOn": "Each lab server and each assigned host for its named guest",
+      "summary": "A read-only health check. It looks at the server's network, name, Windows version, domain membership, roles, disk space and clock, and writes what it found to a JSON file for Foundry to import.",
+      "points": [
+        { "kind": "read", "title": "Reads the basics", "text": "Collects the IP setup, host name, Windows edition and install type (Desktop Experience or Server Core), domain or workgroup, installed roles, free space on the system drive, time zone and Windows Time status." },
+        { "kind": "key", "title": "Checks the key providers", "text": "Asks the Microsoft Software Key Storage Provider which algorithms it offers, lists every registered CSP and KSP, and asks the TPM the largest RSA key and the curves it holds. Version 6 distinguishes unknown probes from absence. Match host and guest separately. Registration alone cannot verify custody." },
+        { "kind": "files", "title": "Writes one JSON file", "text": "Saves the findings to the -OutputPath you pass. Foundry reads that file and shows blockers and notes against the role you named with -IntendedRole." }
+      ],
+      "worthKnowing": "It collects no passwords, private keys or certificates, and changes nothing on the server."
+    },
+    {
+      "id": "Get-LabDirectoryCheck",
+      "file": "Get-LabDirectoryCheck.ps1",
+      "title": "Check the new domain matches the design",
+      "runsOn": "The lab domain controller, after the forest is built and rebooted",
+      "summary": "A read-only check that the forest you built is the one the design asked for. It compares the live domain with lab-directory.target.json and writes the answers to a JSON file.",
+      "points": [
+        { "kind": "directory", "title": "Compares the domain", "text": "Confirms the domain name matches the target, that DNS is installed and that this computer is a domain controller." },
+        { "kind": "check", "title": "Looks for the Tier 0 pieces", "text": "When the design includes the Tier 0 baseline, it also checks that the Tier 0 OU and the named admin account exist." },
+        { "kind": "files", "title": "Writes one JSON file", "text": "Saves the results for Foundry to import. Foundry, not the script, decides whether each check passes." }
+      ],
+      "worthKnowing": "It reads Active Directory only. A check that reads false is still a successful collection; Foundry flags it when you import."
+    },
+    {
+      "id": "Get-PkiPostureAssessment",
+      "file": "Get-PkiPostureAssessment.ps1",
+      "title": "Assess an existing PKI",
+      "runsOn": "A domain-joined admin machine, a root CA, an issuing CA, or an off-network machine, depending on -Scope",
+      "summary": "A strictly read-only collector for a PKI that already exists. Each -Scope looks at one part of it and writes a JSON summary for Foundry's Assess an Existing PKI page.",
+      "points": [
+        { "kind": "directory", "title": "AdInventory", "text": "Reads the forest's CAs, the trust stores in Active Directory (NTAuth, root and AIA containers) and the published templates, with their key sizes and algorithms." },
+        { "kind": "certificate", "title": "RootAudit", "text": "On a standalone root, lists the subordinate CA certificates it has issued, from its own database, so you can see every CA it vouches for." },
+        { "kind": "network", "title": "RevocationVerify", "text": "Probes the HTTP CRL, AIA and OCSP addresses your certificates point at, from inside or outside the network, and can run certutil -verify -urlfetch on a sample certificate." },
+        { "kind": "read", "title": "LocalCa", "text": "On an issuing CA, reads its local security settings and samples the certificates it has issued (algorithm, key length, expiry)." },
+        { "kind": "files", "title": "Writes one JSON file", "text": "Everything goes into the file at -OutputPath. Nothing else is written." }
+      ],
+      "worthKnowing": "It makes no changes to Active Directory, AD CS, IIS or the computer, downloads nothing, and only sends HTTP requests to the revocation addresses it checks."
+    },
+    {
+      "id": "New-LabHyperVVms",
+      "file": "New-LabHyperVVms.ps1",
+      "title": "Create the lab's Hyper-V virtual machines",
+      "runsOn": "The Hyper-V host",
+      "summary": "Builds every lab VM in one go from your sysprepped template disk. Each VM gets its own copy of the template. A VM named to share it gets a differencing disk instead, which needs the template unchanged.",
+      "points": [
+        { "kind": "check", "title": "Checks the template first", "text": "Refuses if Hyper-V is missing, the template disk is mounted or in use by a VM, a VM or disk of the same name exists, or a named switch is missing." },
+        { "kind": "network", "title": "Sets up the lab network", "text": "With -CreateInternalSwitch it makes the internal lab switch, and -HostAddress gives the host an address on it. Offline machines such as the offline root get no network adapter at all." },
+        { "kind": "vm", "title": "Creates each VM", "text": "Generation 2 with Secure Boot, its own disk or a differencing disk on the template, a named Lab adapter, the processor count you chose, and automatic checkpoints turned off. Check each VM separately. A vTPM assignment does not prove the selected CA key fits or is recoverable." },
+        { "kind": "files", "title": "Adds data disks in older labs", "text": "Attaches a D: disk only for a lab that already uses one. New labs work on C:." }
+      ],
+      "worthKnowing": "Each VM boots into Windows setup (OOBE). Foundry then shows an address line for each one to paste into its console."
+    },
+    {
+      "id": "New-LabTemplateVm",
+      "file": "New-LabTemplateVm.ps1",
+      "title": "Create a template builder VM",
+      "runsOn": "The Hyper-V host",
+      "summary": "Creates one Generation 2 VM with an empty disk and your Windows ISO attached, so you can install Windows once, patch it, sysprep it, and keep that disk as the template every lab VM is built from.",
+      "points": [
+        { "kind": "check", "title": "Hashes the ISO", "text": "Computes the ISO's SHA-256 before creating anything and records it in the VM's notes, so you can match it against Microsoft's published hash." },
+        { "kind": "vm", "title": "Builds the VM", "text": "Secure Boot with the Microsoft Windows template, boot from the ISO, automatic checkpoints and automatic start off, and a virtual TPM when you pass -EnableTpm (needed for Windows 11)." },
+        { "kind": "prompt", "title": "Asks you to confirm", "text": "You type the VM name before it is created." }
+      ],
+      "worthKnowing": "Installing Windows, updates, DISM cleanup and sysprep are yours to do in the VM. After sysprep shuts it down, do not boot it again: delete the VM, keep the disk, and mark it read-only."
+    },
+    {
+      "id": "Update-LabTemplate",
+      "file": "Update-LabTemplate.ps1",
+      "title": "Patch the template disk offline",
+      "runsOn": "The Hyper-V host",
+      "summary": "Adds Windows updates straight into the template disk with DISM, without booting it. An ML-DSA lab uses it to give Windows Server 2025 the 2026-05 cumulative update its CA scripts need.",
+      "points": [
+        { "kind": "check", "title": "Protects VMs already built", "text": "Refuses if any VM's differencing disk depends on this template, because changing the template would break those VMs. It also refuses while the template is read-only." },
+        { "kind": "files", "title": "Mounts the template", "text": "Mounts the disk on the host and finds its Windows volume." },
+        { "kind": "install", "title": "Adds the updates", "text": "Runs DISM /Add-Package on every .msu in the updates folder, checkpoint updates first, then dismounts the disk." },
+        { "kind": "prompt", "title": "Asks you to confirm", "text": "You type the template's file name before anything is mounted." }
+      ],
+      "worthKnowing": "You download the updates from the Microsoft Update Catalog yourself. Make the template read-only again before building VMs on it."
+    },
+    {
+      "id": "New-LabVmwareVms",
+      "file": "New-LabVmwareVms.ps1",
+      "title": "Create the lab's VMware Workstation VMs",
+      "runsOn": "The VMware Workstation Pro host",
+      "summary": "Creates full or linked clones, or blank VMs for ISO installation, and checks their virtual disks. Offline roots have no network adapter.",
+      "points": [
+        { "kind": "check", "title": "Checks the template and network", "text": "Checks the template and snapshot before cloning. Networked machines require a verified host-only VMnet. If vmrun omits it, confirm the settings in Virtual Network Editor." },
+        { "kind": "vm", "title": "Clones each VM", "text": "Every VM is an independent full clone unless -LinkedVmName lists it. A linked clone needs the template and its snapshot unchanged. A VM with a vTPM must be a full clone. The script checks the free space first." },
+        { "kind": "network", "title": "Fixes each adapter's MAC", "text": "Sets a fixed MAC address and the lab VMnet in each VM's .vmx, so the address line can find the lab adapter inside Windows. Offline machines are left disconnected." },
+        { "kind": "prompt", "title": "Asks you to confirm", "text": "Confirm the plan first. The script rejects -Start for vTPM machines and asks Workstation to open them powered off." }
+      ],
+      "worthKnowing": "If the new VM is missing, use File > Open on its .vmx. Encrypt and add the TPM before first boot when required. -UsbVmName adds a virtual controller. No USB drive is needed to create the VM."
+    },
+    {
+      "id": "Set-LabVmwareUsb",
+      "file": "Set-LabVmwareUsb.ps1",
+      "title": "Pass a USB device through to a VMware VM",
+      "runsOn": "The VMware Workstation Pro host",
+      "summary": "Edits one powered-off VM's .vmx file so a USB device, such as a YubiKey or YubiHSM 2, connects to that VM at power-on instead of the host.",
+      "points": [
+        { "kind": "check", "title": "Makes sure the VM is off", "text": "Uses vmrun to check the VM is not running, because Workstation overwrites a running VM's .vmx." },
+        { "kind": "configure", "title": "Adds the auto-connect lines", "text": "Writes the device's vendor and product IDs (VID:PID) so it attaches at power-on. -SmartCardPassthrough hands a smart card straight to the VM instead of sharing it with the host." },
+        { "kind": "files", "title": "Keeps a backup", "text": "Saves a copy of the .vmx before changing it." }
+      ],
+      "worthKnowing": "Product IDs change with the interfaces a device has enabled, so read yours from Device Manager rather than trusting an example."
+    },
+    {
+      "id": "New-LabDirectory",
+      "file": "New-LabDirectory.ps1",
+      "title": "Create the lab forest",
+      "runsOn": "The first domain controller, while it is still in a workgroup",
+      "summary": "Turns a workgroup server into the first domain controller of a brand-new Active Directory forest, with DNS, using the names in lab-directory.target.json.",
+      "points": [
+        { "kind": "check", "title": "Checks the target", "text": "Refuses unless the target file is valid, the domain is a multi-label name such as lab.example, the NetBIOS name is legal, and this computer is not already in a domain." },
+        { "kind": "prompt", "title": "Asks for the restore password", "text": "After you type CONFIRM, it asks for the Directory Services Restore Mode password at a secure prompt." },
+        { "kind": "install", "title": "Installs AD DS and DNS", "text": "Adds the AD Domain Services and DNS roles with their tools." },
+        { "kind": "directory", "title": "Promotes the forest", "text": "Runs Install-ADDSForest with the target's domain and NetBIOS names and the Windows default functional levels." }
+      ],
+      "worthKnowing": "It does not reboot. Restart the server yourself when it finishes, then sign in to the new domain."
+    },
+    {
+      "id": "New-LabChildDomain",
+      "file": "New-LabChildDomain.ps1",
+      "title": "Create the child domain",
+      "runsOn": "The second domain controller, while it is still in a workgroup",
+      "summary": "Promotes a workgroup server into a new child domain under the forest root, for designs that keep the forest root empty and put the servers in a child domain.",
+      "points": [
+        { "kind": "check", "title": "Checks the design and DNS", "text": "Refuses unless the target names a forest root, the child is exactly one label under it, and this server's DNS can already find a forest root domain controller." },
+        { "kind": "prompt", "title": "Asks for two credentials", "text": "You retype the child domain name, sign in as a forest root Enterprise Admin, and type the Restore Mode password. None are stored." },
+        { "kind": "install", "title": "Installs AD DS and DNS", "text": "Adds the AD Domain Services and DNS roles with their tools." },
+        { "kind": "directory", "title": "Creates the child domain", "text": "Runs Install-ADDSDomain to create the child domain under the forest root." }
+      ],
+      "worthKnowing": "Point this server's DNS at the forest root domain controller before you run it. Reboot it yourself afterwards."
+    },
+    {
+      "id": "New-LabTier0Baseline",
+      "file": "New-LabTier0Baseline.ps1",
+      "title": "Create the Tier 0 OU and admin account",
+      "runsOn": "The lab domain controller, after the forest reboot",
+      "summary": "Adds the Tier 0 structure to the new domain: an OU tree for Tier 0 objects, a Tier 0 admin group, and a separate named admin account so you stop using the built-in Administrator.",
+      "points": [
+        { "kind": "check", "title": "Checks the domain", "text": "Refuses unless the target selected the Tier 0 baseline, this computer is in the target's domain, and the admin name is valid and not Administrator." },
+        { "kind": "directory", "title": "Builds the OUs", "text": "Creates OU=Admin, then OU=Tier0 under it with Accounts, Groups and Servers OUs, each protected from accidental deletion." },
+        { "kind": "directory", "title": "Creates the group and account", "text": "Creates Lab Tier 0 Admins and the named admin account, then adds the account to the group, Domain Admins and Enterprise Admins so this one-DC lab can still install an enterprise CA." },
+        { "kind": "prompt", "title": "You type the password", "text": "After CONFIRM, you type the new account's password at a secure prompt." }
+      ],
+      "worthKnowing": "In production a Tier 0 admin would not sit in Enterprise Admins day to day. The lab does it so later CA steps work with one account."
+    },
+    {
+      "id": "New-LabTier0Hardening",
+      "file": "New-LabTier0Hardening.ps1",
+      "title": "Harden the domain controllers",
+      "runsOn": "The lab domain controller",
+      "summary": "Creates one Group Policy, AD - Tier 0 Domain Controllers, linked to the Domain Controllers OU, that limits who can sign in to a domain controller and turns on detailed auditing, following Microsoft's guidance that a domain controller is Tier 0.",
+      "points": [
+        { "kind": "install", "title": "Adds GPMC if missing", "text": "Installs the Group Policy Management tools when the server lacks them." },
+        { "kind": "policy", "title": "Restricts sign-in", "text": "Allows local and Remote Desktop sign-in only for Administrators and the Tier 0 group, so ordinary accounts cannot sign in to a domain controller." },
+        { "kind": "policy", "title": "Turns on advanced auditing", "text": "Audits account and group management and directory service access and changes as success and failure, makes advanced audit override the legacy policy, and grows the Security log to 192 MB." },
+        { "kind": "directory", "title": "Links the policy", "text": "Links the new GPO to the Domain Controllers OU only." }
+      ],
+      "worthKnowing": "Nothing changes until Group Policy refreshes. Run gpupdate /force, then auditpol /get /category:* to see the result."
+    },
+    {
+      "id": "New-LabSecurityBaseline",
+      "file": "New-LabSecurityBaseline.ps1",
+      "title": "Apply the Microsoft security baseline",
+      "runsOn": "A lab domain controller",
+      "summary": "Creates three Group Policies with settings taken from Microsoft's Windows Server security baseline: one for the domain, one for domain controllers, one for member servers. The settings are written out in the script; no toolkit is downloaded or imported.",
+      "points": [
+        { "kind": "policy", "title": "Domain password and lockout", "text": "MSCT - Domain Security: 14-character minimum, 24 remembered passwords, complexity on, lockout after 3 bad tries for 15 minutes." },
+        { "kind": "policy", "title": "Signing and NTLM", "text": "Requires SMB signing on servers and clients, LDAP signing on domain controllers, and NTLMv2 only, with NTLM traffic audited (not blocked)." },
+        { "kind": "policy", "title": "Attack surface reduction", "text": "Sets the baseline's eight Defender Attack Surface Reduction rules to Block, and writes the baseline's advanced audit list for each role." },
+        { "kind": "directory", "title": "Links the policies", "text": "Links the domain and member server policies to the domain and the domain controller policy to the Domain Controllers OU." }
+      ],
+      "worthKnowing": "Where the Tier 0 policy already audits something more strictly, this keeps the stricter setting. -ServerVersion 2022 skips the settings that only exist on Windows Server 2025."
+    },
+    {
+      "id": "Join-LabDomain",
+      "file": "Join-LabDomain.ps1",
+      "title": "Join this server to the lab domain",
+      "runsOn": "Each lab server that belongs in the domain",
+      "summary": "A careful domain join: it checks this is the server you meant and that it can find the domain, then joins it with an account you type in.",
+      "points": [
+        { "kind": "check", "title": "Checks it is the right server", "text": "Refuses unless the computer name matches -ExpectedName, it is in a workgroup, it uses the lab DNS server, and DNS can find a domain controller. Already joined to this domain? It leaves it alone." },
+        { "kind": "prompt", "title": "Asks for a join account", "text": "After CONFIRM, Windows asks for a domain account that may join computers. The password goes to Windows; the script does not keep or print it." },
+        { "kind": "directory", "title": "Joins the domain", "text": "Runs Add-Computer to join -DomainName." }
+      ],
+      "worthKnowing": "It does not rename, re-address or move the computer to an OU, and it does not restart it. Restart it yourself to finish the join."
+    },
+    {
+      "id": "New-LabRootCa",
+      "file": "New-LabRootCa.ps1",
+      "title": "Build the offline root CA",
+      "runsOn": "The root CA, a workgroup server kept off the domain",
+      "summary": "Hardened commands check the machine and provider and record the installed root public key. Installs a standalone root certification authority, the trust anchor of the lab, and sets where the certificates it signs will point for revocation and its own certificate.",
+      "points": [
+        { "kind": "check", "title": "Checks the key provider", "text": "Confirms the chosen key storage provider is installed, and for ML-DSA that it offers that algorithm (Windows Server 2025 with the 2026-05 update)." },
+        { "kind": "files", "title": "Writes CAPolicy.inf", "text": "Sets the renewal period and leaves the CRL and AIA extensions off the root's own certificate: clients trust the root because it is installed, not because they fetch it." },
+        { "kind": "install", "title": "Installs the CA", "text": "Adds the AD CS role and runs Install-AdcsCertificationAuthority as a StandaloneRootCA with your key algorithm, provider, hash and validity." },
+        { "kind": "configure", "title": "Sets publishing and periods", "text": "Writes CDP and AIA addresses with HTTP first, points LDAP at your forest when you pass -ForestDnsName, sets a CRL every few weeks, how long issued CA certificates last, and a path length so the issuing CA cannot create further CAs." },
+        { "kind": "certificate", "title": "Publishes the first CRL", "text": "Restarts Certificate Services, publishes a CRL, and lists the .crt and .crl files to carry to the enterprise CA." }
+      ],
+      "worthKnowing": "Keep this machine offline. Renewal settings use the selected root lifetime. Reassess eligibility before renewal."
+    },
+    {
+      "id": "Approve-LabSubordinateRequest",
+      "file": "Approve-LabSubordinateRequest.ps1",
+      "title": "Sign the issuing CA's certificate",
+      "runsOn": "The offline root CA",
+      "summary": "Hardened commands also check the host, active root, provider and separately recorded request SHA-256 and compare the issued public key with the request. The ceremony shows you the issuing CA's request, asks you to confirm the name, then submits, issues and retrieves the certificate.",
+      "points": [
+        { "kind": "check", "title": "Shows you the request", "text": "Prints certutil -dump of the request and refuses unless it asks to be a CA (basic constraint) and carries a common name." },
+        { "kind": "prompt", "title": "You confirm by name", "text": "You type the subordinate CA's common name. A mismatch stops it with nothing issued." },
+        { "kind": "certificate", "title": "Issues the certificate", "text": "certreq -submit records the request, certutil -resubmit issues it, and certreq -retrieve writes the certificate file." }
+      ],
+      "worthKnowing": "Carry three files back to the enterprise CA: the issued .cer, the root .crt and the root .crl."
+    },
+    {
+      "id": "New-LabSampleRequest",
+      "file": "New-LabSampleRequest.ps1",
+      "title": "Write a sample issuing CA request",
+      "runsOn": "The rehearsal root CA",
+      "summary": "Stands in for an issuing CA in a ceremony rehearsal: it writes a subordinate CA request for the root to sign. With -Check it reads the certificate the root issued and changes nothing.",
+      "points": [
+        { "kind": "key", "title": "Makes a throwaway key", "text": "The key exists only in memory while the script runs. It is never saved, so no CA can use the certificate." },
+        { "kind": "files", "title": "Writes the request", "text": "After CONFIRM it writes a request for a CA with path length 0, and prints its SHA-256 for the ceremony sheet." },
+        { "kind": "check", "title": "Checks the result", "text": "With -Check, confirms the certificate has the request's key, comes from this root, and is a CA certificate with path length 0." }
+      ],
+      "worthKnowing": "The root itself signs with Approve-LabSubordinateRequest.ps1, the same script a full lab uses."
+    },
+    {
+      "id": "Publish-LabRootCrl",
+      "file": "Publish-LabRootCrl.ps1",
+      "title": "Revoke the sample and sign a CRL",
+      "runsOn": "The rehearsal root CA",
+      "summary": "Practices the job an offline root does a few times a year: it revokes the sample certificate, signs a new CRL, and stops unless the CRL lists that certificate.",
+      "points": [
+        { "kind": "check", "title": "Checks the root and the certificate", "text": "Refuses on a domain-joined computer, on a CA that is not a standalone root, and for a certificate this CA did not issue." },
+        { "kind": "certificate", "title": "Revokes one certificate", "text": "After CONFIRM, runs certutil -revoke for the sample's serial number. No other certificate changes." },
+        { "kind": "files", "title": "Signs and reads the CRL", "text": "Runs certutil -CRL, writes the CRL to a file, and prints its dates and SHA-256." }
+      ],
+      "worthKnowing": "It copies the CRL nowhere. In production you carry it to the publication point before the old one expires."
+    },
+    {
+      "id": "New-LabEnterpriseSubordinateCa",
+      "file": "New-LabEnterpriseSubordinateCa.ps1",
+      "title": "Build the enterprise issuing CA",
+      "runsOn": "The issuing CA, a domain-joined server, run twice",
+      "summary": "In Hardened, retain the original request and its evidence on the issuer and record its SHA-256 separately. The second run checks public-key continuity before publication and after installation. Installs the online enterprise CA in two runs, the first makes a certificate request for the root to sign, the second installs the signed certificate and starts the CA.",
+      "points": [
+        { "kind": "check", "title": "Checks the key provider", "text": "Confirms the chosen provider is installed and, for ML-DSA, that it offers the algorithm." },
+        { "kind": "files", "title": "Writes CAPolicy.inf", "text": "Sets the renewal period and LoadDefaultTemplates=0, so the new CA publishes no templates until a later step adds the ones the lab needs." },
+        { "kind": "install", "title": "Run 1: the request", "text": "Adds the AD CS role and creates the CA's key and a request file for the root." },
+        { "kind": "directory", "title": "Run 2: trust the root", "text": "Publishes the root certificate and CRL into Active Directory and this server's stores, so the chain validates before install." },
+        { "kind": "certificate", "title": "Run 2: start the CA", "text": "Installs the issued certificate with certutil -installcert and waits until Certificate Services answers." }
+      ],
+      "worthKnowing": "Both runs need an elevated session as an Enterprise Admin. It does not restart the computer."
+    },
+    {
+      "id": "New-LabEnterpriseRootCa",
+      "file": "New-LabEnterpriseRootCa.ps1",
+      "title": "Build a one-tier enterprise root CA",
+      "runsOn": "A domain-joined server, in a one-tier lab",
+      "summary": "Installs a single online Enterprise Root CA that both anchors trust and issues certificates. The root key stays online. Hardened commands record the installed root public key.",
+      "points": [
+        { "kind": "check", "title": "Checks the key provider", "text": "Confirms the chosen provider is installed and, for ML-DSA, that it offers the algorithm." },
+        { "kind": "files", "title": "Writes CAPolicy.inf", "text": "Path length 0 (it issues end-entity certificates only), no CRL or AIA on its own certificate, and LoadDefaultTemplates=0 so it issues nothing until later steps publish lab templates." },
+        { "kind": "install", "title": "Installs the CA", "text": "Adds the AD CS role and runs Install-AdcsCertificationAuthority as an EnterpriseRootCA with your algorithm, provider and validity." },
+        { "kind": "directory", "title": "Loads template definitions", "text": "Runs certutil -installdefaulttemplates so the standard templates exist in Active Directory to be duplicated later." }
+      ],
+      "worthKnowing": "It does not restart the computer. Production designs usually keep the root offline instead; the two-tier path does that."
+    },
+    {
+      "id": "Confirm-LabKeyStorageProvider",
+      "file": "Confirm-LabKeyStorageProvider.ps1",
+      "title": "Check the selected CA key provider",
+      "runsOn": "Each CA, before the CA install",
+      "summary": "Checks that Windows can see the key storage provider you chose for the CA's key, such as an HSM vendor's KSP, and can optionally show it makes and uses that kind of key.",
+      "points": [
+        { "kind": "key", "title": "Looks for the provider", "text": "Checks Windows has the provider you passed registered, as certutil -csplist would list it." },
+        { "kind": "check", "title": "Stops if it is missing", "text": "If it is not listed, it says so and stops. Install the vendor's provider and run it again." },
+        { "kind": "key", "title": "Review the test method", "text": "With -TestKey, creates a machine key of the CA's algorithm in the provider, signs and verifies a test value, and deletes the key. For a TPM it first checks the TPM holds that key. The device may ask for a PIN or an operator card." }
+      ],
+      "worthKnowing": "Without -TestKey it reads only. Hardened requires a safe disposable test including cleanup or an approved equivalent per CA. Use an equivalent for ML-DSA. Configure authentication outside Foundry and review CertSvc access separately."
+    },
+    {
+      "id": "Protect-LabCaKeyInHardware",
+      "file": "Protect-LabCaKeyInHardware.ps1",
+      "title": "Move a CA key into hardware",
+      "runsOn": "A classical (RSA or ECDSA) lab CA, after the CA is installed",
+      "summary": "For training outside Hardened. Binding after generation cannot meet in-device generation requirements. Path A archives the CA key, then moves it onto a smart card or TPM virtual smart card. Path B only checks the TPM is ready for a CA that makes its key in place.",
+      "points": [
+        { "kind": "key", "title": "Path A: archive first", "text": "Backs up the CA key and certificate with certutil -backupKey to the archive folder before anything is rebound. That backup is your ceremony copy." },
+        { "kind": "install", "title": "Path A: create the card", "text": "Creates a TPM virtual smart card with tpmvscmgr when none is present. You type its PIN at the tpmvscmgr prompt." },
+        { "kind": "certificate", "title": "Path A: rebind the CA", "text": "Imports the key into the smart card provider as non-exportable, repairs the CA certificate's link to it, points Certificate Services at the new provider and restarts it." },
+        { "kind": "check", "title": "Proves it works", "text": "Checks the CA signs a fresh CRL with the hardware key, then prints the command to delete the old software key yourself." },
+        { "kind": "read", "title": "Path B: vTPM check", "text": "Confirms a virtual TPM and the Microsoft Platform Crypto Provider are ready, and changes nothing." }
+      ],
+      "worthKnowing": "ML-DSA CAs stay in software: Windows TPM and smart card providers support RSA and ECDSA only. The script never deletes the software key for you."
+    },
+    {
+      "id": "Install-LabHsmSimulator",
+      "file": "Install-LabHsmSimulator.ps1",
+      "title": "Install the Utimaco HSM simulator",
+      "runsOn": "The HSM simulator server, or an offline CA with -Local",
+      "summary": "Installs the Utimaco SecurityServer package you downloaded, and starts its CryptoServer simulator as a background task so CAs can keep keys in it.",
+      "points": [
+        { "kind": "check", "title": "Checks the installer's hash", "text": "Computes the installer's SHA-256 and compares it with the hash you type from Utimaco's download page. A mismatch stops it." },
+        { "kind": "install", "title": "Installs the software", "text": "Runs the MSI silently with the PKCS#11 library, plus the CNG key storage provider when -Local makes this a CA too." },
+        { "kind": "schedule", "title": "Starts the simulator at boot", "text": "Registers a SYSTEM task, PKI Foundry HSM simulator, that starts the simulator at startup, then waits for it to listen on its port." },
+        { "kind": "network", "title": "Opens the port to named CAs", "text": "Adds a firewall rule for the simulator port, limited to the CA addresses in -AllowFrom." },
+        { "kind": "check", "title": "Checks it answers", "text": "Asks the simulator for its state and firmware, and confirms the CXI module the CAs use is loaded." }
+      ],
+      "worthKnowing": "The simulator is for labs only: its admin key is the same on every install. You download the package from Utimaco yourself."
+    },
+    {
+      "id": "Connect-LabCaToHsm",
+      "file": "Connect-LabCaToHsm.ps1",
+      "title": "Connect a CA to the HSM simulator",
+      "runsOn": "Each CA whose key lives in the simulator, before the CA install",
+      "summary": "Gives this CA its own user in the simulator and points the Utimaco key storage provider at it, so the CA install can create its key inside the HSM.",
+      "points": [
+        { "kind": "install", "title": "Adds the key provider", "text": "Installs the Utimaco CNG key storage provider if this server does not have it yet." },
+        { "kind": "key", "title": "Creates the CA's login key", "text": "Makes an RSA login key for this CA's HSM user in a folder only SYSTEM and Administrators can read." },
+        { "kind": "directory", "title": "Adds the CA's HSM user", "text": "Signs in to the simulator as its admin and adds a user, in a group of its own, that this CA's keys belong to." },
+        { "kind": "configure", "title": "Writes the provider config", "text": "Backs up and writes cs_cng.cfg with the simulator's address and the login, and sets CS_CNG_CFG for the machine." },
+        { "kind": "check", "title": "Checks Windows sees it", "text": "Lists the provider and its algorithms with cngtool and certutil -csplist." }
+      ],
+      "worthKnowing": "The provider holds RSA and ECDSA keys only, so an ML-DSA hierarchy keeps its key in software."
+    },
+    {
+      "id": "Test-LabHsmMlDsa",
+      "file": "Test-LabHsmMlDsa.ps1",
+      "title": "Try ML-DSA in the Quantum Protect simulator",
+      "runsOn": "The HSM simulator server",
+      "summary": "An optional experiment with Utimaco's Quantum Protect simulator: it makes an ML-DSA key inside it, signs with it and verifies the signature, all through PKCS#11.",
+      "points": [
+        { "kind": "service", "title": "Starts the PQC simulator", "text": "Starts the Quantum Protect simulator on its own port, separate from the CA simulator." },
+        { "kind": "check", "title": "Checks the PQC modules", "text": "Confirms the hash-based, ML and PQ modules are loaded before going on." },
+        { "kind": "prompt", "title": "Asks for the slot PIN", "text": "Reads the PKCS#11 user PIN at a secure prompt and writes only a temporary config file." },
+        { "kind": "key", "title": "Generates, signs, verifies", "text": "Runs qptool2 to make an ML-DSA key at the level your design uses, sign test data and verify it." }
+      ],
+      "worthKnowing": "Windows AD CS cannot use this key: the CNG provider has no ML-DSA. It shows the HSM side only."
+    },
+    {
+      "id": "New-LabPkiWebServer",
+      "file": "New-LabPkiWebServer.ps1",
+      "title": "Build the PKI web server",
+      "runsOn": "The PKI web server, not a CA and not the domain controller",
+      "summary": "Installs IIS and publishes one folder over plain HTTP, so every computer can download CRLs and CA certificates. CAs write into that folder through a file share.",
+      "points": [
+        { "kind": "install", "title": "Installs IIS", "text": "Adds the Web Server role with its tools. If Windows says it needs a reboot first, it stops and asks you to restart." },
+        { "kind": "files", "title": "Creates the pki folder and site", "text": "Makes the folder and adds a /pki virtual directory on the Default Web Site pointing at it." },
+        { "kind": "configure", "title": "Allows the + in delta CRL names", "text": "Delta CRLs are named like 'Lab Issuing CA+.crl'. IIS request filtering blocks a + by default, so it turns on allowDoubleEscaping for /pki only." },
+        { "kind": "configure", "title": "Adds MIME types", "text": "Registers .crl, .crt and .cer so IIS serves them with the right content types instead of refusing unknown files." },
+        { "kind": "network", "title": "Shares the folder to the CAs", "text": "Grants each -PublisherAccount (the CAs' computer accounts) Modify on the folder and creates the PKI share, so CAs can copy new CRLs in." }
+      ],
+      "worthKnowing": "The site is HTTP on purpose: revocation checks must not depend on a TLS certificate that itself needs checking. An offline root cannot reach the share, so you copy its CRL in by hand."
+    },
+    {
+      "id": "Set-LabCaPublishing",
+      "file": "Set-LabCaPublishing.ps1",
+      "title": "Set where the CA publishes",
+      "runsOn": "Each online CA, right after it is installed and before it issues certificates",
+      "summary": "Rewrites the CA's CDP and AIA settings: where it writes its CRLs and certificate, and which addresses it stamps into every certificate it issues.",
+      "points": [
+        { "kind": "configure", "title": "HTTP first", "text": "Puts the HTTP address first in issued certificates, with a short space-free file name and no internal server name in the URL." },
+        { "kind": "directory", "title": "LDAP for publishing", "text": "Keeps publishing into Active Directory, but leaves LDAP out of issued certificates unless you ask for it." },
+        { "kind": "network", "title": "Writes to the web share", "text": "Adds the PKI web server's share as a write-only target, never embedded in certificates, plus the OCSP address when the design has a responder." },
+        { "kind": "service", "title": "Restarts Certificate Services", "text": "Restarts the CA so the settings take effect, publishes a CRL, and copies the CA certificate under the new name." },
+        { "kind": "check", "title": "Checks the URLs answer", "text": "Sends an HTTP HEAD request to each CRL and AIA address and reports which return 200." }
+      ],
+      "worthKnowing": "Only certificates issued after this run carry the new addresses, which is why it runs before the CA issues anything."
+    },
+    {
+      "id": "New-LabCrlPublishingTask",
+      "file": "New-LabCrlPublishingTask.ps1",
+      "title": "Automate CRL publishing",
+      "runsOn": "Each online issuing CA",
+      "summary": "Sets the CA's CRL schedule and registers a task that copies every new CRL and CA certificate to the PKI web server shares, retrying until the copy succeeds.",
+      "points": [
+        { "kind": "configure", "title": "Sets the CRL periods", "text": "Writes the base and delta CRL periods and overlap times, then restarts Certificate Services so they apply." },
+        { "kind": "schedule", "title": "Registers the sync task", "text": "ADCS-Resilient-CRL-Sync runs when the CA publishes a CRL and every hour, using Robocopy with retries to mirror *.crl and *.crt from CertEnroll to each share." },
+        { "kind": "files", "title": "Logs every run", "text": "Writes a log in the working folder, so you can see what was copied and when." },
+        { "kind": "certificate", "title": "Publishes a fresh CRL", "text": "Runs certutil -crl once so the first sync has something to copy." }
+      ],
+      "worthKnowing": "Pass both shares for a Site A and Site B design. The offline root still needs its CRL carried by hand; the script prints those steps."
+    },
+    {
+      "id": "New-LabOnlineResponder",
+      "file": "New-LabOnlineResponder.ps1",
+      "title": "Build the Online Responder (OCSP)",
+      "runsOn": "The enterprise CA, then the responder server, then the CA again",
+      "summary": "Sets up OCSP in three runs: the CA lets the responder enroll for a signing certificate, the responder installs the role and a revocation configuration for that CA, and the CA then keeps the responder's list of issued serial numbers current.",
+      "points": [
+        { "kind": "directory", "title": "Run 1: allow the responder", "text": "On the CA, grants the responder's computer account Read and Enroll on the OCSP Response Signing template in Active Directory." },
+        { "kind": "certificate", "title": "Run 1: publish the template", "text": "Adds that template to the ones the CA issues, if it is not there yet." },
+        { "kind": "install", "title": "Run 2: install the responder", "text": "On the responder, adds the Online Responder role service and configures it." },
+        { "kind": "configure", "title": "Run 2: add the configuration", "text": "Creates a revocation configuration that reads the CA's CRLs over HTTP, enrolls and renews its own signing certificate, and refreshes every 15 minutes." },
+        { "kind": "files", "title": "Run 2: the serial number folder", "text": "Shares a folder only the CA's computer account can write, and has the configuration answer good only for serial numbers in it (Microsoft KB 2960124). Also turns on Online Responder auditing." },
+        { "kind": "schedule", "title": "Run 3: export the serial numbers", "text": "On the CA, a SYSTEM task writes one empty file per issued serial number into that folder every 15 minutes." }
+      ],
+      "worthKnowing": "Clients only ask the responder once Set-LabCaPublishing.ps1 -OcspUrl has put its address in issued certificates. A certificate the CA has just issued is answered good from the next export."
+    },
+    {
+      "id": "New-LabCertificateTemplates",
+      "file": "New-LabCertificateTemplates.ps1",
+      "title": "Create and publish the lab templates",
+      "runsOn": "The enterprise CA, as an Enterprise Admin",
+      "summary": "Duplicates Microsoft's built-in certificate templates under lab names, sets their algorithms and permissions, publishes them on this CA, and turns on auto-enrollment.",
+      "points": [
+        { "kind": "directory", "title": "Duplicates templates", "text": "Copies the inbox templates (Kerberos Authentication, Smartcard Logon, User, Machine, Web Server, OCSP and the ones your use cases add) into new lab-named templates in Active Directory." },
+        { "kind": "key", "title": "Sets the crypto", "text": "Gives each duplicate the key algorithm, size and provider your design chose." },
+        { "kind": "directory", "title": "Sets who can enroll", "text": "Grants Enroll and Autoenroll to the right groups, such as domain controllers for Kerberos or the test group for smart cards." },
+        { "kind": "certificate", "title": "Publishes on this CA", "text": "Adds each duplicate to the CA's issuance list with certutil -SetCATemplates." },
+        { "kind": "policy", "title": "Turns on auto-enrollment", "text": "Creates the PKI - Certificate Auto-Enrollment GPO and links it to the domain, once the Kerberos duplicate is published." }
+      ],
+      "worthKnowing": "With -LimitLeafValidity new workload copies are capped at 365 days. Existing templates, OCSP and recovery agents keep separate settings. Check remaining issuer validity."
+    },
+    {
+      "id": "New-LabMlDsaTemplates",
+      "file": "New-LabMlDsaTemplates.ps1",
+      "title": "Templates for an extra hierarchy",
+      "runsOn": "The extra hierarchy's enterprise CA",
+      "summary": "Duplicates templates for a second (often ML-DSA) hierarchy and publishes them on that hierarchy's CA only, so each CA issues only its own family of certificates.",
+      "points": [
+        { "kind": "directory", "title": "Duplicates templates", "text": "Creates lab-named copies of the web server, code signing and OCSP templates, or user, machine and web server for a classical extra hierarchy." },
+        { "kind": "key", "title": "Sets ML-DSA where asked", "text": "Gives leaf and OCSP templates the ML-DSA level your design chose, such as ML-DSA-44 for leaves and ML-DSA-65 for OCSP." },
+        { "kind": "prompt", "title": "Confirms the CA", "text": "You type this computer's name, so the templates land on the CA you meant." },
+        { "kind": "certificate", "title": "Publishes and lists", "text": "Publishes and lists templates. With -LimitLeafValidity new classical workload copies are capped at 365 days. Review existing templates separately." }
+      ]
+    },
+    {
+      "id": "Test-LabMlDsaChain",
+      "file": "Test-LabMlDsaChain.ps1",
+      "title": "Test the ML-DSA chain end to end",
+      "runsOn": "A domain-joined machine, as a Domain Admin",
+      "summary": "Enrolls one code signing certificate from the ML-DSA hierarchy and proves the whole chain works: algorithms, revocation and an actual signature.",
+      "points": [
+        { "kind": "certificate", "title": "Enrolls a certificate", "text": "Requests a code signing certificate from the template you name, into your user store." },
+        { "kind": "read", "title": "Shows the algorithms", "text": "Prints each certificate in the chain with its key and signature algorithm." },
+        { "kind": "network", "title": "Checks revocation", "text": "Runs certutil -verify -urlfetch, which fetches the AIA, CRLs and the PQC OCSP responder." },
+        { "kind": "files", "title": "Signs a test script", "text": "Writes a one-line test script and signs it, then checks the signature." }
+      ],
+      "worthKnowing": "Lines that start with FAIL name what to look at. You type the template name again before it enrolls."
+    },
+    {
+      "id": "Set-LabAdcsRoleSeparation",
+      "file": "Set-LabAdcsRoleSeparation.ps1",
+      "title": "Separate the CA admin roles",
+      "runsOn": "The enterprise issuing CA, as an Enterprise Admin",
+      "summary": "Applies Microsoft's Common Criteria role separation: five Tier 0 PKI groups, each with only the CA and Active Directory rights its job needs, so no one person can both manage the CA and issue certificates.",
+      "points": [
+        { "kind": "directory", "title": "Creates five role groups", "text": "T0-PKI-CA-Admins, Cert-Managers, Enrollment-Agents, Auditors and CA-Backup, in the Tier 0 groups OU." },
+        { "kind": "key", "title": "Rewrites the CA's permissions", "text": "Gives each group only its CA right (Manage CA, Issue and Manage, Enroll or Read), and removes overlapping entries." },
+        { "kind": "directory", "title": "Delegates in Active Directory", "text": "Gives CA Admins the Appendix C rights on Public Key Services, adds Auditors to Event Log Readers and Backup to Backup Operators, and takes Domain and Enterprise Admins off Enroll on the lab templates." },
+        { "kind": "service", "title": "Turns separation on", "text": "Sets RoleSeparationEnabled to 1 and restarts Certificate Services." },
+        { "kind": "check", "title": "Verify mode", "text": "-Verify reads everything back and reports any overlap. -CreateRoleAccounts adds one test account per role." }
+      ],
+      "worthKnowing": "With separation on, even a local administrator cannot hold two CA roles. Plan who is in which group before you run it."
+    },
+    {
+      "id": "Backup-LabCa",
+      "file": "Backup-LabCa.ps1",
+      "title": "Back up or restore a CA",
+      "runsOn": "A lab CA",
+      "summary": "A backup drill: it backs up the CA's private key and database into a new dated folder, or restores that backup onto the same CA.",
+      "points": [
+        { "kind": "check", "title": "Checks there is a CA", "text": "Refuses if this computer has no CA, or the restore folder does not exist." },
+        { "kind": "prompt", "title": "Asks for a backup password", "text": "After CONFIRM, you type a password at a secure prompt. It protects the key in the backup and is not stored." },
+        { "kind": "key", "title": "Backs up", "text": "Runs Backup-CA into a new folder named for the date and time, with the key and database." },
+        { "kind": "service", "title": "Or restores", "text": "With -Restore, runs Restore-CA from the folder you name. Certificate Services stops and starts itself." }
+      ],
+      "worthKnowing": "It does not copy the backup anywhere. A real backup belongs off the CA, and the password with someone else."
+    },
+    {
+      "id": "New-LabAutomatedCaBackup",
+      "file": "New-LabAutomatedCaBackup.ps1",
+      "title": "Schedule nightly CA database backups",
+      "runsOn": "The domain controller first, then each online issuing CA",
+      "summary": "Sets up an unattended nightly backup of the CA database and settings, run by a group Managed Service Account so no password is stored anywhere.",
+      "points": [
+        { "kind": "directory", "title": "Creates the gMSA", "text": "On the domain controller, creates the KDS root key if missing and a gMSA that only the named CAs can use." },
+        { "kind": "directory", "title": "Gives it backup rights", "text": "On each CA, installs the gMSA and adds it to Backup Operators, so it can back up without being an admin." },
+        { "kind": "files", "title": "Prepares the backup folder", "text": "Creates the backup root and grants the gMSA Modify on it." },
+        { "kind": "schedule", "title": "Registers the nightly task", "text": "ADCS-Automated-DB-Backup runs certutil -backupDB, exports the CertSvc registry settings, and deletes backups older than the retention days." }
+      ],
+      "worthKnowing": "It backs up the database, never the private key. Key backup stays a manual, witnessed job."
+    },
+    {
+      "id": "New-LabPkiAlerting",
+      "file": "New-LabPkiAlerting.ps1",
+      "title": "Set up PKI health alerts",
+      "runsOn": "Each issuing CA (push) or the PKI jump server (pull)",
+      "summary": "Registers an hourly check that emails you before something breaks: requests waiting for approval, CRLs about to expire, and a CA certificate nearing its end.",
+      "points": [
+        { "kind": "check", "title": "What it watches", "text": "Pending requests, base and delta CRLs with under 48 hours left, the offline root's CRL with under 30 days, and issuing CA certificates with under 90 days. Pulling, it also reads each Online Responder: a configuration not Working, a signing certificate that has not renewed, or no issued serial number check." },
+        { "kind": "network", "title": "Where it runs", "text": "PushSmtp runs on each CA and sends to a relay. PullMonitor runs on the jump server and asks the CAs read-only questions, so the CAs need no outbound access at all." },
+        { "kind": "schedule", "title": "Registers the task", "text": "ADCS-PKI-Health-Alerts runs every hour and logs each run to the working folder and the Application event log." },
+        { "kind": "mail", "title": "Sends mail", "text": "To the relay you name. DirectSmtp can use STARTTLS and a credential file protected with Windows DPAPI; no password is written into a script." }
+      ],
+      "worthKnowing": "-SendTestAlert sends one message right away so you can check delivery. Prefer a relay: direct internet mail from a Tier 0 CA weakens its isolation."
+    },
+    {
+      "id": "New-LabSmtpRelay",
+      "file": "New-LabSmtpRelay.ps1",
+      "title": "Run a private SMTP capture relay",
+      "runsOn": "The SMTP relay server",
+      "summary": "A tiny private mail listener for the lab. Windows Server 2025 dropped the old IIS SMTP role, so this is a small .NET listener that saves every alert email as a file instead of sending it on.",
+      "points": [
+        { "kind": "network", "title": "Two layers of allow-listing", "text": "A firewall rule lets only your CA addresses reach port 25, and the listener itself rejects any other sender with SMTP 554." },
+        { "kind": "files", "title": "Captures mail as .eml files", "text": "Every message lands in the SmtpDrop folder, where you can open it." },
+        { "kind": "schedule", "title": "Starts at boot", "text": "Registers ADCS-Private-SMTP-Relay to start the listener at startup." }
+      ],
+      "worthKnowing": "It never relays anything to the internet. It is a capture box for testing alerts."
+    },
+    {
+      "id": "New-LabSmtp2GraphRelay",
+      "file": "New-LabSmtp2GraphRelay.ps1",
+      "title": "Prepare the SMTP2Graph relay",
+      "runsOn": "The SMTP relay server",
+      "summary": "Prepares the relay server for SMTP2Graph, an open-source relay that sends alert mail through Microsoft Graph, so the CAs only ever talk to it on port 25.",
+      "points": [
+        { "kind": "check", "title": "Checks the package hash", "text": "If you pass the package and its expected SHA-256, it compares them before anything else." },
+        { "kind": "network", "title": "Opens only what it needs", "text": "Inbound port 25 from your CAs and jump server only, and outbound HTTPS 443 for Microsoft Graph." },
+        { "kind": "prompt", "title": "Protects the app secret", "text": "Asks for the Entra ID app's client secret at a secure prompt and stores it encrypted with Windows DPAPI, never in plain text." },
+        { "kind": "files", "title": "Writes a config to review", "text": "Writes smtp2graph-config.json in the working folder for you to check before you start the relay." }
+      ],
+      "worthKnowing": "You download SMTP2Graph and create the app registration (Mail.Send, scoped to one mailbox) yourself."
+    },
+    {
+      "id": "Test-LabDisasterResiliency",
+      "file": "Test-LabDisasterResiliency.ps1",
+      "title": "Test Site A and Site B failover",
+      "runsOn": "A domain-joined test machine, after both sites are built",
+      "summary": "Proves either site can carry the PKI alone: each issuing CA answers, issues from the same template, and each site's web server serves CRLs and certificates.",
+      "points": [
+        { "kind": "network", "title": "Checks the shared names", "text": "Confirms the pki and OCSP names resolve to servers in both sites." },
+        { "kind": "check", "title": "Pings both CAs", "text": "Runs certutil -ping against the Site A and Site B issuing CAs." },
+        { "kind": "certificate", "title": "Enrolls from both", "text": "Requests a test certificate from each CA with the same template." },
+        { "kind": "network", "title": "Verifies revocation", "text": "Fetches CRLs and AIA from each site's web server directly, and runs certutil -verify -urlfetch on both certificates." },
+        { "kind": "files", "title": "Writes a summary", "text": "Saves a PASS or FAIL line for every check to disaster-resiliency-test.txt." }
+      ]
+    },
+    {
+      "id": "New-LabPkiJumpServer",
+      "file": "New-LabPkiJumpServer.ps1",
+      "title": "Prepare the PKI jump server",
+      "runsOn": "The Desktop Experience jump server",
+      "summary": "Turns one server into the place you manage the PKI from: it installs the AD CS, Active Directory, DNS and Group Policy consoles, so the Tier 0 servers can stay Server Core.",
+      "points": [
+        { "kind": "install", "title": "Installs the consoles", "text": "Adds the RSAT tools for AD CS (certsrv, certtmpl, pkiview), the Online Responder, Active Directory, DNS and Group Policy." },
+        { "kind": "configure", "title": "Requires NLA for Remote Desktop", "text": "Turns on Network Level Authentication, so sign-in happens before a remote session is created." },
+        { "kind": "files", "title": "Writes a quick reference", "text": "Saves tier0-jump-tools.txt listing the managed servers and the console and remoting commands for each." }
+      ],
+      "worthKnowing": "Offline root and policy CAs are never managed from here; they have no network."
+    },
+    {
+      "id": "Set-LabNetworkPorts",
+      "file": "Set-LabNetworkPorts.ps1",
+      "title": "Pin RPC ports and set firewall rules",
+      "runsOn": "The computer named in the command: a domain controller or a CA",
+      "summary": "Makes the lab's traffic predictable: RPC uses a small fixed range, the CA listens on one known port, and the firewall allows only the ports the design lists.",
+      "points": [
+        { "kind": "configure", "title": "Narrows dynamic RPC", "text": "On a domain controller, -RpcRange moves dynamic RPC from 49152-65535 to your range. It applies after you reboot." },
+        { "kind": "service", "title": "Pins the CA's port", "text": "On a CA, -CaPort fixes the certificate request endpoint to one TCP port and restarts Certificate Services." },
+        { "kind": "policy", "title": "Firewall Group Policies", "text": "On a domain controller, -FirewallPolicy creates per-role GPOs: firewall on, inbound blocked except the listed ports, logging on, and an optional outbound allow-list. Only the role's group applies each one." },
+        { "kind": "network", "title": "Local rules elsewhere", "text": "Off the domain, such as the offline root, -FirewallPort adds local allow rules whose names start with Lab." }
+      ],
+      "worthKnowing": "Run gpupdate /force before relying on a new policy. Outbound blocking is easy to get wrong; check each role still reaches what it needs."
+    },
+    {
+      "id": "New-LabNdes",
+      "file": "New-LabNdes.ps1",
+      "title": "Build NDES for device enrollment",
+      "runsOn": "The domain controller first, then the NDES server",
+      "summary": "Sets up the Network Device Enrollment Service, which lets devices such as routers get certificates with SCEP, running under a managed service account.",
+      "points": [
+        { "kind": "directory", "title": "Creates the gMSA", "text": "On the domain controller, creates a group Managed Service Account only the NDES server can use. Active Directory rotates its password." },
+        { "kind": "certificate", "title": "Publishes the SCEP template", "text": "Adds the lab SCEP template to the CA's issuance list if needed." },
+        { "kind": "install", "title": "Installs NDES", "text": "Adds the role and configures it with the gMSA, the CA and a registration authority name, then points all three NDES template settings at the lab template." },
+        { "kind": "configure", "title": "Locks down the admin page", "text": "Sets /CertSrv/mscep_admin to Windows authentication with Kerberos and Extended Protection required." }
+      ],
+      "worthKnowing": "Device enrollment stays on HTTP, an isolated-lab choice. It does not change the firewall or restart the computer."
+    },
+    {
+      "id": "New-LabEnrollmentWeb",
+      "file": "New-LabEnrollmentWeb.ps1",
+      "title": "Build the enrollment web services",
+      "runsOn": "The CEP/CES server",
+      "summary": "Installs the Certificate Enrollment Policy and Enrollment Web Services, which let computers enroll over HTTPS instead of talking to the CA directly.",
+      "points": [
+        { "kind": "certificate", "title": "Gets an HTTPS certificate", "text": "Publishes the web server template on the CA if needed and enrolls a certificate for the service's DNS name." },
+        { "kind": "install", "title": "Installs both services", "text": "Adds the CEP and CES role services." },
+        { "kind": "configure", "title": "Configures Kerberos", "text": "Sets both services to Kerberos authentication on that certificate, pointing CES at your CA." }
+      ],
+      "worthKnowing": "Key-based renewal and cross-forest enrollment are not set up. It does not change the firewall or restart the computer."
+    },
+    {
+      "id": "New-LabVirtualSmartCard",
+      "file": "New-LabVirtualSmartCard.ps1",
+      "title": "Create a virtual smart card",
+      "runsOn": "A lab computer with a virtual TPM",
+      "summary": "Makes a TPM-backed virtual smart card and enrolls the test user for smart card logon, so you can sign in with a card and PIN without a card reader.",
+      "points": [
+        { "kind": "check", "title": "Checks for a TPM", "text": "Stops with the exact Hyper-V commands to add one if the VM has no TPM." },
+        { "kind": "key", "title": "-Create makes the card", "text": "Runs tpmvscmgr with a random admin key. You type the PIN (8 or more characters) twice at its prompt; it is not stored." },
+        { "kind": "certificate", "title": "-Enroll gets the certificate", "text": "As the signed-in test user, enrolls for the lab Smartcard Logon template onto the card and shows the result." },
+        { "kind": "key", "title": "-Remove deletes it", "text": "Destroys a card you name, or lists cards when you do not." }
+      ],
+      "worthKnowing": "The admin key is random and not shown, so a forgotten PIN means making a new card."
+    },
+    {
+      "id": "New-LabServerTls",
+      "file": "New-LabServerTls.ps1",
+      "title": "Build the Server TLS use case",
+      "runsOn": "The domain controller, member server and issuing CA, one mode each",
+      "summary": "Two kinds of TLS certificate: Remote Desktop certificates every computer gets automatically, and an IIS site certificate that waits for a CA manager to approve it.",
+      "points": [
+        { "kind": "policy", "title": "-Policy", "text": "Creates a GPO that tells Remote Desktop to use the lab template, and a DNS alias for the web name." },
+        { "kind": "install", "title": "-Request", "text": "On the member server, installs IIS with a small test page and sends a certificate request that stays pending." },
+        { "kind": "certificate", "title": "-Approve", "text": "On the CA, shows who asked and for what, then issues that one request." },
+        { "kind": "configure", "title": "-Bind", "text": "Retrieves the issued certificate, installs it and binds it to the site on HTTPS." },
+        { "kind": "read", "title": "-CheckRdp", "text": "Shows which certificate Remote Desktop is using on this computer." }
+      ],
+      "worthKnowing": "Approval is the point: a CA manager sees every web certificate request before it is issued."
+    },
+    {
+      "id": "New-LabKeyArchival",
+      "file": "New-LabKeyArchival.ps1",
+      "title": "Build S/MIME with key archival",
+      "runsOn": "The domain controller, issuing CA and client, one mode each",
+      "summary": "Shows the CA keeping a copy of a user's email encryption key and getting it back: a Key Recovery Agent, archival on the CA, a Secure Email certificate, and a recovery.",
+      "points": [
+        { "kind": "directory", "title": "-User", "text": "Creates a test user with a mail address. You type the password at a secure prompt." },
+        { "kind": "certificate", "title": "-RequestKra, -Approve, -InstallKra", "text": "Requests a Key Recovery Agent certificate, issues it and installs it for the admin who will hold it." },
+        { "kind": "check", "title": "-CheckArchival", "text": "Confirms the CA has a recovery agent and uses it before reporting success." },
+        { "kind": "key", "title": "-Enroll", "text": "As the test user, enrolls a Secure Email certificate. The CA archives its private key." },
+        { "kind": "key", "title": "-Recover", "text": "Pulls the archived blob and decrypts it into a password-protected PFX, then shows the certificate and key." }
+      ],
+      "worthKnowing": "The lab has no mail server: nothing is sent. Whoever holds the recovery agent key can read archived mail keys, so it is a sensitive role."
+    },
+    {
+      "id": "New-LabNps",
+      "file": "New-LabNps.ps1",
+      "title": "Build 802.1X and VPN with NPS",
+      "runsOn": "The NPS server, the client and a domain controller, one mode each",
+      "summary": "Shows certificate-based network sign-in: NPS and an IKEv2 VPN on one server, and a client that connects with the test user's certificate over EAP-TLS.",
+      "points": [
+        { "kind": "install", "title": "-Server", "text": "Installs NPS and Remote Access, registers NPS in Active Directory, gets a server certificate and sets up the IKEv2 VPN with an address pool." },
+        { "kind": "check", "title": "-Check", "text": "Shows the network policies, the server certificate, VPN status and the NPS events that granted or refused access." },
+        { "kind": "certificate", "title": "-Client", "text": "As the test user, enrolls a user certificate and creates a Lab VPN connection that signs in with it." },
+        { "kind": "policy", "title": "-WiredPolicy", "text": "Stages a GPO that starts Wired AutoConfig, ready for an 802.1X switch you may add later." }
+      ],
+      "worthKnowing": "A Hyper-V switch cannot do 802.1X, so the VPN is what NPS really authenticates. You create the network policy in the NPS console; -Server lists the clicks."
+    },
+    {
+      "id": "Test-LabKdcCertificate",
+      "file": "Test-LabKdcCertificate.ps1",
+      "title": "Check a domain controller's KDC certificate",
+      "runsOn": "Each domain controller",
+      "summary": "A read-only check of the certificate a domain controller uses for smart card and Windows Hello for Business sign-in, and everything that certificate depends on.",
+      "points": [
+        { "kind": "certificate", "title": "Finds the KDC certificate", "text": "Looks in the computer store for the newest certificate with KDC Authentication." },
+        { "kind": "network", "title": "Checks its chain and CRL", "text": "Runs certutil -verify -urlfetch to fetch and check every CRL and issuer certificate." },
+        { "kind": "directory", "title": "Checks NTAuth", "text": "Checks the chain's root is in the enterprise NTAuth store, which smart card sign-in relies on." }
+      ],
+      "worthKnowing": "It changes nothing. Every line that starts with FAIL names what to fix."
+    },
+    {
+      "id": "generated-offline-step-file",
+      "title": "A numbered step file for offline transfer",
+      "runsOn": "The server this guide card names",
+      "summary": "Manual transfer groups numbered PowerShell actions by execution location. Each folder includes its required support files. Keep those beside the numbered files.",
+      "points": [
+        { "kind": "files", "title": "A header you can read", "text": "Opens with a comment naming the guide, section, task, target server and working folder, and how to run it." },
+        { "kind": "configure", "title": "Strict mode", "text": "Turns on Set-StrictMode and stop-on-error, so the first failure stops the file instead of carrying on." },
+        { "kind": "read", "title": "Then the card's own command", "text": "The file stages dependencies and prompts for required inputs when needed. Inspect the exported file to see the exact commands." },
+        { "kind": "check", "title": "A hash to compare", "text": "00-README.txt lists every file with its SHA-256, so you can check nothing changed on the way." }
+      ]
+    },
+    {
+      "id": "generated-address-lines",
+      "match": [ "New-NetIPAddress", "Rename-Computer" ],
+      "title": "Give a new VM its address and name",
+      "runsOn": "Each new lab VM's console, after Windows setup",
+      "summary": "Lines Foundry writes for each machine in your inventory. They find the lab network adapter, give it the planned fixed address and DNS server, name the computer, and restart it.",
+      "points": [
+        { "kind": "network", "title": "Finds the lab adapter", "text": "On Hyper-V by its Lab adapter name, on VMware by the fixed MAC address the VM script set, elsewhere by insisting there is exactly one connected adapter." },
+        { "kind": "network", "title": "Sets address and DNS", "text": "Gives the adapter the address and network size from the design and points DNS at the lab DNS server." },
+        { "kind": "files", "title": "Creates the working folder", "text": "Creates the lab folder that later scripts and files use. A lab with a D: data disk initializes and labels that disk first." },
+        { "kind": "configure", "title": "Names and restarts", "text": "Renames the computer to its planned name and restarts it, which the rename needs." }
+      ],
+      "worthKnowing": "This is the one place Foundry's lines restart a computer: a rename does not apply until restart."
+    },
+    {
+      "id": "generated-name-only",
+      "match": [ "Rename-Computer -NewName", "-Restart" ],
+      "title": "Name a new VM",
+      "runsOn": "A new lab VM's console, after Windows setup",
+      "summary": "For a machine with no planned address, such as an offline root, Foundry's line only gives the computer its planned name and restarts it.",
+      "points": [
+        { "kind": "files", "title": "Creates the working folder", "text": "Creates the lab folder that later scripts and files use. A lab with a D: data disk initializes and labels that disk first." },
+        { "kind": "configure", "title": "Names and restarts", "text": "Renames the computer and restarts it, which the rename needs." }
+      ]
+    },
+    {
+      "id": "generated-target-json",
+      "match": [ "lab-directory.target.json", "Set-Content" ],
+      "title": "Save the directory target file",
+      "runsOn": "The domain controller",
+      "summary": "One paste that writes lab-directory.target.json, the file the directory scripts read so they build exactly the domain names your design recorded.",
+      "points": [
+        { "kind": "files", "title": "Creates the working folder", "text": "Makes the folder if needed and moves into it." },
+        { "kind": "files", "title": "Writes the target", "text": "Writes the JSON between @' and '@ to lab-directory.target.json as ASCII. It holds names and choices, never passwords." }
+      ]
+    },
+    {
+      "id": "generated-transfer-disk-create",
+      "match": [ "New-VHD", "PKITRANSFER" ],
+      "title": "Create the transfer disk",
+      "runsOn": "The Hyper-V host, once",
+      "summary": "Makes the small virtual disk that carries files to machines with no network, such as the offline root.",
+      "points": [
+        { "kind": "check", "title": "Only once", "text": "If the disk already exists, it says so and does nothing." },
+        { "kind": "files", "title": "Makes and formats it", "text": "Creates an 8 GB dynamic VHDX, formats one NTFS volume labeled PKITRANSFER, then dismounts it." }
+      ]
+    },
+    {
+      "id": "generated-transfer-put",
+      "match": [ "Mount-VHD", "Add-VMHardDiskDrive" ],
+      "title": "Load the transfer disk and hand it to a VM",
+      "runsOn": "The Hyper-V host",
+      "summary": "Mounts the transfer disk on the host, replaces what it carried with this trip's files, then attaches it to the VM.",
+      "points": [
+        { "kind": "files", "title": "Empties and fills it", "text": "Mounts the disk, clears its PkiFoundryAdcs folder, and copies in the files from the host folder, so each trip carries only its own files." },
+        { "kind": "vm", "title": "Hands it over", "text": "Dismounts it from the host and adds it to the VM's SCSI controller. A running VM sees it at once." }
+      ]
+    },
+    {
+      "id": "generated-transfer-close",
+      "match": [ "$media[0] | Set-Disk -IsOffline $true" ],
+      "title": "Put files on the transfer disk and release it",
+      "runsOn": "Inside the VM",
+      "summary": "Copies this machine's outputs onto the transfer disk and takes the disk offline, so the host can remove it without anything half-written.",
+      "points": [
+        { "kind": "files", "title": "Replaces the disk's files", "text": "Checks the labeled volume and source files, clears its PkiFoundryAdcs folder and copies in the listed files from the working folder." },
+        { "kind": "check", "title": "Takes it offline", "text": "Marks the disk offline inside the VM before the host takes it away." }
+      ]
+    },
+    {
+      "id": "generated-usb-attach",
+      "match": [ "Add-VMHardDiskDrive", "-DiskNumber" ],
+      "title": "Pass the USB drive to a VM",
+      "runsOn": "The Hyper-V host",
+      "summary": "Hands the lab's labeled USB drive to a VM as a pass-through disk, taking it from the host or from the VM that had it.",
+      "points": [
+        { "kind": "files", "title": "Finds the drive", "text": "Finds the drive by its PKITRANSFER label and takes it offline on the host, which pass-through needs." },
+        { "kind": "vm", "title": "Attaches it", "text": "Adds the physical disk to the VM's SCSI controller." }
+      ]
+    },
+    {
+      "id": "generated-usb-detach",
+      "match": [ "Remove-VMHardDiskDrive", "$disk | Set-Disk -IsOffline $false" ],
+      "title": "Take the USB drive back from a VM",
+      "runsOn": "The Hyper-V host",
+      "summary": "Removes the pass-through USB drive from the VM and brings it back online on the host.",
+      "points": [
+        { "kind": "vm", "title": "Detaches it", "text": "Takes the physical disk off the VM's controller." },
+        { "kind": "files", "title": "Brings it online", "text": "Marks it online on the host so you can read or copy its files." }
+      ]
+    },
+    {
+      "id": "generated-transfer-move",
+      "match": [ "Remove-VMHardDiskDrive", "Add-VMHardDiskDrive" ],
+      "title": "Move the transfer disk to the next VM",
+      "runsOn": "The Hyper-V host",
+      "summary": "Takes the transfer disk out of one VM and hands it straight to another, for a trip such as root CA to issuing CA.",
+      "points": [
+        { "kind": "vm", "title": "Detaches from the first", "text": "Removes the disk from the VM that had it." },
+        { "kind": "vm", "title": "Attaches to the next", "text": "Adds it to the next VM's SCSI controller." }
+      ]
+    },
+    {
+      "id": "generated-transfer-open",
+      "match": [ "Get-Volume -FileSystemLabel PKITRANSFER", "Copy-Item" ],
+      "title": "Copy files from the transfer disk or USB drive",
+      "runsOn": "The machine the disk or drive is attached to",
+      "summary": "Finds the lab's PKITRANSFER volume and copies files between its PkiFoundryAdcs folder and a working folder.",
+      "points": [
+        { "kind": "files", "title": "Identifies the disk", "text": "Requires one online PKITRANSFER data volume. If necessary, identify it in Disk Management and bring only that disk online." },
+        { "kind": "files", "title": "Copies and lists", "text": "Copies the files across, replacing older copies, and lists what arrived." }
+      ]
+    },
+    {
+      "id": "generated-mldsa-check",
+      "match": [ "CurrentBuild", "certutil -csptest", "ML-DSA" ],
+      "title": "Check this server can make ML-DSA keys",
+      "runsOn": "A Windows Server 2025 lab server",
+      "summary": "A read-only check that this Windows build has ML-DSA in the Microsoft Software Key Storage Provider.",
+      "points": [
+        { "kind": "read", "title": "Prints the build", "text": "Shows the Windows build and update revision." },
+        { "kind": "key", "title": "Asks the provider", "text": "Runs certutil -csptest on the software provider and says OK if ML-DSA is listed, or STOP with the update to install." }
+      ]
+    },
+    {
+      "id": "generated-install-update",
+      "match": [ "Add-WindowsPackage -Online" ],
+      "title": "Install updates inside the VM",
+      "runsOn": "A lab VM",
+      "summary": "Installs the update files you carried into the Updates folder, such as the 2026-05 cumulative update an ML-DSA lab needs.",
+      "points": [
+        { "kind": "install", "title": "Adds the packages", "text": "Runs Add-WindowsPackage on the Updates folder without restarting." },
+        { "kind": "configure", "title": "You restart", "text": "Restart the VM yourself when it finishes, so the update completes." }
+      ]
+    }
+  ]
+}

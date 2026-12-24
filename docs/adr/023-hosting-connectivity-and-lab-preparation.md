@@ -1,6 +1,6 @@
 # ADR 023: Hosting environment, connectivity posture, and lab environment preparation
 
-Status: Accepted. Builds on [ADR 011](011-lab-designer.md) and [ADR 021](021-lab-record.md).
+Status: Accepted. [ADR 028](028-deployment-targets.md) adds VMware, and 0.28.0 merges Bare Metal and Manual / Other into My own machines. Builds on [ADR 011](011-lab-designer.md) and [ADR 021](021-lab-record.md).
 
 Previously, the "Design a Lab" screen focused solely on PKI architecture, cryptography, and capabilities, while hosting (`lab-vm-build`) appeared late in Configure and assumed the user already possessed a generalized Hyper-V VHDX template. Users building a lab from scratch — especially in air-gapped environments or with Windows Server 2025 (24H2) Checkpoint Cumulative Updates and Windows 11 vTPM requirements — lacked a guided "Understand first. Build second." preparation workflow before VM provisioning.
 

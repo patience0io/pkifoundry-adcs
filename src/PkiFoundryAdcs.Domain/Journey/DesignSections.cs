@@ -42,7 +42,7 @@ public static class DesignSections
     /// </summary>
     public static bool DirectorySkipped(IReadOnlyDictionary<string, string> answers)
     {
-        if (answers.TryGetValue(DesignAnswers.QuestionHierarchy, out var hierarchy) && hierarchy is "standalone-1" or "standalone-2")
+        if (answers.TryGetValue(DesignAnswers.QuestionHierarchy, out var hierarchy) && hierarchy is "standalone-1" or "standalone-2" or LabRootCeremony.Hierarchy)
             return true;
         return answers.TryGetValue(JourneyPlanner.QuestionForest, out var forest) && forest == JourneyPlanner.ForestNone;
     }
@@ -55,7 +55,7 @@ public static class DesignSections
     public static void AlignDirectory(IDictionary<string, string> answers, string hierarchy)
     {
         answers.TryGetValue(JourneyPlanner.QuestionForest, out var forest);
-        if (hierarchy is "standalone-1" or "standalone-2")
+        if (hierarchy is "standalone-1" or "standalone-2" or LabRootCeremony.Hierarchy)
         {
             if (forest != JourneyPlanner.ForestNone)
                 answers[JourneyPlanner.QuestionForest] = JourneyPlanner.ForestNone;
@@ -89,11 +89,6 @@ public static class DesignSections
         Network => "Network",
         _ => section
     };
-
-    /// <summary>True when the person confirmed isolation, or recorded the older separate lab boundary step.</summary>
-    public static bool IsolationConfirmed(LabProject project) =>
-        DesignAnswers.Value(project, QuestionIsolated) == "yes"
-        || JourneyPlanner.RecordedIds(project).Contains("lab-boundary");
 
     public static IReadOnlyList<string> Missing(LabProject project, string section)
     {
@@ -129,8 +124,10 @@ public static class DesignSections
                 var build = DesignAnswers.Value(project, DesignAnswers.QuestionVmBuild);
                 if (string.IsNullOrWhiteSpace(build))
                     errors.Add("Choose how the VMs will be built before you record a lab design.");
-                else if (build is not ("manual" or "hyperv" or "bare-metal"))
-                    errors.Add("That VM build option is coming soon. Choose Hyper-V, Bare Metal, or Manual / Other to record this design.");
+                else if (!LabEnvironment.IsHosting(build))
+                    errors.Add("Choose Hyper-V, VMware Workstation Pro or My own machines to record this design.");
+                else if (build == LabEnvironment.HostingVmware)
+                    errors.AddRange(LabVmware.Check(LabVmware.Settings(DesignAnswers.Latest(project.Answers), LabInventory.Plan(project)), LabInventory.Plan(project)));
                 if (LabWorkspace.Validate(DesignAnswers.Value(project, LabWorkspace.QuestionWorkDir)) is { } dirError)
                     errors.Add(dirError);
                 if (LabWorkspace.ValidateHostPrefix(DesignAnswers.Value(project, LabWorkspace.QuestionHostPrefix)) is { } prefixError)
@@ -165,13 +162,28 @@ public static class DesignSections
                 var effectiveHierarchy = JourneyPlanner.EffectiveHierarchy(JourneyPlanner.HierarchyAnswer(project), JourneyPlanner.ForestMode(project));
                 if (effectiveHierarchy is "ad-2" or "ad-3" or "standalone-2")
                 {
-                    var rootYears = LabCa.RootValidityYears(project);
-                    var issuingYears = LabCa.IssuingValidityYears(project);
-                    if (issuingYears >= rootYears)
-                        errors.Add($"Issuing CA validity ({issuingYears} years) must be shorter than Root CA validity ({rootYears} years).");
+                    foreach (var path in LabHierarchies.All(project))
+                    {
+                        var term = CaTerm.For(project, new(path.Family, CaTier.Root));
+                        var issuingYears = term.IssuingYears ?? LabCa.IssuingValidityYears(project);
+                        if (issuingYears >= term.RootYears)
+                            errors.Add($"Issuing CA validity ({issuingYears} years) must be shorter than Root CA validity ({term.RootYears} years).");
+                    }
+                }
+                var answers = DesignAnswers.Latest(project.Answers);
+                if (LabCaChoices.Applies(answers))
+                {
+                    var plan = LabInventory.Plan(project);
+                    foreach (var state in CaState.All(project, DateTimeOffset.UtcNow))
+                    {
+                        if (state.Problem != null) errors.Add($"{state.Identity.Host} · {state.Problem}");
+                        var module = HardenedLab.ModuleFor(project, state.Identity.Target)!;
+                        if (LabCa.TpmProblem(project, plan, module) is { } problem) errors.Add(problem);
+                    }
                 }
                 errors.AddRange(LabUrls.Validate(project));
                 errors.AddRange(LabDesigner.Problems(DesignAnswers.Latest(project.Answers)));
+                errors.AddRange(HardenedDesigner.Problems(project, DateTimeOffset.Now));
 
                 break;
         }

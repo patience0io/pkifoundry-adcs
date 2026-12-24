@@ -8,11 +8,14 @@ public sealed class HyperVHost
     public const string CreateSwitch = "create";
     public const string ExistingSwitch = "existing";
 
-    /// <summary>create: the scripts create the internal switch P0-LabNet. existing: the VMs join a switch the host already has.</summary>
+    /// <summary>create: the scripts create the internal switch PKI-LabNet. existing: the VMs join a switch the host already has.</summary>
     public string SwitchMode { get; set; } = CreateSwitch;
 
     /// <summary>The existing switch's name. Unused when SwitchMode is create.</summary>
     public string? SwitchName { get; set; }
+
+    /// <summary>True for host settings saved before the switch and transfer disk were renamed, so a lab in progress keeps the ones it has. New settings say false.</summary>
+    public bool? EarlierNames { get; set; }
 
     /// <summary>The sysprepped server template, such as D:\Hyper-V\Templates\WS2025-Desktop.vhdx.</summary>
     public string ServerTemplate { get; set; } = "";
@@ -23,12 +26,28 @@ public sealed class HyperVHost
     /// <summary>The sysprepped Windows 11 template, when the design has a test client.</summary>
     public string? ClientTemplate { get; set; }
 
+    /// <summary>template or iso for the server group. Null is template.</summary>
+    public string? ServerMedia { get; set; }
+
+    /// <summary>template or iso for the Desktop Experience jump server group. Null is template.</summary>
+    public string? JumpMedia { get; set; }
+
+    /// <summary>template or iso for the Windows 11 client group. Null is template.</summary>
+    public string? ClientMedia { get; set; }
+
+    /// <summary>The ISO the server group installs from, when ServerMedia is iso.</summary>
+    public string? ServerIso { get; set; }
+
+    public string? JumpIso { get; set; }
+
+    public string? ClientIso { get; set; }
+
     /// <summary>The folder each VM gets its own folder under, such as D:\Hyper-V\Lab.</summary>
     public string VmRoot { get; set; } = "";
 
-    public int MemoryGb { get; set; } = 4;
+    public int MemoryGb { get; set; } = 2;
 
-    public int Processors { get; set; } = 2;
+    public int Processors { get; set; } = 1;
 
     /// <summary>The external switch for the second adapter, when the design gives servers one on an external switch.</summary>
     public string? UplinkSwitchName { get; set; }
@@ -48,6 +67,17 @@ public sealed class HyperVHost
 public sealed class HostPreparation
 {
     public string? ScriptSha256 { get; set; }
+    public string? ScriptFolder { get; set; }
+    public Dictionary<string, string> VmwareChecks { get; set; } = [];
+
+    // Older guides inferred these from merely visiting a page. Only explicit confirmations fold instructions.
+    public List<string> ConfirmedReadOnly { get; set; } = [];
+    public List<string> ConfirmedPatched { get; set; } = [];
+
+    /// <summary>When each template was patched. A VM that was copied from it before then does not have the update.</summary>
+    public Dictionary<string, DateTimeOffset> PatchedAt { get; set; } = [];
+
+    // Preserve older lab records on save, without treating them as confirmations.
 
     public List<string> ReadOnlyTemplates { get; set; } = [];
 
@@ -68,11 +98,23 @@ public sealed class MachineBuild
     public required string Name { get; set; }
 
     public required DateTimeOffset BuiltAt { get; set; }
+
+    /// <summary>own or shared: whether the VM still needs its template. Null when Foundry does not know, which counts as shared.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Disk { get; set; }
 }
 
 public static class LabHost
 {
-    public const int MinMemoryGb = 1;
+    /// <summary>
+    /// How to type a command into a VM through the Hyper-V console without Enhanced session. Clipboard > Type clipboard
+    /// text sends keystrokes fast; Windows Terminal can garble them into its key codes, such as [84;0;116;1;0;1_, while
+    /// the classic console takes them as typed.
+    /// </summary>
+    public const string TypedPaste =
+        "Clipboard > Type clipboard text into a classic PowerShell window. On Desktop Experience, Windows Terminal can garble typed text into codes such as [84;0;116;1;0;1_, so open the classic console: press Win+R, type conhost powershell, and press Ctrl+Shift+Enter. Server Core's console is already classic.";
+
+    public const int MinMemoryGb = 2;
     public const int MaxMemoryGb = 64;
     public const int MaxProcessors = 16;
 
@@ -80,6 +122,34 @@ public static class LabHost
     public static bool NeedsSeparateJumpTemplate(LabInventoryPlan plan) =>
         plan.ToBuild.Any(machine => machine.Key == LabNames.JumpServer)
         && plan.ToBuild.Any(machine => !machine.IsClient && machine.Key != LabNames.JumpServer && machine.Os.EndsWith(" Core", StringComparison.Ordinal));
+
+    /// <summary>template or iso for one machine group.</summary>
+    public static string MediaOf(HyperVHost host, string groupId) => LabMedia.Normalize(groupId switch
+    {
+        LabMedia.GroupDesktop => host.JumpMedia,
+        LabMedia.GroupClient => host.ClientMedia,
+        _ => host.ServerMedia
+    });
+
+    /// <summary>The ISO path saved for one machine group, or the example path.</summary>
+    public static string IsoOf(HyperVHost host, MachineGroup group)
+    {
+        var saved = group.Id switch
+        {
+            LabMedia.GroupDesktop => host.JumpIso,
+            LabMedia.GroupClient => host.ClientIso,
+            _ => host.ServerIso
+        };
+        return string.IsNullOrWhiteSpace(saved) ? LabMedia.DefaultIso(group) : saved.Trim();
+    }
+
+    /// <summary>The ISO a machine installs from, or null when it comes from a template.</summary>
+    public static string? IsoFor(HyperVHost host, LabMachine machine, LabInventoryPlan? plan)
+    {
+        if (plan is null || LabMedia.GroupOf(plan, machine) is not { } group)
+            return null;
+        return MediaOf(host, group.Id) == LabMedia.Iso ? IsoOf(host, group) : null;
+    }
 
     /// <summary>The template VHDX path used for one machine.</summary>
     public static string TemplateFor(HyperVHost host, LabMachine machine, LabInventoryPlan? plan = null)
@@ -107,13 +177,15 @@ public static class LabHost
                 : null,
             ClientTemplate = plan.ToBuild.Any(machine => machine.IsClient) ? "D:\\Hyper-V\\Templates\\Win11.vhdx" : null,
             VmRoot = "D:\\Hyper-V\\Lab",
+            EarlierNames = false,
             UplinkSwitchName = plan.UplinkSwitch == LabNetwork.ExternalSwitchPlaceholder ? null : plan.UplinkSwitch
         };
     }
 
     /// <summary>The switch the VMs' Lab adapter joins.</summary>
     public static string Switch(HyperVHost host) =>
-        host.SwitchMode == HyperVHost.ExistingSwitch && !string.IsNullOrWhiteSpace(host.SwitchName) ? host.SwitchName.Trim() : LabNetwork.SwitchName;
+        host.SwitchMode == HyperVHost.ExistingSwitch && !string.IsNullOrWhiteSpace(host.SwitchName) ? host.SwitchName.Trim()
+            : host.EarlierNames == true ? LabNetwork.EarlierSwitchName : LabNetwork.SwitchName;
 
     /// <summary>The switch the second adapter joins, or null when the design has none.</summary>
     public static string? Uplink(LabInventoryPlan plan, HyperVHost host) => plan.UplinkSwitch switch
@@ -131,11 +203,32 @@ public static class LabHost
             problems.Add("Choose how the VMs connect: create the internal switch, or use an existing one.");
         if (host.SwitchMode == HyperVHost.ExistingSwitch)
             CheckName(problems, "The existing switch", host.SwitchName);
-        CheckPath(problems, "The server template", host.ServerTemplate, vhdx: true);
-        if (NeedsSeparateJumpTemplate(plan) && host.JumpTemplate is not null)
-            CheckPath(problems, "The jump server Desktop template", host.JumpTemplate, vhdx: true);
-        if (plan.ToBuild.Any(machine => machine.IsClient))
-            CheckPath(problems, "The Windows 11 template", host.ClientTemplate, vhdx: true);
+        foreach (var group in LabMedia.Groups(plan))
+        {
+            var iso = MediaOf(host, group.Id) == LabMedia.Iso;
+            switch (group.Id)
+            {
+                case LabMedia.GroupServers when iso:
+                    LabMedia.CheckIso(problems, "The server ISO", host.ServerIso);
+                    break;
+                case LabMedia.GroupServers:
+                    CheckPath(problems, "The server template", host.ServerTemplate, vhdx: true);
+                    break;
+                case LabMedia.GroupDesktop when iso:
+                    LabMedia.CheckIso(problems, "The jump server ISO", host.JumpIso);
+                    break;
+                case LabMedia.GroupDesktop:
+                    if (host.JumpTemplate is not null)
+                        CheckPath(problems, "The jump server Desktop template", host.JumpTemplate, vhdx: true);
+                    break;
+                case LabMedia.GroupClient when iso:
+                    LabMedia.CheckIso(problems, "The Windows 11 ISO", host.ClientIso);
+                    break;
+                case LabMedia.GroupClient:
+                    CheckPath(problems, "The Windows 11 template", host.ClientTemplate, vhdx: true);
+                    break;
+            }
+        }
         CheckPath(problems, "The VM folder", host.VmRoot, vhdx: false);
         if (host.MemoryGb is < MinMemoryGb or > MaxMemoryGb)
             problems.Add("Memory must be " + MinMemoryGb + " to " + MaxMemoryGb + " GB.");
@@ -183,6 +276,12 @@ public static class LabHost
         host.ServerTemplate = host.ServerTemplate.Trim();
         host.JumpTemplate = string.IsNullOrWhiteSpace(host.JumpTemplate) ? null : host.JumpTemplate.Trim();
         host.ClientTemplate = string.IsNullOrWhiteSpace(host.ClientTemplate) ? null : host.ClientTemplate.Trim();
+        host.ServerMedia = host.ServerMedia is null ? null : LabMedia.Normalize(host.ServerMedia);
+        host.JumpMedia = host.JumpMedia is null ? null : LabMedia.Normalize(host.JumpMedia);
+        host.ClientMedia = host.ClientMedia is null ? null : LabMedia.Normalize(host.ClientMedia);
+        host.ServerIso = string.IsNullOrWhiteSpace(host.ServerIso) ? null : host.ServerIso.Trim();
+        host.JumpIso = string.IsNullOrWhiteSpace(host.JumpIso) ? null : host.JumpIso.Trim();
+        host.ClientIso = string.IsNullOrWhiteSpace(host.ClientIso) ? null : host.ClientIso.Trim();
         host.VmRoot = host.VmRoot.Trim().TrimEnd('\\');
         host.UplinkSwitchName = string.IsNullOrWhiteSpace(host.UplinkSwitchName) ? null : host.UplinkSwitchName.Trim();
     }
@@ -193,31 +292,52 @@ public static class LabHost
     public static MachineBuild? Built(LabProject project, string key) =>
         project.MachineBuilds.LastOrDefault(item => item.Key == key);
 
-    public static void MarkBuilt(LabProject project, LabMachine machine, DateTimeOffset now)
+    /// <param name="existed">The VM was there already, so Foundry cannot say whether it shares a template.</param>
+    public static void MarkBuilt(LabProject project, LabMachine machine, DateTimeOffset now, bool existed = false)
     {
+        var disk = existed ? null : LabDisks.RecordFor(project, machine);
         project.MachineBuilds.RemoveAll(item => item.Key == machine.Key);
-        project.MachineBuilds.Add(new MachineBuild { Key = machine.Key, Name = machine.Name, BuiltAt = now });
+        project.MachineBuilds.Add(new MachineBuild { Key = machine.Key, Name = machine.Name, BuiltAt = now, Disk = disk });
     }
 
-    /// <summary>
-    /// Records the host setup a finished VM guide went through: this script on the host, this template read-only and,
-    /// when the guide showed the ML-DSA update lines, patched.
-    /// </summary>
-    public static void MarkPrepared(LabProject project, string scriptSha256, string? template, DateTimeOffset now, bool patched = false)
+    /// <summary>Operator records only. Neither guide completion nor a previous build proves template state.</summary>
+    public static void MarkPrepared(LabProject project, string scriptSha256, string? template, DateTimeOffset now,
+        bool patched = false, bool readOnly = false)
     {
         var prepared = project.HostPrepared ??= new HostPreparation();
         prepared.ScriptSha256 = scriptSha256;
-        if (!string.IsNullOrWhiteSpace(template) && !TemplateReadOnly(project, template))
-            prepared.ReadOnlyTemplates.Add(template.Trim());
-        if (patched && !string.IsNullOrWhiteSpace(template) && !TemplatePatched(project, template))
-            prepared.PatchedTemplates.Add(template.Trim());
+        prepared.ScriptFolder = LabWorkspace.Folder(project);
+        ConfirmTemplate(project, template, now, patched, readOnly);
+    }
+
+    public static void ConfirmTemplate(LabProject project, string? template, DateTimeOffset now, bool patched, bool readOnly)
+    {
+        var prepared = project.HostPrepared ??= new HostPreparation();
+        if (!string.IsNullOrWhiteSpace(template))
+        {
+            if (readOnly && !TemplateReadOnly(project, template))
+                prepared.ConfirmedReadOnly.Add(template.Trim());
+            if (patched && !TemplatePatched(project, template))
+            {
+                prepared.ConfirmedPatched.Add(template.Trim());
+                prepared.PatchedAt[template.Trim()] = now;
+            }
+        }
         prepared.At = now;
     }
 
-    /// <summary>True when an earlier VM guide patched this template with the ML-DSA update.</summary>
     public static bool TemplatePatched(LabProject project, string? template) =>
         !string.IsNullOrWhiteSpace(template)
-        && project.HostPrepared?.PatchedTemplates.Any(item => string.Equals(item, template.Trim(), StringComparison.OrdinalIgnoreCase)) == true;
+        && project.HostPrepared?.ConfirmedPatched.Contains(template.Trim(), StringComparer.OrdinalIgnoreCase) == true;
+
+    /// <summary>
+    /// True when this machine got the template's update: the template was patched, and the machine was not built before that.
+    /// A patch with no time is from before VMs had their own disks, when only an unused template could be patched.
+    /// </summary>
+    public static bool BuiltFromPatched(LabProject project, string? template, LabMachine machine) =>
+        TemplatePatched(project, template)
+        && !(project.HostPrepared!.PatchedAt.FirstOrDefault(item => string.Equals(item.Key, template!.Trim(), StringComparison.OrdinalIgnoreCase)) is { Key: not null } patched
+            && project.MachineBuilds.Any(item => item.Key == machine.Key && item.BuiltAt < patched.Value));
 
     /// <summary>Records that a finished guide created the transfer disk, so later guides fold that line.</summary>
     public static void MarkTransferDisk(LabProject project, DateTimeOffset now)
@@ -226,36 +346,25 @@ public static class LabHost
         prepared.TransferDiskCreated = true;
     }
 
-    /// <summary>
-    /// For a project that built VMs before Foundry kept the host setup: their templates count as read-only. The script
-    /// version is unknown, so it is asked for once more. True when anything changed.
-    /// </summary>
-    public static bool InferPrepared(LabProject project, DateTimeOffset now)
-    {
-        if (project.HostPrepared is not null || project.MachineBuilds.Count == 0 || project.HyperVHost is not { } host)
-            return false;
-        var prepared = new HostPreparation { At = now };
-        if (project.MachineBuilds.Any(item => item.Key != LabNames.Client) && !string.IsNullOrWhiteSpace(host.ServerTemplate))
-            prepared.ReadOnlyTemplates.Add(host.ServerTemplate.Trim());
-        if (project.MachineBuilds.Any(item => item.Key == LabNames.Client) && !string.IsNullOrWhiteSpace(host.ClientTemplate))
-            prepared.ReadOnlyTemplates.Add(host.ClientTemplate.Trim());
-        project.HostPrepared = prepared;
-        return true;
-    }
-
     /// <summary>True when an earlier VM guide saved this exact script on the host.</summary>
     public static bool ScriptSaved(LabProject project, string scriptSha256) =>
-        string.Equals(project.HostPrepared?.ScriptSha256, scriptSha256, StringComparison.OrdinalIgnoreCase);
+        string.Equals(project.HostPrepared?.ScriptFolder, LabWorkspace.Folder(project), StringComparison.OrdinalIgnoreCase)
+        && string.Equals(project.HostPrepared?.ScriptSha256, scriptSha256, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>True when an earlier VM guide made this template read-only.</summary>
     public static bool TemplateReadOnly(LabProject project, string? template) =>
         !string.IsNullOrWhiteSpace(template)
-        && project.HostPrepared?.ReadOnlyTemplates.Any(item => string.Equals(item, template.Trim(), StringComparison.OrdinalIgnoreCase)) == true;
+        && project.HostPrepared?.ConfirmedReadOnly.Contains(template.Trim(), StringComparer.OrdinalIgnoreCase) == true;
 
     public static void Unmark(LabProject project, string key) =>
         project.MachineBuilds.RemoveAll(item => item.Key == key);
 
     /// <summary>A PowerShell single-quoted string.</summary>
+    public static string PathArg(string path) =>
+        path.All(c => char.IsAsciiLetterOrDigit(c) || c is ':' or '\\' or '-' or '_' or '.') ? path : Quote(path);
+
+    public static string Location(string path) => "Set-Location -LiteralPath " + Quote(path);
+
     public static string Quote(string value) => "'" + value.Replace("'", "''", StringComparison.Ordinal) + "'";
 
     public static string Gb(int value) => value.ToString(CultureInfo.InvariantCulture) + "GB";
@@ -291,6 +400,10 @@ public sealed class ActivityEntry
     public required string Outcome { get; set; }
 
     public string? Detail { get; set; }
+
+    /// <summary>The step whose page the guide was opened from. Null in entries from before 0.28.0.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ModuleId { get; set; }
 }
 
 public static class LabActivity
@@ -308,8 +421,8 @@ public static class LabActivity
     /// <summary>The enterprise subordinate CA's guide: request, issue on the root, install.</summary>
     public const string Subordinate = "subordinate";
 
-    public static void Add(LabProject project, DateTimeOffset at, string activity, string subject, string step, string outcome, string? detail = null) =>
-        project.Activity.Add(new ActivityEntry { At = at, Activity = activity, Subject = subject, Step = step, Outcome = outcome, Detail = detail });
+    public static void Add(LabProject project, DateTimeOffset at, string activity, string subject, string step, string outcome, string? detail = null, string? moduleId = null) =>
+        project.Activity.Add(new ActivityEntry { At = at, Activity = activity, Subject = subject, Step = step, Outcome = outcome, Detail = detail, ModuleId = moduleId });
 
     /// <summary>The latest guide run for a machine: its entries from the last time a guide for it was opened.</summary>
     public static IReadOnlyList<ActivityEntry> LatestRun(LabProject project, string activity, string subject)

@@ -1,0 +1,46 @@
+{
+  "schemaVersion": "discovery.ca-key-evidence.v1",
+  "moduleVersion": "1",
+  "synthetic": true,
+  "observedAt": "2026-12-20T14:00:00Z",
+  "host": "LAB-CA02",
+  "device": {
+    "machineInstance": "10000000-0000-4000-8000-000000000001",
+    "platformHint": "hyperV",
+    "tpm": "present",
+    "manufacturerId": null,
+    "manufacturerVersion": null
+  },
+  "ca": {
+    "name": "Fixture CA 2",
+    "tier": "issuing",
+    "thumbprint": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+  },
+  "certificate": {
+    "lengthBits": 384,
+    "serial": "0B",
+    "publicKeyId": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+    "publicKeyOid": "1.2.840.10045.2.1",
+    "curve": "P-384",
+    "signatureOid": "1.2.840.10045.4.3.3",
+    "notBefore": "2026-12-20T12:00:00Z",
+    "notAfter": "2028-12-20T12:00:00Z"
+  },
+  "key": {
+    "association": "matched",
+    "provider": "Microsoft Platform Crypto Provider",
+    "algorithm": "ECDSA_P384",
+    "lengthBits": 384,
+    "machineKey": true,
+    "implementationFlags": 1,
+    "containerSha256": null,
+    "exportPolicy": 0
+  },
+  "export": {
+    "exportAllowed": false,
+    "plaintextExport": false,
+    "archiveAllowed": false,
+    "plaintextArchive": false,
+    "unknownBits": 0
+  }
+}

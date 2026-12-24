@@ -1,0 +1,28 @@
+# ADR 029: Enterprise HSM simulator, and ML-DSA keys outside the hardware provider
+
+Status: Accepted. Extends the key protection model in [ADR 028](028-deployment-targets.md) and the key storage choices before it.
+
+A lab could name a hardware key storage provider but had no HSM to try one with. Utimaco publishes a free SecurityServer simulator for its u.trust General Purpose HSM, and a Quantum Protect simulator that adds post-quantum algorithms. The simulators come from Utimaco's support portal, which needs an account and an export check. Their manuals, read for this decision, are the *CryptoServer CSP/CNG Key Storage Provider* manual and the *Administration* and *csadm* manuals for SecurityServer 6.7, the Quantum Protect 1.5 README and quick start, and *Supported Platforms* 6.7.0.
+
+The CSP/CNG manual lists the algorithms the **Utimaco CryptoServer Key Storage Provider** holds: RSA, and ECDSA and ECDH on NIST P-256, P-384 and P-521. It lists no ML-DSA. AD CS reaches a CA key only through CNG, so an ML-DSA CA key cannot go in that HSM. The same was already true of the TPM and smart card providers behind software-then-hardware. Hardened Enterprise PKI, until now, had named one hardware provider "for the RSA, ECDSA, and ML-DSA CAs".
+
+Decisions:
+
+- **A use case and a capability.** *Enterprise HSM simulator* is an experimental use case under Cryptography and operations. It turns on the `hsm-simulator` capability (`lab-hsm-simulator`), which needs no Active Directory and is refused only when every hierarchy is ML-DSA. The capability sets key protection to Hardware with the Utimaco provider, in `LabDesigner.Resolve` and again in `LabKeyStorage.Choice` and `Name`, so a hand-edited answer cannot split them. Hardened stays vendor-neutral: its provider box offers a one-click **Use the Utimaco HSM simulator** button.
+- **LAB-HSM01.** One workgroup server, at offset .39, runs the simulator. It has no readiness role, so the readiness script and its hash are unchanged. Utimaco supports Windows Server 2025 Datacenter and 2022 Standard.
+- **Offline CAs keep their own simulator.** An offline root or policy CA installs the same software with `-Local` and uses `3001@127.0.0.1`, so it stays off the network. Online CAs use `3001@<LAB-HSM01>`. The firewall rule on LAB-HSM01 allows TCP 3001 from the online CAs only.
+- **A key file, not a password.** The CA service runs as SYSTEM and cannot answer the provider's sign-in dialog. Each CA gets its own HSM user and key group (permission `00000002`, `CXI_GROUP=<user>`) that signs in with an RSA key file from `csadm GenKey`, named in `cs_cng.cfg` as `Login = <user>,RSASign=<file>`. Only SYSTEM and Administrators can read the file. The other documented forms store a password, or an encrypted password whose protection the manual does not describe.
+- **Foundry never downloads the software.** The scripts install from an `.msi` the person brings, after checking its SHA-256 against the hash they type.
+- **ML-DSA stays in software unless the provider is marked.** This is a general rule, not one for Utimaco only. With Hardware, an ML-DSA CA keeps its key in the Microsoft Software Key Storage Provider unless the new question `ca-ksp-mldsa` says the provider holds ML-DSA. Marking Utimaco's provider so is refused, because its manual lists no ML-DSA. The design page, the lab record and the provider note say which CA keys are in hardware. A design whose every hierarchy is ML-DSA is not refused, because the Hardened 2-tier architecture still defaults to ML-DSA-87. Instead, a note says that no CA key is in hardware.
+- **ML-DSA in an HSM is a separate exercise.** With an ML-DSA hierarchy, a test step starts the Quantum Protect simulator on LAB-HSM01 on port 3301. It checks that `csadm ListFirmware` shows the HBS, ML and PQMI modules, and runs Utimaco's `qptool2` to make, sign with and verify an ML-DSA key over PKCS#11. The slot PIN is read with `Read-Host -AsSecureString`. qptool2 still receives it on its command line, as Utimaco's README shows, so the demo PIN is the one to use.
+- **Hardened Enterprise PKI drops ML-DSA.** It keeps RSA-4096 and ECDSA P-384 with every CA key in the named provider. Its ML-DSA root, issuing CA and OCSP02 go. A lab saved with the old use cases still counts as Hardened Enterprise PKI and keeps its lesson progress (`LabScenario.EarlierUseCases`).
+- **Honest scoring.** A simulator key is software with no physical protection, and its ADMIN key (`ADMIN_SIM.key`) is the same on every install. The online CA key scores 0/8 with the 10-point software-key deduction, and the offline root scores as software. A named provider that leaves an online ML-DSA CA in software is scored the same way as software-then-hardware with ML-DSA.
+
+Not supported, and not claimed:
+
+- Running these scripts against a real simulator. They are written from the manuals and checked by parsing and by domain tests.
+- Whether the simulator accepts connections from other computers, whether it keeps its users and keys across a restart, and whether `RSASign` sign-in works for the CA service. Only a real install can show these.
+- `qptool2`'s exact ML-DSA arguments. The script prints `qptool2 -h` and takes `-QpToolArguments`.
+- A u.trust appliance on the LAN (`TCP:288@<address>`), a cluster, or the provider's key export policy, which the CA backup drill may need.
+
+Consequences: A lab can follow the full HSM setup, from installing the provider to the CA key appearing in `cngtool ListKeys`, without hardware. The scorecard does not mistake that for protection. The ML-DSA rule now says where every ML-DSA key is, whichever hardware provider is named.

@@ -1,6 +1,6 @@
 {
   "id": "lab-server-readiness",
-  "version": "3",
+  "version": "5",
   "title": "Server readiness",
   "purpose": "Read the computer that is about to change and write a versioned JSON file. The app does not run this script.",
   "audience": "lab",

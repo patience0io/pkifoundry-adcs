@@ -3,17 +3,17 @@ HOW TO USE
 PKI Foundry for AD CS does not run this file. You do. It changes the computer and the forest: it creates a child domain.
 
 1. Create the forest root first, with New-LabDirectory.ps1 on the first domain controller, and restart it.
-2. On the workgroup lab virtual machine that will be the child domain controller, create D:\PkiFoundry.
+2. On the workgroup lab virtual machine that will be the child domain controller, create C:\PkiFoundry.
    Its DNS server must be the forest root domain controller, so it can find the forest.
 3. Save this file there as New-LabChildDomain.ps1, and save lab-directory.target.json in that same folder.
 4. Compare the file hash with the one PKI Foundry for AD CS shows for this script:
 
-   Get-FileHash D:\PkiFoundry\New-LabChildDomain.ps1 -Algorithm SHA256
+   Get-FileHash C:\PkiFoundry\New-LabChildDomain.ps1 -Algorithm SHA256
 
 5. Open an elevated Windows PowerShell session and run:
 
-   New-Item -ItemType Directory -Force -Path D:\PkiFoundry | Out-Null; Set-Location D:\PkiFoundry
-   .\New-LabChildDomain.ps1 -Lab -TargetPath D:\PkiFoundry\lab-directory.target.json
+   New-Item -ItemType Directory -Force -Path C:\PkiFoundry | Out-Null; Set-Location C:\PkiFoundry
+   .\New-LabChildDomain.ps1 -Lab -TargetPath C:\PkiFoundry\lab-directory.target.json
 
 6. Type the child domain name again when asked. Then sign in as a forest root Enterprise Admin, such as
    CORP\Administrator, and type the Directory Services Restore Mode password. Neither password is written

@@ -32,6 +32,34 @@ public static class LabJoin
         return project.MachineJoins.LastOrDefault(item => item.Key == key && string.Equals(item.Domain, domain, StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>The readiness file that shows this server in the lab domain, or null when none does.</summary>
+    public static Observation? Observed(LabProject project, LabMachine machine) =>
+        DirectoryTarget.Domain(project) is { Length: > 0 } domain
+            && ObservationStore.ExactReadinessFor(project, machine) is { DomainJoined: true, Domain: { } found } row
+            && string.Equals(found, domain, StringComparison.OrdinalIgnoreCase) ? row : null;
+
+    /// <summary>The account the person joins servers with, such as CORP\\joiner. Optional: Windows asks for one either way.</summary>
+    public const string QuestionAccount = "lab-join-account";
+
+    /// <summary>
+    /// The account the credential prompt starts with. Foundry knows one only in a forest it created: that domain's
+    /// Administrator. In any other domain it does not guess.
+    /// </summary>
+    public static string? Account(LabProject project)
+    {
+        if (DesignAnswers.Value(project, QuestionAccount)?.Trim() is { Length: > 0 } typed)
+            return CheckAccount(typed) is null ? typed : null;
+        return JourneyPlanner.RecordedIds(project).Contains(LabInPlace.NewForest) && DirectoryTarget.Netbios(project) is { Length: > 0 } netbios
+            ? netbios + "\\Administrator"
+            : null;
+    }
+
+    /// <summary>The problem with an account name, or null. Only a plain name can reach a generated command.</summary>
+    public static string? CheckAccount(string text) =>
+        System.Text.RegularExpressions.Regex.IsMatch(text.Trim(), @"^([A-Za-z0-9._-]{1,64}\\)?[A-Za-z0-9._-]{1,64}(@[A-Za-z0-9.-]{1,253})?$")
+            ? null
+            : "Type an account such as CORP\\joiner or joiner@corp.local. Never a password.";
+
     public static void MarkJoined(LabProject project, LabMachine machine, string domain, DateTimeOffset now)
     {
         project.MachineJoins.RemoveAll(item => item.Key == machine.Key);
@@ -51,8 +79,8 @@ public static class LabJoin
         var line = ".\\" + ScriptName + " -Lab -DomainName " + domain + " -ExpectedName " + machine.Name;
         if (plan.DnsServer is { } dns)
             line += " -DnsServer " + dns;
-        if (DirectoryTarget.Netbios(project) is { Length: > 0 } netbios)
-            line += " -JoinAccount " + netbios + "\\Administrator";
+        if (Account(project) is { } account)
+            line += " -JoinAccount " + account;
         return line;
     }
 
@@ -63,9 +91,9 @@ public static class LabJoin
     /// <summary>What the Join step still needs before it can be recorded.</summary>
     public static IReadOnlyList<string> Missing(LabProject project)
     {
-        var waiting = ToJoin(LabInventory.Plan(project)).Where(machine => Joined(project, machine.Key) is null).Select(machine => machine.Name).ToList();
+        var waiting = ToJoin(LabInventory.Plan(project)).Where(machine => Joined(project, machine.Key) is null && Observed(project, machine) is null).Select(machine => machine.Name).ToList();
         return waiting.Count == 0
             ? []
-            : ["Mark each server joined to " + (DirectoryTarget.Domain(project) ?? "the lab domain") + " before you record this step. Not marked yet: " + string.Join(", ", waiting) + "."];
+            : ["Mark each server joined to " + (DirectoryTarget.Domain(project) ?? "the lab domain") + ", or import a readiness file that shows it, before you record this step. Not marked yet: " + string.Join(", ", waiting) + "."];
     }
 }

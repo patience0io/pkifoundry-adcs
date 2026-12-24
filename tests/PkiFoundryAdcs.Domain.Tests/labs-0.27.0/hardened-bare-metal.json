@@ -1,0 +1,382 @@
+{
+  "schemaVersion": "project.v1",
+  "id": "8c466a698c08497eb1a688cebf73e74b",
+  "name": "0.27.0 hardened bare-metal",
+  "createdAt": "2026-12-19T12:00:00+00:00",
+  "updatedAt": "2026-12-19T12:00:00+00:00",
+  "savedWith": "0.27.0",
+  "organization": "",
+  "scope": "",
+  "answers": [
+    {
+      "questionId": "lab-directory-mode",
+      "value": "new",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "hierarchy-intent",
+      "value": "ad-2",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "algorithm-intent",
+      "value": "pqc",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "ca-key-size-pqc",
+      "value": "ML-DSA-87",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "ca-root-validity-years",
+      "value": "10",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "ca-issuing-validity-years",
+      "value": "5",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-preset",
+      "value": "hardened",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-os-version",
+      "value": "2025",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-os-install",
+      "value": "core",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-dns",
+      "value": "ad-dns",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-address-mode",
+      "value": "auto",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "ca-ksp",
+      "value": "custom",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "ca-crypto-api",
+      "value": "ksp",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-revocation",
+      "value": "crl-ocsp",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-tier0-hardening",
+      "value": "yes",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-tier0-jump",
+      "value": "yes",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-step-ratification",
+      "value": "yes",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-adcs-roles",
+      "value": "yes",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-ca-backup",
+      "value": "yes",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-auto-backup",
+      "value": "yes",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-crl-automation",
+      "value": "yes",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-pki-alerts",
+      "value": "no",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-disaster-resiliency",
+      "value": "no",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-ndes",
+      "value": "no",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-cep-ces",
+      "value": "no",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-code-signing",
+      "value": "no",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-virtual-smart-card",
+      "value": "no",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-server-tls",
+      "value": "no",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-key-archival",
+      "value": "no",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-nps",
+      "value": "no",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-second-hierarchy",
+      "value": "no",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-kdc-check",
+      "value": "no",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-security-baseline",
+      "value": "yes",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "ca-offline-transfer",
+      "value": "usb",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-vm-build",
+      "value": "bare-metal",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-data-disk",
+      "value": "no",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-work-dir",
+      "value": "C:\\PkiFoundry",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-host-prefix",
+      "value": "LAB",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-connectivity",
+      "value": "isolated-prep",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-uplink",
+      "value": "none",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-firewall",
+      "value": "deny-inbound",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-rpc-ca",
+      "value": "static",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-rpc-dc",
+      "value": "static",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-test-machines",
+      "value": "client",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "directory-layout",
+      "value": "single",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "directory-domain",
+      "value": "corp.local",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "directory-netbios",
+      "value": "CORP",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "directory-option-tier0",
+      "value": "tier0-baseline",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "directory-tier0-admin",
+      "value": "t0-admin",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-rpc-ca-port",
+      "value": "42001",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-rpc-dc-range",
+      "value": "40000-42000",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "ca-key-size-rsa",
+      "value": "RSA-4096",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "ca-key-size-ecc",
+      "value": "ECDSA-P384",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-ca-audit",
+      "value": "yes",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-key-ceremony",
+      "value": "yes",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-ceremony-mode",
+      "value": "witnessed",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    },
+    {
+      "questionId": "lab-designer-choices",
+      "value": "none",
+      "provenance": "human",
+      "answeredAt": "2026-12-19T12:00:00+00:00"
+    }
+  ],
+  "moduleProgress": [
+    {
+      "moduleId": "lab-boundary",
+      "mark": "open",
+      "at": "2026-12-19T12:00:00+00:00",
+      "reason": null,
+      "note": null,
+      "scriptHashes": [],
+      "design": [],
+      "ratification": null
+    }
+  ],
+  "scriptArtifacts": [],
+  "observations": [],
+  "machineNames": [],
+  "machineAddresses": [],
+  "hyperVHost": null,
+  "machineBuilds": [],
+  "hostPrepared": null,
+  "machineJoins": [],
+  "caInstalls": [],
+  "inventoryConfirmed": null,
+  "activity": [],
+  "ceremonies": [],
+  "environmentPrep": null,
+  "stepRatifications": [],
+  "participants": [],
+  "allowSoloRatificationDrill": false
+}

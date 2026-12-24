@@ -2,7 +2,7 @@
 
 Status: Accepted
 
-`patience0-guides` stays an independent repository. This product does not vendor the chapters and does not require a checkout at runtime.
+The field guides stay in their own repository. This product does not vendor the chapters and does not require a checkout at runtime.
 
 `content/packs/microsoft-enterprise-pki-rsa` is a reviewed citation pack for guide version 0.6.0, updated 2026-12-12. A citation has a guide id, version, chapter, anchor, and statement kind. Findings name those ids. The sentences in the app are written here.
 

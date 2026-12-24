@@ -10,7 +10,7 @@ a lightweight, zero-dependency .NET TCP listener bound to port 25 that:
   - Never relays outbound mail to the Internet (strictly private isolated lab drop relay)
   - Listens on every address, then rejects clients that are not on the allow-list
 
-1. Save this file in your working directory (such as D:\PkiFoundry) on SMTP01.
+1. Save this file in your working directory (such as C:\PkiFoundry) on SMTP01.
 2. Compare the file hash with the one PKI Foundry for AD CS shows for this script:
 
    Get-FileHash .\New-LabSmtpRelay.ps1 -Algorithm SHA256
@@ -19,7 +19,7 @@ a lightweight, zero-dependency .NET TCP listener bound to port 25 that:
 
    .\New-LabSmtpRelay.ps1 -Lab -AllowedClientIp 10.10.10.22
 
-4. Verify the relay is listening and inspect captured alert emails in D:\PkiFoundry\SmtpDrop.
+4. Verify the relay is listening and inspect captured alert emails in C:\PkiFoundry\SmtpDrop.
 
 This script downloads nothing and does not restart the computer.
 #>

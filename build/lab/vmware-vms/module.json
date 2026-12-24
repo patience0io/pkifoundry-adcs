@@ -1,0 +1,20 @@
+{
+  "id": "lab-vms-vmware",
+  "version": "1",
+  "title": "Lab VMs in VMware Workstation Pro",
+  "purpose": "Create the lab servers named in the design inventory in VMware Workstation Pro, as clones of a sysprepped template VM's snapshot or from an ISO, on the lab's host-only VMnet with fixed MAC addresses. Set-LabVmwareUsb.ps1 gives one powered-off VM a USB controller and devices that connect at power-on, for testing hardware-backed keys.",
+  "audience": "lab",
+  "readOnly": false,
+  "installsRoles": false,
+  "createsForest": false,
+  "installsAdcs": false,
+  "runOn": "The VMware Workstation Pro host (Windows), elevated. Not inside a lab VM and not on a production server.",
+  "doesNot": [
+    "Create the VMnet, encrypt a VM, or add a virtual TPM; those are done in Workstation",
+    "Install Windows, roles, or features inside the VMs",
+    "Join a domain, set an address inside a VM, or name the guest computer",
+    "Change or delete an existing VM (Set-LabVmwareUsb.ps1 changes only the VM it names, after saving a backup of its .vmx file)",
+    "Download anything",
+    "Store a password in this file"
+  ]
+}

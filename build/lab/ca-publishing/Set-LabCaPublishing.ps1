@@ -4,15 +4,15 @@ PKI Foundry for AD CS does not run this file. You do. It changes the CA: it rewr
 and which locations it puts in the certificates it issues.
 Run it on each online CA (LAB-ISSCA01 in the design inventory) right after the CA is installed, before it issues certificates.
 
-1. Save this file in D:\PkiFoundry on the CA.
+1. Save this file in C:\PkiFoundry on the CA.
 2. Compare the file hash with the one PKI Foundry for AD CS shows for this script:
 
-   Get-FileHash D:\PkiFoundry\Set-LabCaPublishing.ps1 -Algorithm SHA256
+   Get-FileHash C:\PkiFoundry\Set-LabCaPublishing.ps1 -Algorithm SHA256
 
 3. Open an elevated Windows PowerShell session and run it with the web server's URL and share.
    Add -OcspUrl when the design includes an Online Responder, and optionally -FilePrefix for a shorter URL slug:
 
-   New-Item -ItemType Directory -Force -Path D:\PkiFoundry | Out-Null; Set-Location D:\PkiFoundry
+   New-Item -ItemType Directory -Force -Path C:\PkiFoundry | Out-Null; Set-Location C:\PkiFoundry
    .\Set-LabCaPublishing.ps1 -Lab -HttpBaseUrl http://pki.lab.example/pki -PublishShare \\LAB-PKIWEB01.lab.example\PKI -OcspUrl http://LAB-OCSP01.lab.example/ocsp
 
 4. Check the result with: certutil -getreg CA\CRLPublicationURLs, then confirm the HTTP 200 checks printed at the end.

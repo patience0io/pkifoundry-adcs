@@ -231,18 +231,21 @@ public static class Assurance
                 var recommendation = bar == Hardened
                     ? "RSA 4096, ECDSA P-384 or P-521, or ML-DSA-87, as CNSA 2.0 asks of new signing keys."
                     : "RSA " + rsa + " or larger, ECDSA P-" + ecc + " or larger, or ML-DSA-" + pqc + " or larger.";
-                var key = DesignAnswers.LabKeyAlgorithm(answers);
-                if (ParseKey(key) is not { } parsed)
+                var paths = LabHierarchies.All(answers).OrderBy(h => h.Family, StringComparer.Ordinal).ToList();
+                if (paths.Count == 0 || paths.Any(h => ParseKey(h.KeyAlgorithm) == null))
                     return new(control, expected, recommendation, ConfiguredState.Gap, "No CA key is chosen yet.", VerifiedState.NotYet, "", null);
-                var minimum = parsed.Family switch { "rsa" => rsa, "ecc" => ecc, _ => pqc };
-                var met = parsed.Size >= minimum;
-                var fixValue = parsed.Family switch { "rsa" => "RSA-" + rsa, "ecc" => "ECDSA-P" + ecc, _ => "ML-DSA-" + pqc };
-                var (verified, verifiedText) = KeyEvidence(project, key!);
-                return new(control, expected, recommendation,
-                    met ? ConfiguredState.Met : ConfiguredState.Gap,
-                    met ? key! : key + " is below that.",
-                    verified, verifiedText,
-                    met ? null : new AssuranceFix(DesignAnswers.KeySizeQuestion(parsed.Family), fixValue, "Use " + fixValue));
+                int MinimumSize(string family) => family switch { "rsa" => rsa, "ecc" => ecc, _ => pqc };
+                var weak = paths.Where(h => ParseKey(h.KeyAlgorithm)!.Value.Size < MinimumSize(h.Family)).ToArray();
+                var summary = string.Join(", ", paths.Select(h => h.KeyAlgorithm));
+                var preview = HardenedDesigner.Preview(project, answers, project.Hardened?.Design);
+                var (verified, verifiedText) = KeyEvidence(preview);
+                if (weak.Length == 0)
+                    return new(control, expected, recommendation, ConfiguredState.Met, summary, verified, verifiedText, null);
+                var family = weak[0].Family;
+                var fixValue = family switch { "rsa" => "RSA-" + rsa, "ecc" => "ECDSA-P" + ecc, _ => "ML-DSA-" + pqc };
+                return new(control, expected, recommendation, ConfiguredState.Gap,
+                    summary + " · Below recommendation: " + string.Join(", ", weak.Select(h => h.KeyAlgorithm)),
+                    verified, verifiedText, new AssuranceFix(DesignAnswers.KeySizeQuestion(family), fixValue, "Use " + fixValue));
             }
 
             case OfflineRoot:
@@ -256,7 +259,7 @@ public static class Assurance
                         VerifiedState.NotYet, "", new AssuranceFix(DesignAnswers.QuestionHierarchy, noAd ? "standalone-2" : "ad-2", "Use two tiers"));
                 }
 
-                var (verified, verifiedText) = OfflineEvidence(project, offline);
+                var (verified, verifiedText) = OfflineEvidence(project, offline, plan.Machines);
                 return new(control, expected, recommendation, ConfiguredState.Met,
                     string.Join(", ", offline.Select(machine => machine.Name)) + " has no network in the design.", verified, verifiedText, null);
             }
@@ -300,7 +303,7 @@ public static class Assurance
                 return new(control, expected, recommendation, ConfiguredState.Met, "Files travel on " + LabTransfer.Describe(method) + ".",
                     marked ? VerifiedState.Marked : method == LabTransfer.Vhd ? VerifiedState.NotYet : VerifiedState.NotCheckable,
                     marked
-                        ? "You finished the root CA guide, which detaches the disk after each move."
+                        ? "An operator marked a transfer-disk handoff complete in readiness or root installation. Detachment has not been independently checked."
                         : method == LabTransfer.Vhd ? "The root CA guide creates the disk and detaches it." : "Unplug the drive after each move; nothing reads that.",
                     null);
             }
@@ -312,9 +315,9 @@ public static class Assurance
                 var hosting = Answer(DesignAnswers.QuestionVmBuild);
                 if (hosting != "hyperv")
                 {
-                    var where = hosting == LabEnvironment.HostingBareMetal
-                        ? "Bare-metal servers: keep their dedicated lab switch or VLAN disconnected from the internet, and patch from verified offline media."
-                        : "The VMs are built by hand: keep their network off the internet.";
+                    var where = hosting == LabEnvironment.HostingVmware
+                        ? "VMware VMs: keep the lab VMnet host-only, with no NAT and no bridge, and give no VM a second adapter."
+                        : "Your own machines: keep their lab switch or VLAN off the internet, and patch from verified offline media.";
                     return new(control, expected, recommendation, ConfiguredState.Procedure, where,
                         VerifiedState.NotCheckable, unchecked_, null);
                 }
@@ -362,7 +365,7 @@ public static class Assurance
                 if (!LabDesigner.IsOn(LabDesigner.CaAudit, answers))
                     return new(control, expected, recommendation, ConfiguredState.Gap, "CA auditing is off in the lab design.", VerifiedState.NotYet, "",
                         new AssuranceFix(LabDesigner.QuestionAudit, "yes", "Turn on CA auditing"));
-                var (verified, text) = AuditEvidence(project);
+                var (verified, text) = AuditEvidence(HardenedDesigner.Preview(project, answers, project.Hardened?.Design));
                 return new(control, expected, recommendation, ConfiguredState.Met, "The CA guides include the audit lines.", verified, text, null);
             }
 
@@ -373,15 +376,25 @@ public static class Assurance
                 if (Answer(DesignAnswers.QuestionOsInstall) != "core")
                     return new(control, expected, recommendation, ConfiguredState.Gap, "The servers use the Desktop Experience.", VerifiedState.NotYet, "",
                         new AssuranceFix(DesignAnswers.QuestionOsInstall, "core", "Use Server Core"));
-                var (verified, text) = CoreEvidence(project, cas);
+                var (verified, text) = CoreEvidence(project, cas, plan.Machines);
                 return new(control, expected, recommendation, ConfiguredState.Met, "The servers use Server Core.", verified, text, null);
             }
 
             case HardwareKeys:
-                return new(control, expected,
-                    "Keep CA keys in a hardware security module (FIPS 140-3 Level 3) and name its key storage provider at install.",
-                    ConfiguredState.NotInLab, "The lab CA scripts keep keys in the Microsoft Software Key Storage Provider.",
-                    VerifiedState.NotCheckable, "The lab has no HSM. A production design names one.", null);
+                if (CaPreflight.Applies(project))
+                {
+                    var decisions = HardenedLab.Preview(project).Select(c => c.Host + " · " +
+                        (CaPreflight.Problem(project, HardenedLab.ModuleFor(project, c.Target)!) ?? "Preflight released."));
+                    return new(control, expected, "Review each CA before installation.", ConfiguredState.Procedure,
+                        string.Join(" ", decisions), VerifiedState.NotYet, "Preflight cannot prove installed key custody.", null);
+                }
+                var selected = HardenedLab.Preview(HardenedDesigner.Preview(project, answers, null));
+                var storage = selected.Select(c => $"{c.Host} · {c.Provider?.Api.ToUpperInvariant()} · {c.Provider?.Name}");
+                return new(control, expected, "Check where each CA generated its key and how it protects exports.",
+                    selected.Any(c => c.Provider?.Device is KeyDevice.PhysicalHsm or KeyDevice.CloudHsm or KeyDevice.VirtualTpm or KeyDevice.PhysicalTpm)
+                        ? ConfiguredState.Procedure : ConfiguredState.NotInLab,
+                    string.Join(" / ", storage), VerifiedState.NotCheckable,
+                    "Provider selection alone cannot verify installed key custody.", null);
 
             case KeyCeremony:
             {
@@ -395,7 +408,7 @@ public static class Assurance
                     ? "The root CA guide records a transcript and adds the witness steps; the witnesses and the signatures are yours."
                     : "The root CA guide records a transcript with protection mode '" + modeInfo.Title + "'; attendance, seals, custody, and any external secret sharing or HSM quorum stay outside Foundry.";
                 return new(control, expected, recommendation, ConfiguredState.Met, configuredText,
-                    VerifiedState.NotCheckable, "The transcript and its hash stay on the root CA, in " + LabCa.CeremonyFolder + ". Ceremony sheets and custody records are operator-attested, never proof.", null);
+                    VerifiedState.NotCheckable, "The transcript and its hash stay on the root CA, in " + LabWorkspace.CeremonyFolder(project) + ". Ceremony sheets and custody records are operator-attested, never proof.", null);
             }
 
             default:
@@ -429,30 +442,38 @@ public static class Assurance
 
     private static string Day(DateTimeOffset at) => at.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
 
-    private static (VerifiedState, string) KeyEvidence(LabProject project, string key)
+    private static (VerifiedState, string) KeyEvidence(LabProject project)
     {
-        if (project.CaInstalls.Count == 0)
-            return (VerifiedState.NotYet, "No CA is marked installed yet. Each CA guide's check prints the key.");
-        var other = project.CaInstalls.FirstOrDefault(item => !string.Equals(item.KeyAlgorithm, key, StringComparison.Ordinal));
-        if (other is not null)
-            return (VerifiedState.Contradicted, other.Name + " was marked installed with " + other.KeyAlgorithm + ", not " + key + ".");
-        return (VerifiedState.Marked, "You marked " + string.Join(", ", project.CaInstalls.Select(item => item.Name)) + " installed with " + key + ".");
+        var marked = new List<string>();
+        var pending = new List<string>();
+        foreach (var ca in HardenedLab.Preview(project))
+        {
+            var module = HardenedLab.ModuleFor(project, ca.Target)!;
+            if (LabCa.Latest(project, module) is { } record && record.KeyAlgorithm != ca.Algorithm)
+                return (VerifiedState.Contradicted, $"{ca.Host} was recorded with {record.KeyAlgorithm}. The design requires {ca.Algorithm}.");
+            if (LabCa.Installed(project, module) == null) pending.Add(ca.Host);
+            else marked.Add($"{ca.Host} · {ca.Algorithm}");
+        }
+        if (marked.Count == 0) return (VerifiedState.NotYet, "No matching CA installation recorded yet.");
+        var detail = "Recorded by you · " + string.Join(", ", marked);
+        return pending.Count == 0 ? (VerifiedState.Marked, detail)
+            : (VerifiedState.NotYet, detail + ". Pending · " + string.Join(", ", pending));
     }
 
-    private static (VerifiedState, string) OfflineEvidence(LabProject project, IReadOnlyList<LabMachine> offline)
+    private static (VerifiedState, string) OfflineEvidence(LabProject project, IReadOnlyList<LabMachine> offline, IReadOnlyList<LabMachine> machines)
     {
         var seen = new List<Observation>();
         foreach (var machine in offline)
         {
-            var read = project.Observations.LastOrDefault(item => item.ModuleId == ObservationStore.ReadinessModule && item.Role == machine.ReadinessRole);
+            var read = ObservationStore.CurrentReadinessFor(project, machine, machines);
             if (read is null)
-                return (VerifiedState.NotYet, "Read " + machine.Name + " on the readiness step.");
+                return (VerifiedState.NotYet, "Read " + machine.Name + " on Read the servers.");
             if (read.OnNetwork == true)
                 return (VerifiedState.Contradicted, (read.Host ?? machine.Name) + " reported a network address when it was read. Disconnect it and read it again.");
             if (read.DomainJoined == true)
                 return (VerifiedState.Contradicted, (read.Host ?? machine.Name) + " was joined to a domain when it was read.");
             if (read.OnNetwork is null || read.DomainJoined is null)
-                return (VerifiedState.NotYet, "Open the readiness step so Foundry reads " + machine.Name + "'s kept file again.");
+                return (VerifiedState.NotYet, "Open Read the servers so Foundry reads " + machine.Name + "'s kept file again.");
             seen.Add(read);
         }
 
@@ -463,14 +484,14 @@ public static class Assurance
             : (VerifiedState.Observed, names + " reported no network and a workgroup when read (" + when + ").");
     }
 
-    private static (VerifiedState, string) CoreEvidence(LabProject project, IReadOnlyList<LabMachine> cas)
+    private static (VerifiedState, string) CoreEvidence(LabProject project, IReadOnlyList<LabMachine> cas, IReadOnlyList<LabMachine> machines)
     {
         var seen = new List<Observation>();
         foreach (var machine in cas)
         {
-            var read = project.Observations.LastOrDefault(item => item.ModuleId == ObservationStore.ReadinessModule && item.Role == machine.ReadinessRole);
+            var read = ObservationStore.CurrentReadinessFor(project, machine, machines);
             if (read is null)
-                return (VerifiedState.NotYet, "Read " + machine.Name + " on the readiness step.");
+                return (VerifiedState.NotYet, "Read " + machine.Name + " on Read the servers.");
             if (read.InstallationType is null)
                 return (VerifiedState.NotYet, machine.Name + "'s readiness file does not say. Readiness script version 3 reports the installation type.");
             if (!string.Equals(read.InstallationType, "Server Core", StringComparison.OrdinalIgnoreCase))
@@ -488,13 +509,15 @@ public static class Assurance
 
     private static (VerifiedState, string) AuditEvidence(LabProject project)
     {
-        if (project.CaInstalls.Count == 0)
-            return (VerifiedState.NotYet, "No CA is marked installed yet.");
-        var without = project.CaInstalls.Where(item => !item.AuditLines).Select(item => item.Name).ToList();
+        var current = HardenedLab.Preview(project)
+            .Select(c => LabCa.Installed(project, HardenedLab.ModuleFor(project, c.Target)!)).ToArray();
+        if (current.Length == 0 || current.Any(i => i == null))
+            return (VerifiedState.NotYet, "Record matching installations for all CAs before confirming audit settings.");
+        var without = current.OfType<CaInstall>().Where(item => !item.AuditLines).Select(item => item.Name).ToList();
         if (without.Count > 0)
             return (VerifiedState.NotYet, string.Join(", ", without) + (without.Count == 1 ? " was" : " were")
                 + " marked without the audit lines. Run them on the CA: " + LabCa.AuditLine);
-        return (VerifiedState.Marked, "You finished " + string.Join(", ", project.CaInstalls.Select(item => item.Name))
+        return (VerifiedState.Marked, "You finished " + string.Join(", ", current.Select(item => item!.Name))
             + " with the audit lines. " + LabCa.AuditCheck + " reads them back; the filter should be 0x7f.");
     }
 }
@@ -512,6 +535,9 @@ public static class LabPresets
     public const string Standard = "standard";
     public const string Hardened = "hardened";
     public const string Custom = "custom";
+
+    /// <summary>One offline root on one machine, for rehearsing the ceremony. It sets no checklist bar.</summary>
+    public const string Ceremony = "root-ceremony";
 
     /// <summary>
     /// The answers with a preset applied. Every choice the preset names is set, unless another answer rules it out,

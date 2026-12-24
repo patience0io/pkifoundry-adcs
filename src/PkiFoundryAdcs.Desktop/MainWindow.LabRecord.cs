@@ -13,9 +13,6 @@ namespace PkiFoundryAdcs.Desktop;
 
 public partial class MainWindow
 {
-    /// <summary>The optional note for the step on screen. Record step saves it with that step.</summary>
-    private TextBox? _recordNote;
-
     /// <summary>A step whose ceremony sheet the operator opened, when the lab did not turn ceremonies on.</summary>
     private string? _ceremonyOpen;
 
@@ -25,6 +22,9 @@ public partial class MainWindow
     /// <summary>True while the operator is expanding/editing the reusable Ceremony &amp; Build Participants roster.</summary>
     private bool _editingParticipants;
 
+    /// <summary>The ceremony preset picked while editing the roster; saving the roster applies it to the charter.</summary>
+    private string? _rosterPreset;
+
     private void AddStepRatification(PlannedModule planned)
     {
         if (_project is null || planned.Module.Work is not ("record" or "script")
@@ -32,9 +32,14 @@ public partial class MainWindow
             || !LabRatification.AppliesToStep(planned.Module.Id))
             return;
 
-        var required = LabRatification.IsRequired(_project);
+        var required = LabRatification.IsRequired(_project) || CeremonyCovers(planned.Module.Id);
         var current = LabRatification.Current(_project, planned.Module.Id);
-        var showParticipants = required || _project.Participants.Count > 0 || _editingParticipants;
+        // In a ceremony the roster belongs to the charter, the sealed banner says who witnessed the step, and the
+        // witness is named in the Witness and seal dialog that the card at the bottom of the step opens.
+        // A key-steps ceremony asks nothing of the other steps.
+        if (CeremonyOn)
+            return;
+        var showParticipants = (required || _project.Participants.Count > 0 || _editingParticipants);
         if (showParticipants && planned.Availability != ModuleAvailability.Recorded)
             JourneyHost.Children.Add(ParticipantsRosterCard());
 
@@ -150,7 +155,7 @@ public partial class MainWindow
         var header = new WrapPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 0, 4) };
         header.Children.Add(new TextBlock
         {
-            Text = "0. Ceremony & build participants",
+            Text = "Ceremony and build participants",
             FontWeight = FontWeights.SemiBold,
             FontSize = 14,
             VerticalAlignment = VerticalAlignment.Center
@@ -196,7 +201,7 @@ public partial class MainWindow
             };
             var affBox = new TextBox { Text = person?.Affiliation ?? "", MaxLength = 100, Margin = new Thickness(0, 2, 8, 0) };
             var nameWrap = LabeledControl("Name", nameBox);
-            var roleWrap = LabeledControl("Default role", roleBox);
+            var roleWrap = LabeledControl(CeremonyOn ? "Role in the ceremony" : "Default role", roleBox);
             var affWrap = LabeledControl("Team / affiliation (optional)", affBox);
             Grid.SetColumn(nameWrap, 0);
             Grid.SetColumn(roleWrap, 1);
@@ -211,6 +216,8 @@ public partial class MainWindow
                 Role = roleBox.SelectedValue as string ?? LabCeremony.RoleWitness,
                 Affiliation = affBox.Text
             };
+            AutomationProperties.SetAutomationId(nameBox, "ParticipantName-" + rowsHost.Children.Count);
+            AutomationProperties.SetAutomationId(roleBox, "ParticipantRole-" + rowsHost.Children.Count);
             var remove = new Button
             {
                 Content = "Remove",
@@ -228,6 +235,41 @@ public partial class MainWindow
             rowPanel.Child = grid;
             readers.Add(reader);
             rowsHost.Children.Add(rowPanel);
+        }
+
+        // A witnessed ceremony starts from a preset roster: the roles to fill, and the charter's quorum.
+        if (CeremonyOn && !LabSeals.IsSealed(_project!, LabSeals.Charter))
+        {
+            var presets = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
+            presets.Children.Add(new TextBlock { Text = "Start from a preset:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 4), FontSize = 12 });
+            var presetNote = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = TealInk, Margin = new Thickness(0, 0, 0, 6) };
+            AutomationProperties.SetAutomationId(presetNote, "ParticipantsPresetNote");
+            foreach (var preset in LabQuorum.Presets)
+            {
+                var chip = new Button { Content = preset.Label, Style = Chip("ChipButtonMuted"), ToolTip = preset.Summary };
+                AutomationProperties.SetAutomationId(chip, "ParticipantsPreset-" + preset.Id);
+                chip.Click += (_, _) =>
+                {
+                    // Names already typed stay, in order; each row takes the preset's role.
+                    var typed = readers.Select(read => read()).ToList();
+                    readers.Clear();
+                    rowsHost.Children.Clear();
+                    for (var index = 0; index < Math.Max(preset.Roles.Count, typed.Count); index++)
+                    {
+                        var person = index < typed.Count ? typed[index] : new CeremonyPerson { Name = "", Role = preset.Roles[index] };
+                        if (index < preset.Roles.Count)
+                            person.Role = preset.Roles[index];
+                        AddParticipantRow(person);
+                    }
+
+                    _rosterPreset = preset.Id;
+                    presetNote.Text = preset.Label + ": " + preset.Summary + " Type each person's name, then save: the charter's quorum is set to " + preset.Quorum + ".";
+                };
+                presets.Children.Add(chip);
+            }
+
+            stack.Children.Add(presets);
+            stack.Children.Add(presetNote);
         }
 
         if (saved.Count > 0)
@@ -279,6 +321,9 @@ public partial class MainWindow
 
             errText.Text = "";
             _editingParticipants = false;
+            if (CeremonyOn && _rosterPreset is { } presetId)
+                LabQuorum.ApplyPreset(_project, presetId, DateTimeOffset.Now);
+            _rosterPreset = null;
             SaveProject();
             ShowSaved("Saved participants", "Ratification cards and ceremony sheets now pre-fill from this roster.");
             ShowStep(_stepIndex);
@@ -291,6 +336,7 @@ public partial class MainWindow
             cancelBtn.Click += (_, _) =>
             {
                 _editingParticipants = false;
+                _rosterPreset = null;
                 ShowStep(_stepIndex);
             };
             actions.Children.Add(cancelBtn);
@@ -301,6 +347,7 @@ public partial class MainWindow
 
     private Border StepRatificationCard(string moduleId, string stepTitle, bool required, StepRatification? current)
     {
+        // A witnessed ceremony seals through the Witness and seal dialog instead (MainWindow.SealDialog.cs).
         var stack = new StackPanel();
         var header = new WrapPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 0, 4) };
         header.Children.Add(new TextBlock
@@ -490,41 +537,6 @@ public partial class MainWindow
         return GuideCard(stack, "StepRatificationCard");
     }
 
-    private void AddRecordNote(PlannedModule planned)
-    {
-        _recordNote = null;
-        if (_project is null || planned.Module.Work is not ("record" or "script") || planned.Availability == ModuleAvailability.Waiting)
-            return;
-
-        var latest = JourneyPlanner.LatestProgress(_project, planned.Module.Id);
-        if (planned.Availability == ModuleAvailability.Recorded)
-        {
-            if (latest?.Note is not { Length: > 0 } saved)
-                return;
-            var shown = new TextBlock
-            {
-                Text = "Note for the record: " + saved,
-                TextWrapping = TextWrapping.Wrap,
-                Foreground = (Brush)FindResource("Muted"),
-                Margin = new Thickness(0, 0, 0, 8)
-            };
-            AutomationProperties.SetAutomationId(shown, "RecordNoteSaved");
-            JourneyHost.Children.Add(shown);
-            return;
-        }
-
-        JourneyHost.Children.Add(new TextBlock { Text = "Note for the record", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 2) });
-        var box = new TextBox
-        {
-            MaxLength = 400,
-            Margin = new Thickness(0, 0, 0, 8),
-            ToolTip = "Optional. Saved when you record this step. Foundry does not treat it as evidence."
-        };
-        AutomationProperties.SetAutomationId(box, "RecordNote");
-        _recordNote = box;
-        JourneyHost.Children.Add(box);
-    }
-
     private void AddCeremony(PlannedModule planned)
     {
         if (_project is null)
@@ -533,7 +545,7 @@ public partial class MainWindow
         if (kind is null)
             return;
 
-        var isLocked = planned.Availability == ModuleAvailability.Waiting;
+        var isLocked = planned.Availability is ModuleAvailability.Waiting or ModuleAvailability.InPlace;
         var existing = LabCeremony.For(_project, planned.Module.Id);
         var open = LabDesigner.Has(LabDesigner.KeyCeremony, _project) || existing is not null || _ceremonyOpen == planned.Module.Id || isLocked;
         if (!open)
@@ -608,7 +620,10 @@ public partial class MainWindow
         var caHeadingSuffix = allHierarchies.Count > 1 && caHierarchy is not null
             ? $" ({caHierarchy.FamilyTitle})"
             : "";
-        var labKsp = LabKeyStorage.CanonicalMode(LabKeyStorage.Choice(design));
+        var assigned = (LabCaChoices.HasProviders(design) || _project != null && CaPreflight.Applies(_project)) && caHierarchy != null
+            ? HardenedLab.ProviderFor(design, _project?.Hardened?.Design, new(caHierarchy.Family, kind == LabCeremony.IssuingSign ? CaTier.Issuing : CaTier.Root),
+                caHierarchy.KeyAlgorithm) : null;
+        var labKsp = assigned != null ? LabCaChoices.Mode(assigned) : LabKeyStorage.CanonicalMode(LabKeyStorage.Choice(design));
         var isMlDsaCa = caHierarchy is { IsMlDsa: true };
         var effectiveCaKsp = isMlDsaCa && labKsp == LabKeyStorage.QuasiHardware
             ? LabKeyStorage.Software
@@ -639,7 +654,7 @@ public partial class MainWindow
                 }
             });
         }
-        else if (labKsp == LabKeyStorage.Custom && LabKeyStorage.Name(design) is { Length: > 0 } customProvider)
+        else if ((assigned?.Name ?? (labKsp == LabKeyStorage.Custom ? LabKeyStorage.Name(design) : null)) is { Length: > 0 } customProvider)
         {
             kspHeaderRow.Children.Add(new Border
             {
@@ -648,7 +663,7 @@ public partial class MainWindow
                 Padding = new Thickness(8, 1.5, 8, 1.5),
                 Child = new TextBlock
                 {
-                    Text = "HSM KSP: " + customProvider,
+                    Text = (assigned?.Api.ToUpperInvariant() ?? "HSM KSP") + " · " + customProvider,
                     FontSize = 10.5,
                     FontWeight = FontWeights.SemiBold,
                     Foreground = TealInk
@@ -672,7 +687,7 @@ public partial class MainWindow
             _project.UpdatedAt = now;
             SaveProject();
             ShowStep(_stepIndex);
-        }, compact: true, readOnly: readOnly);
+        }, compact: true, readOnly: readOnly || assigned != null);
         stack.Children.Add(kspCardsHost);
 
         // Protection mode visual selector cards (with Simplicity vs Security strength, participants & hardware badges)
@@ -1140,6 +1155,98 @@ public partial class MainWindow
         AutomationProperties.SetAutomationId(transfersExpander, "CeremonyTransfersExpander");
         stack.Children.Add(transfersExpander);
 
+        // Physical security & custody controls (optional, lightweight, adapts to home labs through enterprise vaults)
+        var physWrap = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
+        physWrap.Children.Add(new TextBlock
+        {
+            Text = "Document physical storage, facility access controls, and custodian keyholder restrictions for offline CA operations. Optional for home or virtual labs; never record safe combinations or PINs.",
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = (Brush)FindResource("Muted"),
+            FontSize = 12,
+            Margin = new Thickness(0, 0, 0, 6)
+        });
+
+        var storageBox = new ComboBox
+        {
+            Margin = new Thickness(0, 2, 0, 6),
+            DisplayMemberPath = "Title",
+            SelectedValuePath = "Id",
+            ItemsSource = LabCeremony.StorageArrangements
+        };
+        var initialStorage = existing?.PhysicalSecurity?.StorageArrangement is { Length: > 0 } savedStorage
+            ? savedStorage
+            : LabCeremony.DefaultStorageForMode(initialMode);
+        storageBox.SelectedValue = initialStorage;
+        AutomationProperties.SetAutomationId(storageBox, "CeremonyStorageArrangement");
+        physWrap.Children.Add(LabeledControl("Storage arrangement", storageBox));
+
+        var storageRealityBox = new Border
+        {
+            Background = new SolidColorBrush(Color.FromRgb(0xF1, 0xF5, 0xF9)),
+            BorderBrush = Teal,
+            BorderThickness = new Thickness(3, 0, 0, 0),
+            Padding = new Thickness(8, 5, 8, 5),
+            Margin = new Thickness(0, 0, 0, 8)
+        };
+        var storageRealityText = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 11.5 };
+        storageRealityBox.Child = storageRealityText;
+        void UpdateStorageNote()
+        {
+            var sInfo = LabCeremony.StorageArrangementInfoOf(storageBox.SelectedValue as string);
+            storageRealityText.Text = sInfo.Summary + " " + sInfo.ProceduralVsEnforcedNote;
+        }
+        UpdateStorageNote();
+        physWrap.Children.Add(storageRealityBox);
+
+        physWrap.Children.Add(new TextBlock { Text = "Facility & room controls (optional)", Foreground = Brushes.Gray, FontSize = 12, Margin = new Thickness(0, 0, 0, 4) });
+        var facilityGrid = new UniformGrid { Columns = 2, Margin = new Thickness(0, 0, 0, 6) };
+        var existingControls = new HashSet<string>(existing?.PhysicalSecurity?.FacilityControls ?? [], StringComparer.OrdinalIgnoreCase);
+        var facilityCheckBoxes = new List<(string Id, CheckBox Box)>();
+        foreach (var opt in LabCeremony.FacilityControlOptions)
+        {
+            var cb = new CheckBox
+            {
+                Content = new TextBlock { Text = opt.Label, TextWrapping = TextWrapping.Wrap, FontSize = 12 },
+                IsChecked = existingControls.Contains(opt.Id),
+                ToolTip = opt.Hint,
+                Margin = new Thickness(0, 2, 10, 4)
+            };
+            AutomationProperties.SetAutomationId(cb, "CeremonyFacility-" + opt.Id);
+            facilityCheckBoxes.Add((opt.Id, cb));
+            facilityGrid.Children.Add(cb);
+        }
+        physWrap.Children.Add(facilityGrid);
+
+        var physGrid = new UniformGrid { Columns = 2 };
+        var physLocBox = new TextBox { Text = existing?.PhysicalSecurity?.PrimaryLocation ?? "", Margin = new Thickness(0, 2, 8, 6), ToolTip = "Example: Home lab safe, or HQ Vault Room B Safe 2" };
+        var physAccessBox = new TextBox { Text = existing?.PhysicalSecurity?.AccessRestrictions ?? "", Margin = new Thickness(0, 2, 0, 6), ToolTip = "Who holds physical keys/access (never type combinations or PINs)" };
+        AutomationProperties.SetAutomationId(physLocBox, "CeremonyPhysicalLocation");
+        AutomationProperties.SetAutomationId(physAccessBox, "CeremonyPhysicalAccess");
+        physGrid.Children.Add(LabeledControl("Primary storage location / safe", physLocBox));
+        physGrid.Children.Add(LabeledControl("Access restrictions & keyholders", physAccessBox));
+        physWrap.Children.Add(physGrid);
+
+        var physNotesBox = new TextBox
+        {
+            Text = existing?.PhysicalSecurity?.Notes ?? "",
+            AcceptsReturn = true,
+            MinHeight = 40,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 2, 0, 4)
+        };
+        AutomationProperties.SetAutomationId(physNotesBox, "CeremonyPhysicalNotes");
+        physWrap.Children.Add(LabeledControl("Physical custody notes / lab equivalence", physNotesBox));
+
+        var physExpander = new Expander
+        {
+            Header = "Physical security & custody controls",
+            IsExpanded = existing?.PhysicalSecurity is not null || initialMode is LabCeremony.ModeDualControl or LabCeremony.ModeSplitKnowledge or LabCeremony.ModeQuorum,
+            Margin = new Thickness(0, 0, 0, 8),
+            Content = physWrap
+        };
+        AutomationProperties.SetAutomationId(physExpander, "CeremonyPhysicalExpander");
+        stack.Children.Add(physExpander);
+
         // Recovery procedure & recovery exercise record
         var recoveryWrap = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
         var procHeader = new DockPanel { Margin = new Thickness(0, 0, 0, 2) };
@@ -1266,6 +1373,14 @@ public partial class MainWindow
                     SealsReplaced = exSealsBox.Text,
                     Outcome = exOutcomeBox.Text
                 },
+                PhysicalSecurity = new CeremonyPhysicalSecurity
+                {
+                    StorageArrangement = storageBox.SelectedValue as string,
+                    FacilityControls = facilityCheckBoxes.Where(item => item.Box.IsChecked == true).Select(item => item.Id).ToList(),
+                    PrimaryLocation = physLocBox.Text,
+                    AccessRestrictions = physAccessBox.Text,
+                    Notes = physNotesBox.Text
+                },
                 RecordedAt = DateTimeOffset.Now
             };
         }
@@ -1315,7 +1430,7 @@ public partial class MainWindow
                 }
             });
 
-            foreach (var advisory in LabCeremony.Advisories(Sheet(null), design))
+            foreach (var advisory in LabCeremony.Advisories(Sheet(null), design, _project))
             {
                 realityPanel.Children.Add(new Border
                 {
@@ -1338,6 +1453,12 @@ public partial class MainWindow
 
         modeBox.SelectionChanged += (_, _) => RefreshModeView(modeChanged: true);
         mechanismBox.SelectionChanged += (_, _) => RefreshModeView(modeChanged: false);
+        storageBox.SelectionChanged += (_, _) => { UpdateStorageNote(); RefreshModeView(modeChanged: false); };
+        foreach (var (_, cb) in facilityCheckBoxes)
+        {
+            cb.Checked += (_, _) => RefreshModeView(modeChanged: false);
+            cb.Unchecked += (_, _) => RefreshModeView(modeChanged: false);
+        }
         quorumMBox.TextChanged += (_, _) => RefreshModeView(modeChanged: false);
         quorumNBox.TextChanged += (_, _) => RefreshModeView(modeChanged: false);
         RefreshModeView(modeChanged: false);
@@ -1651,7 +1772,8 @@ public partial class MainWindow
         };
         DockPanel.SetDock(actionLabel, Dock.Right);
 
-        var headerDock = new DockPanel();
+        // RailButton draws no padding of its own.
+        var headerDock = new DockPanel { Margin = new Thickness(12, 7, 12, 7) };
         headerDock.Children.Add(actionLabel);
 
         var titleWrap = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -1681,7 +1803,7 @@ public partial class MainWindow
             Style = (Style)FindResource("RailButton"),
             Background = Brushes.Transparent,
             BorderThickness = new Thickness(0),
-            Padding = new Thickness(12, 9, 12, 9),
+            Padding = new Thickness(0),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Cursor = System.Windows.Input.Cursors.Hand,
@@ -1772,8 +1894,8 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// Visual selectable cards for the 3 CA private key protection models (Pure Software, Quasi-Hardware /
-    /// Hardware-Protected in Memory, and Pure Hardware FIPS 140-3 HSM), showing Simplicity vs. Exfiltration Resistance
+    /// Visual selectable cards for the 3 CA private key protection models (software, software-then-hardware /
+    /// Hardware-Protected in Memory, and hardware FIPS 140-3 HSM), showing Simplicity vs. Exfiltration Resistance
     /// dot meters, hardware needs, PQC (ML-DSA) notes, and Online CA posture impact.
     /// </summary>
     private (FrameworkElement Host, Action<string> SyncSelection) BuildKeyProtectionModeCards(
@@ -1979,14 +2101,32 @@ public partial class MainWindow
         return panel;
     }
 
+    /// <summary>Shown until the lab has a working chain: how far each part is. A score would only say it is not finished.</summary>
+    private Border ReportProgress(LabScorecardResult scorecard)
+    {
+        var stack = new StackPanel();
+        stack.Children.Add(new TextBlock { Text = "This lab so far", FontSize = 17, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
+        foreach (var part in scorecard.Parts)
+        {
+            var line = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 4) };
+            line.Inlines.Add(new System.Windows.Documents.Run(part.Title) { FontWeight = FontWeights.SemiBold });
+            line.Inlines.Add(new System.Windows.Documents.Run(part.Reached ? " · reached" : " · " + (part.Recorded + part.InPlace) + " of " + part.Steps.Count + " steps") { Foreground = part.Reached ? TealInk : (Brush)FindResource("Muted") });
+            stack.Children.Add(line);
+        }
+
+        stack.Children.Add(Muted(LabScorecard.NotComparedYet));
+        return GuideCard(stack, "ReportProgress");
+    }
+
     private void RenderReportDashboard(IReadOnlyList<PlannedModule> plan)
     {
         ReportDashboardHost.Children.Clear();
         if (_project is null)
             return;
 
-        var scorecard = LabScorecard.Evaluate(_project, plan);
-        var runbook = LabRunbook.Build(_project, plan, _workspace.ContentRoot);
+        var generatedAt = DateTimeOffset.UtcNow;
+        var scorecard = LabScorecard.Evaluate(_project, plan, generatedAt);
+        var runbook = LabRunbook.Build(_project, plan, _workspace.ContentRoot, generatedAt);
         var muted = (Brush)FindResource("Muted");
         var lineBrush = (Brush)FindResource("Line");
 
@@ -2147,37 +2287,31 @@ public partial class MainWindow
         rightStack.Children.Add(pillarsGrid);
         Grid.SetColumn(rightStack, 1);
         heroGrid.Children.Add(rightStack);
-        ReportDashboardHost.Children.Add(GuideCard(heroGrid, "ReportScorecardHero"));
+        if (scorecard.Hardened != null)
+            ReportDashboardHost.Children.Add(PolicyPanel(scorecard.Hardened, _project));
+        var effective = new StackPanel();
+        foreach (var ca in CaState.All(_project, generatedAt))
+            effective.Children.Add(Muted(ca.Summary, 13));
+        ReportDashboardHost.Children.Add(new Expander { Header = "Effective CA configuration", Content = effective });
+        ReportDashboardHost.Children.Add(scorecard.Comparable ? GuideCard(heroGrid, "ReportScorecardHero") : ReportProgress(scorecard));
 
-        // 2. What your lab is missing / Consider next time
+        // 2. What is left in this lab, then what a production PKI would add, folded
         var recStack = new StackPanel();
-        recStack.Children.Add(new TextBlock
+        void Suggestions(string title, string id, IReadOnlyList<ScoreItem> items, bool open)
         {
-            Text = scorecard.NextTimeRecommendations.Count == 0
-                ? "All scored PKI posture controls are strong"
-                : "What your lab is missing — consider next time (" + scorecard.NextTimeRecommendations.Count + ")",
-            FontSize = 14.5,
-            FontWeight = FontWeights.SemiBold,
-            Margin = new Thickness(0, 0, 0, 6)
-        });
-        if (scorecard.NextTimeRecommendations.Count == 0)
-        {
-            recStack.Children.Add(new TextBlock
+            if (items.Count == 0)
+                return;
+            var list = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
+            var expander = new Expander { Header = new TextBlock { Text = title + " · " + items.Count, FontSize = 14.5, FontWeight = FontWeights.SemiBold }, Content = list, IsExpanded = open, Margin = new Thickness(0, 0, 0, 6) };
+            AutomationProperties.SetAutomationId(expander, id);
+            AutomationProperties.SetName(expander, title + ", " + items.Count);
+            recStack.Children.Add(expander);
+            foreach (var rec in items)
             {
-                Text = "Every scored posture control across hierarchy isolation, cryptography, revocation, hardening, governance, and verification is met.",
-                Foreground = muted,
-                TextWrapping = TextWrapping.Wrap
-            });
-        }
-        else
-        {
-            foreach (var rec in scorecard.NextTimeRecommendations)
-            {
-                var isGap = rec.Status == ScoreStatus.Gap;
                 var row = new Border
                 {
-                    Background = new SolidColorBrush(isGap ? Color.FromRgb(0xFE, 0xF2, 0xF2) : Color.FromRgb(0xFF, 0xFB, 0xEB)),
-                    BorderBrush = new SolidColorBrush(isGap ? Color.FromRgb(0xFE, 0xCA, 0xCA) : Color.FromRgb(0xFD, 0xE6, 0x8A)),
+                    Background = new SolidColorBrush(Color.FromRgb(0xF8, 0xFA, 0xFC)),
+                    BorderBrush = lineBrush,
                     BorderThickness = new Thickness(1),
                     CornerRadius = new CornerRadius(8),
                     Padding = new Thickness(10, 7, 10, 7),
@@ -2195,10 +2329,10 @@ public partial class MainWindow
                 };
                 pill.Child = new TextBlock
                 {
-                    Text = "+" + (rec.Max - rec.Earned) + " pts · " + rec.Category,
+                    Text = "+" + (rec.Max - rec.Earned) + " points · " + rec.Category,
                     FontSize = 11,
                     FontWeight = FontWeights.SemiBold,
-                    Foreground = new SolidColorBrush(isGap ? Color.FromRgb(0x99, 0x1B, 0x1B) : Color.FromRgb(0x92, 0x40, 0x0E))
+                    Foreground = muted
                 };
                 DockPanel.SetDock(pill, Dock.Right);
                 top.Children.Add(pill);
@@ -2213,9 +2347,15 @@ public partial class MainWindow
                     Margin = new Thickness(0, 3, 0, 0)
                 });
                 row.Child = rowStack;
-                recStack.Children.Add(row);
+                list.Children.Add(row);
             }
         }
+
+        Suggestions("Still to do in this lab", "ReportStillToDo", scorecard.StillToDo, true);
+        if (scorecard.Comparable)
+            Suggestions(LabScorecard.ProductionHeading, "ReportForProduction", scorecard.ForProduction, LabGoals.Of(DesignAnswers.Latest(_project.Answers)) == LabGoals.Production);
+        if (recStack.Children.Count == 0)
+            recStack.Children.Add(Muted("Every step is recorded, and every scored control is met."));
 
         ReportDashboardHost.Children.Add(GuideCard(recStack, "ReportRecommendationsCard"));
 
@@ -2230,10 +2370,10 @@ public partial class MainWindow
         });
         var bundleLines = new[]
         {
-            ("report.html", "Interactive offline HTML report with PKI Security Posture gauge, Scorecard breakdown, Sequential As-Built Guide, Inventory, Template Matrix, Scripts Manifest, Journal, Evidence, and Ceremonies."),
+            ("report.html", "Interactive offline HTML report with PKI Security Posture gauge, Scorecard breakdown, Sequential As-Built Guide, Inventory, Template Matrix, Scripts Manifest and reviewed evidence references."),
             ("report.md & RUNBOOK.md", "Complete Markdown lab report plus standalone step-by-step As-Built Guide in exact execution sequence (" + runbook.Steps.Count + " steps)."),
             ("scripts/ (" + runbook.Scripts.Count + " scripts + SHA256SUMS.txt)", "Every PowerShell script required by this design in numbered sequence (even if not manually downloaded in individual steps)" + (runbook.TargetJson is not null ? ", plus lab-directory.target.json." : ".")),
-            ("artifacts/ & project.json", "Saved lab file, imported server readiness/directory JSON observations, and printable ceremony forms. Private keys and password files are strictly excluded.")
+            ("Reviewed references", "Lab files, imported observations, raw logs and ceremony forms stay local. Notes stay local unless you include them when you export.")
         };
         foreach (var (itemName, itemDesc) in bundleLines)
         {
@@ -2275,7 +2415,7 @@ public partial class MainWindow
             var row = new DockPanel { Margin = new Thickness(0, 1, 0, 3) };
             var rightBadge = new TextBlock
             {
-                Text = isDone ? "✓ Recorded" : step.Availability.ToString(),
+                Text = isDone ? "✓ Recorded" : step.Availability == ModuleAvailability.InPlace ? LabInPlace.Label : step.Availability.ToString(),
                 FontSize = 11.5,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = isDone ? TealInk : muted,
@@ -2294,6 +2434,7 @@ public partial class MainWindow
         }
 
         ReportDashboardHost.Children.Add(GuideCard(guideStack, "ReportRunbookOverview"));
+        AddProductionOffer();
     }
 
     private void SaveHtml_Click(object sender, RoutedEventArgs e)
@@ -2317,29 +2458,39 @@ public partial class MainWindow
     {
         if (_project is null || string.IsNullOrEmpty(_projectPath))
             return;
-        var now = DateTimeOffset.Now;
-        var plan = JourneyPlanner.Plan(_workspace.Journeys, _project);
-        var html = BuildRecordHtml(now, plan);
-        if (html is null)
-            return;
-        var scorecard = LabScorecard.Evaluate(_project, plan);
-        var runbook = LabRunbook.Build(_project, plan, _workspace.ContentRoot);
-        var markdown = ReportWriter.Write(_project, _workspace.Citations, now, plan);
-        var runbookMd = LabRunbook.WriteMarkdown(_project, runbook, scorecard, now);
-
         var dialog = new SaveFileDialog
         {
             Filter = "Report bundle (*.zip)|*.zip",
             FileName = _project.Name + " - report.zip",
-            Title = "Export lab report & complete artifact bundle"
+            Title = "Export lab report and generated scripts"
         };
         if (dialog.ShowDialog(this) != true)
             return;
-        var leftOut = LabRecordPackage.Export(_projectPath, dialog.FileName, html, markdown, runbook, runbookMd, _workspace.ContentRoot);
+        var plan = JourneyPlanner.Plan(_workspace.Journeys, _project);
+        var templatePath = Path.Combine(AppContext.BaseDirectory, "Report", "LabRecord.html");
+        if (!File.Exists(templatePath))
+        {
+            StatusText.Text = "The lab record template is missing from this build.";
+            return;
+        }
+        var template = File.ReadAllText(templatePath);
+        var runbook = LabRunbook.Build(_project, plan, _workspace.ContentRoot);
+        if (AskExportNotes() is not { } includeNotes)
+            return;
+        IReadOnlyList<string> leftOut;
+        try
+        {
+            leftOut = LabRecordPackage.Export(_projectPath, dialog.FileName, template, _workspace.Journeys, _workspace.Citations, _workspace.ContentRoot, runbook, includeNotes);
+        }
+        catch (InvalidOperationException error)
+        {
+            StatusText.Text = error.Message;
+            return;
+        }
         var scriptCount = runbook.Scripts.Count;
         StatusText.Text = leftOut.Count == 0
             ? "Exported report bundle (" + scriptCount + " scripts, HTML, Markdown, Runbook) to " + dialog.FileName
-            : "Exported report bundle (" + scriptCount + " scripts) to " + dialog.FileName + ". Left out: " + string.Join(", ", leftOut);
+            : "Exported report bundle (" + scriptCount + " scripts) to " + dialog.FileName + ". Local files omitted: " + leftOut.Count;
         ShowSaved("Exported lab report", scriptCount + " scripts + HTML report + sequential Runbook bundled into " + Path.GetFileName(dialog.FileName) + ".");
     }
 
@@ -2357,6 +2508,6 @@ public partial class MainWindow
         if (existingPlan is null)
             RefreshReport();
         var plan = existingPlan ?? JourneyPlanner.Plan(_workspace.Journeys, _project);
-        return LabRecordHtml.Write(File.ReadAllText(templatePath), _project, _workspace.Citations, timestamp ?? DateTimeOffset.Now, plan, _workspace.ContentRoot);
+        return LabRecordHtml.Write(File.ReadAllText(templatePath), _project, _workspace.Citations, timestamp ?? DateTimeOffset.Now, plan, _workspace.ContentRoot, ReportHasNotes);
     }
 }

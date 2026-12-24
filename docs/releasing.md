@@ -2,13 +2,16 @@
 
 Releases are started by hand. A maintainer runs the Release workflow from the Actions tab; GitHub Actions builds, signs with [Azure Artifact Signing](https://learn.microsoft.com/azure/artifact-signing/), checks, and creates a draft release that the maintainer publishes. Merging to `main` never builds or signs a release, and nobody signs on a workstation.
 
+## Hardened validation gate
+
+Review the [combination matrix](hardened-validation.md) before describing any hardware or client path as tested. Include outstanding combinations in the release notes. Keep operator evidence outside the distributable. Run the Release build and domain suite. Include the [CA regression checks](development.md#ca-regression-checks) for the candidate revision. Record the simulated signing results and the targeted desktop checks separately from the full walkthrough and any live deployments.
+
 ## What a release contains
 
-- `PkiFoundryAdcs-<version>-win-x64.zip`: the app, its catalogs, and every script under `discovery/` and `build/`. The exe, the DLLs, and every `.ps1` carry an Authenticode signature with an RFC 3161 timestamp.
-- `SHA256SUMS.txt`: the zip's SHA-256.
-- A build-provenance attestation that ties the zip to the workflow run and commit that built it.
+- `PkiFoundryAdcs-<version>-Setup.exe` for managed installation and `PkiFoundryAdcs-<version>-Portable.zip` for manual extraction. Both include the same self-contained win-x64 publish.
+- `SHA256SUMS.txt` and a GitHub build-provenance attestation covering both downloads.
 
-The app is framework-dependent. It needs the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) (x64).
+The workflow stages only application resources. It signs the scripts first and embeds their final hashes and the other resource hashes into the desktop assembly. It signs only Foundry binaries, keeping the Microsoft runtime files intact. Inno Setup emits an unsigned uninstaller stub on its first pass. Azure signs an executable copy and the second compiler pass embeds it. Azure then signs Setup. Verify timestamps, the public trust certificate subject **Patience0 LLC** and the [installation checklist](installation.md#release-validation) before publishing. Use the SDK with the current .NET security patch and republish when servicing the bundled runtime.
 
 ## Repository model
 
@@ -51,32 +54,37 @@ Patience0 develops PKI Foundry in a private repository. This public repository, 
 2. Add a `## [<version>] - <date>` section to `CHANGELOG.md`. It becomes the release notes.
 3. Run the domain tests and the UI check locally (see [development.md](development.md)).
 4. Get the release commit onto `main`: merge its snapshot pull request.
-5. On GitHub, open **Actions**, choose **Release**, then **Run workflow**. Leave the branch on `main` and type the version, such as `0.27.0`. From a terminal, the same thing is:
+5. On GitHub, open **Actions**, choose **Release**, then **Run workflow**. Leave the branch on `main` and type the version, such as `0.28.0`. From a terminal, the same thing is:
 
    ```powershell
    gh workflow run release.yml --ref main -f version=<version>
    ```
 
 6. Approve the `release` environment when the run asks. The workflow checks that the version matches `Directory.Build.props`, that the changelog has its section, and that no tag or release with that version exists. Then it builds, tests, publishes, signs, verifies every signature, and creates a **draft** release.
-7. Download the draft's zip and check it (see below). Then publish the release. Publishing creates the tag `v<version>` on the commit that was built. To start over, delete the draft and run the workflow again.
-
-If the signing step reports that a `.ps1` file was not signed, sign the scripts in a separate step with the `ArtifactSigning` PowerShell module before the verify step. The verify step fails the release if any exe, DLL, or script is unsigned.
+7. Download both draft packages, verify them and complete the installation checklist. Then publish the release. Publishing creates the tag `v<version>` on the commit that was built. To start over, delete the draft and run the workflow again.
 
 ## Checking a download
 
-Anyone can check a release before running it:
+Save the two packages and the checksum file in a clean folder. Use the actual version in these examples. Check the hashes against the release and confirm the publisher. GitHub CLI verification requires access to GitHub and can be done before transfer into an isolated environment.
 
-```powershell
-# The hash matches SHA256SUMS.txt
-Get-FileHash .\PkiFoundryAdcs-<version>-win-x64.zip -Algorithm SHA256
+~~~powershell
+$version = '0.28.0'
+$setup = "PkiFoundryAdcs-$version-Setup.exe"
+$zip = "PkiFoundryAdcs-$version-Portable.zip"
+Get-Content SHA256SUMS.txt
+Get-FileHash $setup,$zip -Algorithm SHA256
+Get-AuthenticodeSignature $setup | Format-List Status,SignerCertificate,TimeStamperCertificate
+gh attestation verify $setup --repo patience0io/pkifoundry-adcs
+gh attestation verify $zip --repo patience0io/pkifoundry-adcs
+~~~
 
-# The zip was built by this repository's release workflow (GitHub CLI)
-gh attestation verify .\PkiFoundryAdcs-<version>-win-x64.zip --repo patience0io/pkifoundry-adcs
+Check the Foundry executable, both Foundry DLLs and PowerShell scripts after extraction. Microsoft runtime files retain their original signatures. Run the following from the extracted folder.
 
-# After extracting: every binary and script is signed
-Get-ChildItem -Recurse -Include *.exe, *.dll, *.ps1 | Get-AuthenticodeSignature | Where-Object Status -ne Valid
-```
-
-The last command prints nothing when every file is signed. The signer is the identity validated for Patience0 LLC.
+~~~powershell
+Get-ChildItem -Recurse -Include PkiFoundryAdcs.exe,PkiFoundryAdcs*.dll,*.ps1 |
+    Get-AuthenticodeSignature | Where-Object Status -ne Valid
+$check = Start-Process .\PkiFoundryAdcs.exe -ArgumentList '--verify-package' -Wait -PassThru
+if ($check.ExitCode) { throw "Package verification failed" }
+~~~
 
 Signing a script does not change what it does. Read it before you run it.

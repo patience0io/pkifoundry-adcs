@@ -18,6 +18,9 @@ public sealed class StepRatification
 
     public string? Note { get; set; }
 
+    /// <summary>In a ceremony with a charter quorum: everyone present when the step was witnessed, in roster order.</summary>
+    public List<string> Present { get; set; } = [];
+
     /// <summary>True when ratified in explicit solo lab drill mode (same person performing and self-attesting for learning only).</summary>
     public bool SoloDrill { get; set; }
 
@@ -101,7 +104,10 @@ public static class LabRatification
     public static (string Operator, string Witness, string Role) SuggestedSigners(LabProject project)
     {
         var lastRatification = project.StepRatifications.LastOrDefault();
-        if (lastRatification is not null)
+        if (lastRatification is not null
+            && (!LabQuorum.IsSet(project)
+                || (LabQuorum.Person(project, lastRatification.OperatorName)?.Role == LabCeremony.RoleOperator
+                    && LabQuorum.IsIndependent(LabQuorum.Person(project, lastRatification.WitnessName)?.Role))))
             return (lastRatification.OperatorName, lastRatification.WitnessName, lastRatification.WitnessRole);
 
         if (project.Participants.Count > 0)
@@ -109,8 +115,9 @@ public static class LabRatification
             var op = project.Participants.FirstOrDefault(p => string.Equals(p.Role, LabCeremony.RoleOperator, StringComparison.OrdinalIgnoreCase))?.Name
                 ?? project.Participants.First().Name;
             var wit = project.Participants.FirstOrDefault(p =>
-                    !string.Equals(p.Name, op, StringComparison.OrdinalIgnoreCase)
-                    && p.Role is LabCeremony.RoleWitness or LabCeremony.RoleAuditor or LabCeremony.RoleSecurityOfficer or LabCeremony.RoleCustodian)
+                    !string.Equals(p.Name, op, StringComparison.OrdinalIgnoreCase) && LabQuorum.IsIndependent(p.Role))
+                ?? project.Participants.FirstOrDefault(p =>
+                    !string.Equals(p.Name, op, StringComparison.OrdinalIgnoreCase) && p.Role == LabCeremony.RoleCustodian)
                 ?? project.Participants.FirstOrDefault(p => !string.Equals(p.Name, op, StringComparison.OrdinalIgnoreCase))
                 ?? (project.AllowSoloRatificationDrill ? project.Participants.First() : null);
             var role = wit is not null && WitnessRoles.Any(r => r.Id == wit.Role) ? wit.Role : LabCeremony.RoleWitness;
@@ -150,7 +157,9 @@ public static class LabRatification
             if (LabCeremony.LooksLikeSecretMaterial(name) || (affiliation is not null && LabCeremony.LooksLikeSecretMaterial(affiliation)))
                 errors.Add("Participant fields cannot contain passwords, secrets, or private key material.");
             var role = LabCeremony.Roles.Contains(person.Role) ? person.Role : LabCeremony.RoleWitness;
-            cleaned.Add(new CeremonyPerson { Name = name, Role = role, Affiliation = affiliation });
+            // A participant keeps the signing key they created, under the same name.
+            var key = project.Participants.FirstOrDefault(item => string.Equals(item.Name, name, StringComparison.OrdinalIgnoreCase))?.SigningCertificate;
+            cleaned.Add(new CeremonyPerson { Name = name, Role = role, Affiliation = affiliation, SigningCertificate = key });
         }
 
         if (errors.Count > 0)
@@ -172,7 +181,8 @@ public static class LabRatification
         bool witnessConfirmed,
         string? note,
         DateTimeOffset now,
-        bool? allowSoloDrill = null)
+        bool? allowSoloDrill = null,
+        IEnumerable<string>? present = null)
     {
         var errors = new List<string>();
         var op = (operatorName ?? "").Trim();
@@ -201,7 +211,11 @@ public static class LabRatification
         if (errors.Count > 0)
             return errors;
 
-        var role = WitnessRoles.Any(r => r.Id == witnessRole) ? witnessRole! : LabCeremony.RoleWitness;
+        // Under the charter's quorum the witness's role is the one the roster gives them.
+        var rosterRole = LabQuorum.IsSet(project) ? LabQuorum.Person(project, wit)?.Role : null;
+        var role = rosterRole is not null && WitnessRoles.Any(r => r.Id == rosterRole)
+            ? rosterRole
+            : WitnessRoles.Any(r => r.Id == witnessRole) ? witnessRole! : LabCeremony.RoleWitness;
         project.StepRatifications.RemoveAll(item => item.ModuleId == moduleId);
         project.StepRatifications.Add(new StepRatification
         {
@@ -211,6 +225,7 @@ public static class LabRatification
             WitnessRole = role,
             Note = cleanNote,
             SoloDrill = samePerson && soloAllowed,
+            Present = LabQuorum.IsSet(project) ? LabQuorum.PresentNames(project, op, wit, present) : [],
             RatifiedAt = now
         });
         project.UpdatedAt = now;

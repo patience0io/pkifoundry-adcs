@@ -10,23 +10,23 @@ smart card and a PIN without a card reader.
    Enable-VMTPM -VMName LAB-CL01
 
    The VM lines PKI Foundry for AD CS shows already do this for the machines that run this script.
-2. Save this file in D:\PkiFoundry on that computer, after it is joined to the lab domain and the
+2. Save this file in C:\PkiFoundry on that computer, after it is joined to the lab domain and the
    lab templates are published. Compare the file hash with the one PKI Foundry for AD CS shows:
 
-   Get-FileHash D:\PkiFoundry\New-LabVirtualSmartCard.ps1 -Algorithm SHA256
+   Get-FileHash C:\PkiFoundry\New-LabVirtualSmartCard.ps1 -Algorithm SHA256
 
 3. In an elevated Windows PowerShell session, create the card. You type the PIN twice; it is not stored:
 
-   Set-Location D:\PkiFoundry
-   .\New-LabVirtualSmartCard.ps1 -Lab -Create -CardName "P0 Lab - Virtual Smart Card"
+   Set-Location C:\PkiFoundry
+   .\New-LabVirtualSmartCard.ps1 -Lab -Create -CardName "Lab - Virtual Smart Card"
 
    The PIN needs at least eight characters.
 
 4. Sign in as the test user, open Windows PowerShell normally (not elevated), and enroll. Windows asks
    for the card PIN:
 
-   Set-Location D:\PkiFoundry
-   .\New-LabVirtualSmartCard.ps1 -Lab -Enroll -TemplateName "P0 Lab - Smartcard Logon"
+   Set-Location C:\PkiFoundry
+   .\New-LabVirtualSmartCard.ps1 -Lab -Enroll -TemplateName "Lab - Smartcard Logon"
 
 5. Sign out. On the sign-in screen choose the smart card, type the PIN, then run klist to see the
    Kerberos tickets that sign-in got. Remove the card later with -Remove.

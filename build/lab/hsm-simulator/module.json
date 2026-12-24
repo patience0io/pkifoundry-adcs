@@ -1,0 +1,19 @@
+{
+  "id": "lab-hsm-simulator",
+  "version": "1",
+  "title": "Enterprise HSM simulator",
+  "purpose": "Install Utimaco's SecurityServer simulator on LAB-HSM01 (and on each offline CA), connect each RSA and ECDSA CA's Utimaco CryptoServer Key Storage Provider to it before the CA install, and, with ML-DSA, make an ML-DSA key in the Quantum Protect simulator over PKCS#11. The app does not download Utimaco software or run these scripts.",
+  "audience": "lab",
+  "readOnly": false,
+  "installsRoles": false,
+  "createsForest": false,
+  "installsAdcs": false,
+  "runOn": "LAB-HSM01 and each offline CA (Install-LabHsmSimulator.ps1), then each RSA or ECDSA CA before its install (Connect-LabCaToHsm.ps1), elevated. Test-LabHsmMlDsa.ps1 on LAB-HSM01.",
+  "doesNot": [
+    "Run unless the engineer passes -Lab",
+    "Download Utimaco software or install it without a matching SHA-256",
+    "Store a password or an HSM PIN",
+    "Put an ML-DSA CA key in the HSM: Utimaco's key storage provider holds RSA and ECDSA keys only",
+    "Restart the computer"
+  ]
+}

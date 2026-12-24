@@ -79,7 +79,6 @@ public partial class MainWindow : Window
     private static readonly SolidColorBrush PendingFill = Freeze("#E2E8F0");
     private static readonly SolidColorBrush PendingInk = Freeze("#64748B");
     private static readonly SolidColorBrush LineDone = Freeze("#99C5C3");
-    private static readonly SolidColorBrush LinePending = Freeze("#E2E8F0");
     private static readonly SolidColorBrush CommandFill = Freeze("#F4F7F8");
     private static readonly SolidColorBrush CommandLine = Freeze("#D8DEE6");
     private static readonly SolidColorBrush StepBadge = Freeze("#E6F1F0");
@@ -104,13 +103,13 @@ public partial class MainWindow : Window
 
     private sealed record WalkStep(string Id, string Title, string Section, string? ModuleId)
     {
-        /// <summary>The rail group the step is in: the foundation, a hierarchy, finish and test, or the report.</summary>
+        /// <summary>The rail group the step is in: the foundation, a hierarchy, operations, hardening, use cases, or the report.</summary>
         public string Group { get; init; } = LabStepGroups.Foundation;
 
-        /// <summary>The step's title in the rail, where there is room for more than the short title.</summary>
+        /// <summary>An extra hierarchy's step under its own heading in the rail, such as "Root CA". Null for every other step.</summary>
         public string? RailTitle { get; init; }
 
-        /// <summary>Design, build, test or document. Finish and test lists its lab-wide steps before its tests.</summary>
+        /// <summary>Design, build, test or document. A group lists its lab-wide steps before its tests.</summary>
         public string Phase { get; init; } = JourneyPlanner.PhaseBuild;
     }
 
@@ -119,6 +118,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         StartScroller.SizeChanged += (_, _) => ArrangeDiscovery();
         StartScroller.SizeChanged += (_, _) => ArrangeHome();
+        StartPanel.SizeChanged += (_, _) => FitPlan();
         UseCaseHost.SizeChanged += (_, _) => FitAdviceCard();
         DiscoverLayout.SizeChanged += (_, _) => ArrangeDiscovery();
         LoadScale();
@@ -142,7 +142,11 @@ public partial class MainWindow : Window
 
         // The inventory pane opens on a wide window and stays closed on a laptop, until the person chooses.
         if (Content is FrameworkElement root)
-            root.SizeChanged += (_, _) => FitSidePane();
+            root.SizeChanged += (_, _) =>
+            {
+                FitSidePane();
+                FitNotes();
+            };
 
         RefreshProjectList();
         if (FirstLaunchAcknowledgment.IsRecorded(FirstLaunchAcknowledgment.StateDirectory()))
@@ -227,7 +231,6 @@ public partial class MainWindow : Window
         ShowStartPage(LabsPanel, header: true);
         _nameIsDefault = true;
         _pendingDesign = null;
-        _scenarioShown = null;
         RenderStartDesigner();
         UpdateOpenLabsButton();
     }
@@ -241,14 +244,7 @@ public partial class MainWindow : Window
         RefreshProjectList();
     }
 
-    /// <summary>Back from naming: to the ready-made lab it came from, or to the designer.</summary>
-    private void StartBack_Click(object sender, RoutedEventArgs e)
-    {
-        if (_scenarioShown is { } scenario)
-            ShowScenario(scenario);
-        else
-            ShowLabs();
-    }
+    private void StartBack_Click(object sender, RoutedEventArgs e) => ShowLabs();
 
     private void ProjectName_Changed(object sender, TextChangedEventArgs e)
     {
@@ -267,9 +263,7 @@ public partial class MainWindow : Window
         _projectItems.Clear();
         var directory = ProjectStore.DefaultDirectory();
         var now = DateTimeOffset.Now;
-        // Projects saved the older way, as <id>.json beside a shared artifacts folder, move into a folder of their own.
-        var moveProblems = ProjectStore.MoveIntoFolders(directory, now);
-        StartError.Text = string.Join(" ", moveProblems);
+        StartError.Text = "";
         if (Directory.Exists(directory))
         {
             var files = Directory.EnumerateDirectories(directory)
@@ -295,6 +289,7 @@ public partial class MainWindow : Window
                     _projectItems.Add(new ProjectListItem
                     {
                         Title = project.Name,
+                        VmwareMacBlock = project.VmwareMacBlock,
                         Path = file,
                         CanOpen = true,
                         UpdatedAt = project.UpdatedAt,
@@ -573,6 +568,7 @@ public partial class MainWindow : Window
             AddFact(label, value);
         AddFact("Created", overview.CreatedAt.ToLocalTime().ToString("f", System.Globalization.CultureInfo.CurrentCulture));
         AddFact("Last saved", overview.UpdatedAt.ToLocalTime().ToString("f", System.Globalization.CultureInfo.CurrentCulture) + " (" + ProjectOverviews.When(overview.UpdatedAt, now) + ")");
+        if (overview.CreatedWith != null) AddFact("Created with", "PKI Foundry for AD CS " + overview.CreatedWith);
         AddFact("Saved with", overview.SavedWith is null ? "an earlier version" : "PKI Foundry for AD CS " + overview.SavedWith);
         AddFact("File", item.Path);
 
@@ -680,20 +676,59 @@ public partial class MainWindow : Window
     private void Create_Click(object sender, RoutedEventArgs e)
     {
         StartError.Text = "";
-        LabProject project;
-        try
+        if (string.IsNullOrWhiteSpace(ProjectNameBox.Text))
         {
-            project = ProjectStore.Create(ProjectNameBox.Text, DateTimeOffset.Now);
-        }
-        catch (ArgumentException ex)
-        {
-            StartError.Text = ex.Message;
+            StartError.Text = "A lab name is required.";
             return;
         }
 
-        var path = ProjectStore.NewProjectPath(project);
-        ProjectStore.Save(path, project, DateTimeOffset.Now);
-        OpenProject(project, path);
+        void CommitCreate()
+        {
+            LabProject project;
+            try
+            {
+                project = ProjectStore.Create(ProjectNameBox.Text, DateTimeOffset.Now,
+                    _projectItems.Select(item => item.VmwareMacBlock).OfType<int>());
+            }
+            catch (ArgumentException ex)
+            {
+                StartError.Text = ex.Message;
+                return;
+            }
+
+            if (_designerReadinessResponses.Count > 0)
+            {
+                foreach (var pair in _designerReadinessResponses)
+                    project.ReadinessResponses[pair.Key] = pair.Value;
+            }
+
+            TakeDesignNotes(project);
+            var path = ProjectStore.NewProjectPath(project);
+            ProjectStore.Save(path, project, DateTimeOffset.Now);
+            OpenProject(project, path);
+        }
+
+        // Surface the contextual readiness modal right when Create lab is clicked (after preset or custom choices),
+        // only when the selected configuration has significant prerequisites (basic labs stay friction-free).
+        if (_pendingDesign is not null)
+        {
+            var readiness = LabReadiness.Evaluate(_pendingDesign, LabInventory.Plan(_pendingDesign, design: KeysFor(_pendingDesign, true)), responses: _designerReadinessResponses);
+            if (readiness.IsSignificant)
+            {
+                ShowLabReadinessDialog(
+                    _pendingDesign,
+                    onProceed: CommitCreate,
+                    onCustomize: () =>
+                    {
+                        _startDesign = new Dictionary<string, string>(_pendingDesign, StringComparer.Ordinal);
+                        _customizeOpen = false;
+                        ShowLabs();
+                    });
+                return;
+            }
+        }
+
+        CommitCreate();
     }
 
     private void Open_Click(object sender, RoutedEventArgs e)
@@ -747,15 +782,21 @@ public partial class MainWindow : Window
         // the project that was open before: without this, its answers would fill the new project's design page.
         QuestionsHost.Children.Clear();
         _designDraft = null;
+        _draftKeys = null;
         _sectionErrors.Clear();
         _projectPath = path;
         // A lab saved before the designer gets the answers the designer reads, keeping what it built.
         var filled = LabDesigner.Migrate(project, _workspace.Catalog, DateTimeOffset.Now);
+        // A lab in progress keeps its folder and disks before the defaults below are read again.
+        filled |= LabWorkspace.KeepExisting(project, DateTimeOffset.Now);
         // A lab design that is not recorded yet starts from the lab defaults, such as Windows Server 2025 and ML-DSA.
         filled |= DesignDefaults.Apply(project, _workspace.Catalog, DateTimeOffset.Now);
         if (_pendingDesign is { } design)
         {
             ApplyStartingDesign(project, design);
+            if (KeysFor(design, true) is { } keys)
+                HardenedLab.Apply(project, _workspace.Journeys, keys, DateTimeOffset.Now);
+            _startingKeys = null;
             _pendingDesign = null;
             _startDesign = null;
             // The next new lab starts folded again, from no use cases.
@@ -763,8 +804,7 @@ public partial class MainWindow : Window
             _useCases.Clear();
             filled = true;
         }
-        // A project that built VMs before the host setup was kept: its templates count as read-only.
-        if (LabHost.InferPrepared(project, DateTimeOffset.Now) | filled)
+        if (filled)
             ProjectStore.Save(path, project, DateTimeOffset.Now);
         StartError.Text = "";
         ShellBar.Visibility = Visibility.Visible;
@@ -781,7 +821,7 @@ public partial class MainWindow : Window
 
     private void Close_Click(object sender, RoutedEventArgs e)
     {
-        if (_project is null || !ConfirmLeave("close the lab"))
+        if (_project is null || !ConfirmLeave("close the lab") || !ConfirmDropDraft("close the lab"))
             return;
 
         ClearProject();
@@ -831,6 +871,8 @@ public partial class MainWindow : Window
         if (!string.Equals(ScopeBox.Text.Trim(), _project.Scope, StringComparison.Ordinal))
             return true;
 
+        if (_draftKeys != null && _draftKeys != _project.Hardened?.Design) return true;
+
         // Compare only the questions this step shows. Answers from other steps are not on screen.
         var stepId = _steps.Count == 0 ? null : _steps[_stepIndex].Id;
         var ids = _workspace.Catalog.Questions
@@ -855,6 +897,8 @@ public partial class MainWindow : Window
     {
         _project = null;
         _projectPath = null;
+        ShowNotes(false);
+        Notes.Drafts.Clear();
         _editingParticipants = false;
         UnsavedPill.Visibility = Visibility.Collapsed;
         DiscardChangesButton.Visibility = Visibility.Collapsed;
@@ -867,6 +911,7 @@ public partial class MainWindow : Window
         SidePane.Visibility = Visibility.Collapsed;
         _openSection = null;
         _designDraft = null;
+        _draftKeys = null;
         _sectionErrors.Clear();
         ProjectActions.Visibility = Visibility.Collapsed;
         NavBar.Visibility = Visibility.Collapsed;
@@ -949,6 +994,7 @@ public partial class MainWindow : Window
         if (choice != Choice.Primary)
             return;
         _designDraft = null;
+        _draftKeys = null;
         LoadIntakeFields();
         ShowStep(_stepIndex);
         StatusText.Text = "Discarded the unsaved changes. The step shows what was saved.";
@@ -1001,16 +1047,9 @@ public partial class MainWindow : Window
 
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
-        if (_project is not null && !ConfirmLeave("close PKI Foundry for AD CS"))
+        if (_project is not null && !ConfirmLeave("close PKI Foundry for AD CS") || !ConfirmDropDraft("close PKI Foundry for AD CS"))
             e.Cancel = true;
         base.OnClosing(e);
-    }
-
-    private void ShowSection(string section)
-    {
-        var index = _steps.FindIndex(step => step.Section == section);
-        if (index >= 0)
-            ShowStep(index);
     }
 
     private void RebuildSteps()
@@ -1045,66 +1084,17 @@ public partial class MainWindow : Window
                 || !JourneyPlanner.Shown(module, AnswersOnScreen()))
                 continue;
             var section = id is "design-choices" ? "intake" : "module";
-            yield return new WalkStep(id, ShortTitle(id, module.Title), section, id)
+            yield return new WalkStep(id, LabStepGroups.StepTitle(module, AnswersOnScreen()), section, id)
             {
-                Group = LabStepGroups.Of(module),
-                RailTitle = RailTitle(id),
+                Group = LabStepGroups.Of(module, AnswersOnScreen()),
+                RailTitle = LabStepGroups.RoleTitle(id),
                 Phase = JourneyPlanner.PhaseOf(module)
             };
         }
 
         yield return new WalkStep("report", "Report", "report", null) { Group = LabStepGroups.Report, Phase = JourneyPlanner.PhaseDocument };
-    }
-
-    private string ShortTitle(string id, string fallback)
-    {
-        var number = LabCa.Hierarchy(id);
-        if (number > 1 && LabHierarchies.ByNumber(AnswersOnScreen(), number) is { } hierarchy
-            && (LabCa.IsRoot(id) || LabCa.IsEnterprise(id) || LabCa.IsPublishing(id) || LabCa.IsTemplates(id)))
-        {
-            var role = LabCa.IsRoot(id) ? "root CA" : LabCa.IsEnterprise(id) ? "issuing CA" : LabCa.IsPublishing(id) ? "publishing" : "templates";
-            return hierarchy.FamilyTitle + " " + role;
-        }
-
-        return id switch
-        {
-        "lab-boundary" => "Lab boundary",
-        "design-choices" => "Configure",
-        "lab-vms" => "VMs",
-        "lab-server-readiness" => "Readiness",
-        "lab-ad-ds-dns" => "Forest",
-        "lab-child-domain" => "Child domain",
-        "lab-directory-check" => "Check",
-        "lab-ad-baseline" => "Tier 0",
-        "lab-tier0-hardening" => "Hardening",
-        "lab-pki-jump" => "Jump server",
-        "lab-security-baseline" => "Baseline",
-        "lab-ksp" => "Key storage",
-        "lab-hw-key-protection" => "Hardware keys",
-        "lab-certificate-templates" => "Templates",
-        "lab-network-ports" => "Ports",
-        "lab-adcs-roles" => "Roles",
-        "lab-ca-backup" => "Backup",
-        "lab-ndes" => "NDES",
-        "lab-cep-ces" => "CEP/CES",
-        "lab-virtual-smart-card" => "Smart card",
-        "lab-kdc-check" => "DC certificates",
-        "lab-server-tls" => "IIS and RDP",
-        "lab-key-archival" => "S/MIME",
-        "lab-nps" => "NPS and VPN",
-        LabJoin.Module => "Join",
-        "lab-ad-cs" => "AD CS",
-        "lab-root-ca" => "Root CA",
-        "lab-policy-ca" => "Policy CA",
-        "lab-enterprise-ca" => "Enterprise CA",
-        "lab-standalone-issuing" => "Issuing CA",
-        "lab-pki-web" => "PKI web",
-        "lab-ca-publishing" => "Publishing",
-        "lab-online-responder" => "OCSP",
-        "lab-online-responder-pqc" => "PQC OCSP",
-        "lab-pqc-test" => "ML-DSA test",
-        _ => fallback
-        };
+        if (ShowsProduction())
+            yield return new WalkStep(ProductionStep, "Prepare for production", ProductionStep, null) { Group = LabStepGroups.Report, Phase = JourneyPlanner.PhaseDocument };
     }
 
     private void ShowStep(int index)
@@ -1128,6 +1118,10 @@ public partial class MainWindow : Window
                 ReportPanel.Visibility = Visibility.Visible;
                 RefreshReport();
                 break;
+            case ProductionStep:
+                ProductionPanel.Visibility = Visibility.Visible;
+                RenderProduction();
+                break;
             default:
                 IntakePanel.Visibility = Visibility.Visible;
                 IntakeHeading.Text = "Configure the lab";
@@ -1145,6 +1139,7 @@ public partial class MainWindow : Window
             RenderSidePane();
         RenderStepper();
         UpdateStepButtons();
+        RefreshNotes();
     }
 
     private void StepBack_Click(object sender, RoutedEventArgs e)
@@ -1156,7 +1151,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (_project is null || !ConfirmLeave("close the lab"))
+        if (_project is null || !ConfirmLeave("close the lab") || !ConfirmDropDraft("close the lab"))
             return;
 
         ClearProject();
@@ -1254,6 +1249,55 @@ public partial class MainWindow : Window
         return box;
     }
 
+    /// <summary>Says when the lab works on D: but nothing in it adds that drive. It goes away once either choice is made.</summary>
+    private void AddDataDriveNotice()
+    {
+        if (_project is null || !LabWorkspace.NeedsOwnDataDrive(_project))
+            return;
+        var folder = LabWorkspace.Folder(_project);
+        var stack = new StackPanel();
+        stack.Children.Add(new TextBlock { Text = "This lab needs a D: drive", FontWeight = FontWeights.SemiBold, FontSize = 14 });
+        var text = new TextBlock
+        {
+            Text = "Its commands use " + folder + ", but Foundry adds no data disk to these machines. Use " + LabWorkspace.SystemDriveFolder
+                + ", or keep D: if every machine has that drive. A change affects new commands only. Files already on a machine are not moved.",
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 4, 0, 8)
+        };
+        AutomationProperties.SetAutomationId(text, "DataDriveNotice");
+        stack.Children.Add(text);
+        var actions = new WrapPanel();
+        Add("Use " + LabWorkspace.SystemDriveFolder, "DataDriveUseC", "ChipButtonPrimary", keep: false);
+        Add("Keep D:", "DataDriveKeep", "ChipButtonAccent", keep: true);
+        stack.Children.Add(actions);
+        JourneyHost.Children.Add(new Border
+        {
+            Background = Brushes.White,
+            BorderBrush = CommandLine,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(16, 12, 16, 12),
+            Margin = new Thickness(0, 0, 0, 12),
+            Child = stack
+        });
+
+        void Add(string label, string id, string style, bool keep)
+        {
+            var button = new Button { Content = label, Style = Chip(style), Margin = new Thickness(0, 0, 8, 0) };
+            AutomationProperties.SetAutomationId(button, id);
+            button.Click += (_, _) =>
+            {
+                var before = _project!.Answers.ToList();
+                var now = DateTimeOffset.Now;
+                LabWorkspace.SettleDataDrive(_project, keep, now);
+                if (string.IsNullOrEmpty(_projectPath) || ApplyAnswerChanges(before, now) is not null)
+                    SaveProject();
+                ShowStep(_stepIndex);
+            };
+            actions.Children.Add(button);
+        }
+    }
+
     private void SetCollectionSkipped(string questionId, bool skipped)
     {
         if (_project is null)
@@ -1272,13 +1316,27 @@ public partial class MainWindow : Window
             Provenance = "human",
             AnsweredAt = now
         });
-        if (!string.IsNullOrEmpty(_projectPath))
-            JourneyPlanner.ReopenForChangedAnswers(_workspace.Journeys, _project, before, now);
+        if (!string.IsNullOrEmpty(_projectPath) && ApplyAnswerChanges(before, now) is null)
+        {
+            ShowStep(_stepIndex);
+            return;
+        }
+
         SaveProject();
         ShowStep(_stepIndex);
     }
 
-    private void RecordStep_Click(object sender, RoutedEventArgs e) => RecordCurrentStep();
+    private void RecordStep_Click(object sender, RoutedEventArgs e)
+    {
+        // In a witnessed ceremony a step is sealed through Witness and seal, never recorded directly.
+        if (_steps.Count > 0 && Planned(_steps[_stepIndex]) is { Availability: ModuleAvailability.Active } planned && SealsThroughDialog(planned))
+        {
+            WitnessAndSealCurrent();
+            return;
+        }
+
+        RecordCurrentStep();
+    }
 
     /// <summary>
     /// Shown only when the step's gate already passes. The person still chooses it; Continue alone never records.
@@ -1290,8 +1348,12 @@ public partial class MainWindow : Window
             return;
 
         var index = _steps.FindIndex(step => step.Id == recorded.Id);
-        if (index >= 0 && index < _steps.Count - 1)
-            ShowStep(index + 1);
+        if (index < 0 || index >= _steps.Count - 1)
+            return;
+        // The step that reached a stopping point is left at once, so the next page says so.
+        if (_stopReached is { } reached)
+            _stopReached = reached with { StepId = _steps[index + 1].Id };
+        ShowStep(index + 1);
     }
 
     /// <summary>Records the current step. Returns the step when it was recorded, or null when it was refused.</summary>
@@ -1314,10 +1376,15 @@ public partial class MainWindow : Window
         }
 
         errorText.Text = "";
+        AfterRecorded(step.ModuleId);
         SaveProject();
-        ShowSaved("Recorded \"" + step.Title + "\"", "Saved to the lab file. Foundry did not change any infrastructure.");
+        if (LabSeals.Current(_project, step.ModuleId) is { } seal)
+            ShowSaved("Sealed \"" + step.Title + "\" as #" + seal.Number, (seal.SoloDrill ? "Sealed in a solo dry run." : "Witnessed and sealed.") + " The step is read-only until its seal is broken.");
+        else
+            ShowSaved("Recorded \"" + step.Title + "\"", "Saved to the lab file. Foundry did not change any infrastructure.");
         RefitKeepingCurrent();
-        if (step.Section == "module")
+        // A sealed design turns Configure the lab read-only, so it is drawn again too.
+        if (step.Section == "module" || CeremonyOn)
             ShowStep(_stepIndex);
         return step;
     }
@@ -1327,7 +1394,7 @@ public partial class MainWindow : Window
     /// </summary>
     private bool ReadyToRecord(PlannedModule planned)
     {
-        if (_project is null || planned.Availability != ModuleAvailability.Active)
+        if (_project is null || planned.Availability != ModuleAvailability.Active || SealsThroughDialog(planned))
             return false;
         return StepGates.Check(_project, planned.Module.Id).Count == 0;
     }
@@ -1348,7 +1415,7 @@ public partial class MainWindow : Window
                 return written;
         }
 
-        return JourneyPlanner.Record(_workspace.Journeys, _project, moduleId, DateTimeOffset.Now, _recordNote?.Text);
+        return JourneyPlanner.Record(_workspace.Journeys, _project, moduleId, DateTimeOffset.Now);
     }
 
     private PlannedModule? Planned(WalkStep step)
@@ -1372,7 +1439,7 @@ public partial class MainWindow : Window
         var planned = Planned(step);
         var waiting = planned is null
             ? "a step that is not part of this journey"
-            : JourneyPlanner.WaitingTitles(_workspace.Journeys, planned.WaitingOn);
+            : JourneyPlanner.WaitingTitles(_workspace.Journeys, AnswersOnScreen(), planned.WaitingOn);
         return step.Title + " is locked. It is waiting on " + waiting + ".";
     }
 
@@ -1433,7 +1500,10 @@ public partial class MainWindow : Window
             // The step can be recorded now. Offer it as the main action; plain Continue stays beside it.
             RecordStepButton.Visibility = Visibility.Collapsed;
             RecordContinueButton.Visibility = Visibility.Visible;
-            RecordContinueButton.ToolTip = "Record that you did this step, then go to the next one. Foundry checks the step again first.";
+            RecordContinueButton.Content = CeremonyCovers(planned.Module.Id) ? "Seal and continue \u203A" : "Record and continue \u203A";
+            RecordContinueButton.ToolTip = CeremonyCovers(planned.Module.Id)
+                ? "Seal this witnessed step, then go to the next one. A sealed step is read-only until its seal is broken."
+                : "Record that you did this step, then go to the next one. Foundry checks the step again first.";
             StepNextButton.Style = (Style)FindResource("ChipButtonMuted");
             StepNextButton.ToolTip = "Continue without recording this step.";
             return;
@@ -1441,20 +1511,34 @@ public partial class MainWindow : Window
 
         switch (planned.Availability)
         {
+            case ModuleAvailability.Recorded when SealedView(planned):
+                RecordStepButton.IsEnabled = false;
+                RecordStepButton.Content = "Sealed";
+                RecordStepButton.ToolTip = "Witnessed and sealed in the ceremony. To change it, break its seal on the step's page.";
+                break;
             case ModuleAvailability.Recorded:
                 RecordStepButton.IsEnabled = false;
                 RecordStepButton.Content = "Recorded";
                 RecordStepButton.ToolTip = "This step is recorded. Changing an answer it depends on reopens it.";
                 break;
+            case ModuleAvailability.InPlace:
+                RecordStepButton.IsEnabled = false;
+                RecordStepButton.Content = "In place";
+                RecordStepButton.ToolTip = "You stated that this was there already. To do the step and record it, choose Do this step instead on its page.";
+                break;
             case ModuleAvailability.Waiting:
                 RecordStepButton.IsEnabled = false;
                 RecordStepButton.Content = "Locked";
-                RecordStepButton.ToolTip = "Locked \u2014 waiting on " + JourneyPlanner.WaitingTitles(_workspace.Journeys, planned.WaitingOn) + ".";
+                RecordStepButton.ToolTip = "Locked \u2014 waiting on " + JourneyPlanner.WaitingTitles(_workspace.Journeys, AnswersOnScreen(), planned.WaitingOn) + ".";
                 break;
             default:
                 RecordStepButton.IsEnabled = true;
-                RecordStepButton.Content = "Record step";
-                RecordStepButton.ToolTip = "Record that you did this step. Foundry checks the answers or observations the step needs first.";
+                RecordStepButton.Content = SealsThroughDialog(planned)
+                    ? (planned.Module.Id == LabSeals.Closeout ? "Conclude…" : "Witness and seal…")
+                    : "Record step";
+                RecordStepButton.ToolTip = SealsThroughDialog(planned)
+                    ? "Opens Witness and seal: who witnessed this step, then each person signs. Nothing is sealed until everyone has."
+                    : "Record that you did this step. Foundry checks the answers or observations the step needs first.";
                 break;
         }
     }
@@ -1475,8 +1559,10 @@ public partial class MainWindow : Window
 
         var answers = AnswersOnScreen();
         var recordable = _steps.Where(step => step.ModuleId is not null).ToList();
-        StepRailCount.Text = recordable.Count(IsDone) + "/" + recordable.Count + " done";
+        var stated = recordable.Count(IsInPlace);
+        StepRailCount.Text = (recordable.Count(IsDone) - stated) + "/" + recordable.Count + " done" + (stated > 0 ? " · " + stated + " in place" : "");
         FrameworkElement? currentRow = null;
+        var parts = CurrentParts();
         var start = 0;
         while (start < _steps.Count)
         {
@@ -1502,26 +1588,16 @@ public partial class MainWindow : Window
             var holdsCurrent = indexes.Contains(_stepIndex);
             var open = _railOpen.TryGetValue(group, out var chosen) ? chosen : holdsCurrent;
             StepRailHost.Children.Add(RailGroupHeader(group, indexes, holdsCurrent, open, answers));
+            var ended = parts.FirstOrDefault(part => part.Steps[^1].Module.Id == _steps[end].ModuleId);
             if (!open)
+            {
+                AddStopMark(ended);
                 continue;
+            }
+
             var items = new StackPanel { Margin = new Thickness(0, 0, 0, 6) };
-            string? phase = null;
             foreach (var index in indexes)
             {
-                // Finish and test keeps its lab-wide steps apart from the use-case tests.
-                if (group == LabStepGroups.Finish && _steps[index].Phase != phase)
-                {
-                    phase = _steps[index].Phase;
-                    items.Children.Add(new TextBlock
-                    {
-                        Text = phase == JourneyPlanner.PhaseTest ? "USE-CASE TESTS" : "LAB-WIDE",
-                        FontSize = 10,
-                        FontWeight = FontWeights.SemiBold,
-                        Foreground = PendingInk,
-                        Margin = new Thickness(36, 6, 0, 2)
-                    });
-                }
-
                 var row = RailStep(index, inGroup: true);
                 items.Children.Add(row);
                 if (index == _stepIndex)
@@ -1529,6 +1605,7 @@ public partial class MainWindow : Window
             }
 
             StepRailHost.Children.Add(items);
+            AddStopMark(ended);
         }
 
         if (currentRow is not null)
@@ -1542,7 +1619,8 @@ public partial class MainWindow : Window
     private Button RailGroupHeader(string group, IReadOnlyList<int> indexes, bool holdsCurrent, bool open, IReadOnlyDictionary<string, string> answers)
     {
         var title = LabStepGroups.Title(group, answers);
-        var done = indexes.Count(index => IsDone(_steps[index]));
+        var inPlace = indexes.Count(index => IsInPlace(_steps[index]));
+        var done = indexes.Count(index => IsDone(_steps[index])) - inPlace;
         var left = indexes.Where(index => !IsDone(_steps[index])).ToList();
         var complete = left.Count == 0;
         var blocked = !complete && left.All(index => IsStepWaiting(_steps[index]));
@@ -1581,7 +1659,7 @@ public partial class MainWindow : Window
         line.Children.Add(chevron);
         var count = new TextBlock
         {
-            Text = done + "/" + indexes.Count,
+            Text = done + "/" + indexes.Count + (inPlace > 0 ? " · " + inPlace + " in place" : ""),
             FontSize = 11,
             Foreground = complete ? Teal : PendingInk,
             VerticalAlignment = VerticalAlignment.Center
@@ -1619,11 +1697,11 @@ public partial class MainWindow : Window
             Style = (Style)FindResource("RailButton"),
             Margin = new Thickness(0, 4, 0, 1),
             Content = new Border { Padding = new Thickness(8, 6, 8, 6), CornerRadius = new CornerRadius(6), Background = Brushes.Transparent, Child = body },
-            ToolTip = (open ? "Close " : "Open ") + title + ". " + done + " of " + indexes.Count + " steps recorded."
+            ToolTip = (open ? "Close " : "Open ") + title + ". " + done + " of " + indexes.Count + " steps recorded" + (inPlace > 0 ? ", " + inPlace + " in place." : ".")
         };
         HoverRow(header, (Border)header.Content, null);
         AutomationProperties.SetAutomationId(header, "Group-" + group);
-        AutomationProperties.SetName(header, title + ", " + done + " of " + indexes.Count + " done, " + (open ? "expanded" : "collapsed"));
+        AutomationProperties.SetName(header, title + ", " + done + " of " + indexes.Count + " done, " + (inPlace > 0 ? inPlace + " in place, " : "") + (open ? "expanded" : "collapsed"));
         header.Click += (_, _) =>
         {
             _railOpen[group] = !open;
@@ -1641,7 +1719,11 @@ public partial class MainWindow : Window
         if (_project is null)
             return null;
         var reopened = indexes.Count(index => _steps[index].ModuleId is { } id && !IsDone(_steps[index])
-            && JourneyPlanner.LatestProgress(_project, id) is { Mark: ModuleMark.Open, Reason: { Length: > 0 } });
+            && JourneyPlanner.LatestProgress(_project, id) is { Mark: ModuleMark.Open, Reason: { Length: > 0 } cause } && cause != LabInPlace.TakenBack);
+        var broken = indexes.Count(index => _steps[index].ModuleId is { } id && !IsDone(_steps[index])
+            && JourneyPlanner.LatestProgress(_project, id) is { Mark: ModuleMark.Open, Reason: { } why } && why.StartsWith(LabSeals.BrokenReasonPrefix, StringComparison.Ordinal));
+        if (broken > 0)
+            return (broken == 1 ? "1 step reopened by a seal break" : broken + " steps reopened by a seal break", true);
         if (reopened > 0)
             return (reopened == 1 ? "1 step reopened by a changed answer" : reopened + " steps reopened by a changed answer", true);
 
@@ -1652,7 +1734,7 @@ public partial class MainWindow : Window
             if (first is not null)
             {
                 var outside = first.WaitingOn.Where(id => !inGroup.Contains(id)).ToList();
-                return ("Waits on " + JourneyPlanner.WaitingTitles(_workspace.Journeys, outside.Count > 0 ? outside : first.WaitingOn), false);
+                return ("Waits on " + JourneyPlanner.WaitingTitles(_workspace.Journeys, AnswersOnScreen(), outside.Count > 0 ? outside : first.WaitingOn), false);
             }
 
             // A group the design on screen adds is not in the saved lab yet.
@@ -1662,7 +1744,7 @@ public partial class MainWindow : Window
         var number = LabStepGroups.HierarchyNumber(group);
         if (number == 0 || LabHierarchies.ByNumber(answers, number) is not { } hierarchy)
             return null;
-        var plan = LabInventory.Plan(answers, _project.MachineNames, _project.MachineAddresses);
+        var plan = LabInventory.Plan(answers, _project.MachineNames, _project.MachineAddresses, KeysFor(answers, false));
         var names = plan.Machines
             .Where(machine => machine.Key == hierarchy.RootKey || machine.Key == hierarchy.IssuingKey)
             .Select(machine => machine.Name)
@@ -1677,26 +1759,39 @@ public partial class MainWindow : Window
         var current = index == _stepIndex;
         var done = !current && IsDone(step);
         var waiting = IsStepWaiting(step);
+        var inPlace = IsInPlace(step);
+        // A witnessed ceremony shows a seal on a sealed step and a broken seal on one reopened by a break.
+        var ceremony = CeremonyOn && step.ModuleId is not null;
+        var sealedStep = ceremony && LabSeals.IsSealed(_project!, step.ModuleId!);
+        var brokenStep = ceremony && !sealedStep && LabSeals.OpenBreak(_project!, step.ModuleId!) is not null;
+        var iconGlyph = sealedStep && !current ? SealGlyph : brokenStep && !current ? BrokenGlyph : null;
 
         var circle = new Grid { Width = 20, Height = 20, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Top };
-        circle.Children.Add(new System.Windows.Shapes.Ellipse { Width = 20, Height = 20, Fill = waiting ? PendingFill : done || current ? Teal : PendingFill });
+        circle.Children.Add(new System.Windows.Shapes.Ellipse
+        {
+            Width = 20,
+            Height = 20,
+            Fill = brokenStep && !current ? BrokenFill : sealedStep && !current ? SealInk : waiting ? PendingFill : inPlace && !current ? StepBadge : done || current ? Teal : PendingFill,
+            Stroke = brokenStep && !current ? BrokenLine : null,
+            StrokeThickness = 1
+        });
         circle.Children.Add(new TextBlock
         {
-            Text = done ? "\u2713" : waiting ? "\uE72E" : (index + 1).ToString(),
-            FontFamily = waiting && !done ? IconFont : FontFamily,
-            Foreground = waiting ? PendingInk : done || current ? Brushes.White : PendingInk,
+            Text = iconGlyph ?? (done ? "\u2713" : waiting ? "\uE72E" : (index + 1).ToString()),
+            FontFamily = iconGlyph is not null || (waiting && !done) ? IconFont : FontFamily,
+            Foreground = brokenStep && !current ? BrokenInk : sealedStep && !current ? Brushes.White : waiting ? PendingInk : inPlace && !current ? TealInk : done || current ? Brushes.White : PendingInk,
             FontWeight = FontWeights.SemiBold,
-            FontSize = waiting && !done ? 9 : 10.5,
+            FontSize = iconGlyph is not null ? 10 : waiting && !done ? 9 : 10.5,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         });
 
-        var statusText = waiting ? "Locked" : current ? "Current" : done ? "Done" : "Pending";
+        var statusText = waiting ? "Locked" : current ? "Current" : sealedStep ? "Sealed" : brokenStep ? "Seal broken" : inPlace ? "In place" : done ? "Done" : "Pending";
         var status = new TextBlock
         {
             Text = statusText,
             FontSize = 10.5,
-            Foreground = waiting ? PendingInk : current ? TealInk : done ? Teal : PendingInk,
+            Foreground = waiting ? PendingInk : current ? TealInk : sealedStep ? SealInk : brokenStep ? BrokenInk : done ? Teal : PendingInk,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(6, 0, 0, 0)
         };
@@ -1706,6 +1801,12 @@ public partial class MainWindow : Window
         var title = step.RailTitle ?? step.Title;
         var line = new DockPanel();
         line.Children.Add(circle);
+        if (step.ModuleId is not null && NotesPane.RailBadge(_project!, step.ModuleId) is { } notes)
+        {
+            DockPanel.SetDock(notes, Dock.Right);
+            line.Children.Add(notes);
+        }
+
         line.Children.Add(status);
         line.Children.Add(new TextBlock
         {
@@ -1753,41 +1854,6 @@ public partial class MainWindow : Window
         button.MouseLeave += (_, _) => row.Background = resting ?? Brushes.Transparent;
     }
 
-    /// <summary>The title of a step in the rail, where there is room for more than the short title.</summary>
-    private static string? RailTitle(string id) => LabStepGroups.RoleTitle(id) ?? id switch
-    {
-        "design-choices" => "Configure the lab",
-        "lab-vms" => "Create the VMs",
-        "lab-server-readiness" => "Read the servers",
-        "lab-ksp" => "Key storage",
-        "lab-hw-key-protection" => "Hardware-protect CA keys",
-        "lab-ad-ds-dns" => "New forest",
-        "lab-directory-check" => "Check the forest",
-        "lab-ad-baseline" => "Tier 0 baseline",
-        "lab-tier0-hardening" => "Tier 0 hardening",
-        "lab-pki-jump" => "Tier 0 jump server",
-        "lab-security-baseline" => "Security baseline",
-        LabJoin.Module => "Join the servers",
-        "lab-pki-web" => "PKI web server",
-        "lab-root-ca" => "Root CA",
-        "lab-enterprise-ca" => "Issuing CA",
-        "lab-standalone-issuing" => "Issuing CA",
-        "lab-ad-cs" => "Enterprise root CA",
-        "lab-certificate-templates" => "Templates",
-        "lab-adcs-roles" => "Role separation",
-        "lab-ca-publishing" => "Publishing",
-        "lab-online-responder" => "Online Responder",
-        "lab-online-responder-pqc" => "PQC Online Responder",
-        "lab-network-ports" => "Network ports",
-        "lab-ca-backup" => "CA backup",
-        "lab-kdc-check" => "DC certificates",
-        "lab-virtual-smart-card" => "Virtual smart card",
-        "lab-server-tls" => "IIS and Remote Desktop",
-        "lab-key-archival" => "S/MIME and archival",
-        "lab-pqc-test" => "ML-DSA chain test",
-        _ => null
-    };
-
     private static string StepAutomationId(WalkStep step) => step.Id switch
     {
         "report" => "NavReport",
@@ -1799,9 +1865,12 @@ public partial class MainWindow : Window
         if (_project is null)
             return false;
         if (step.ModuleId is not null)
-            return JourneyPlanner.RecordedIds(_project).Contains(step.ModuleId);
+            return JourneyPlanner.SettledIds(_project).Contains(step.ModuleId);
         return false;
     }
+
+    /// <summary>Settled because the person stated it, not because it was recorded.</summary>
+    private bool IsInPlace(WalkStep step) => _project is not null && step.ModuleId is { } id && LabInPlace.Is(_project, id);
 
     private void HideSections()
     {
@@ -1809,6 +1878,7 @@ public partial class MainWindow : Window
         IntakePanel.Visibility = Visibility.Collapsed;
         SectionActionBar.Visibility = Visibility.Collapsed;
         ReportPanel.Visibility = Visibility.Collapsed;
+        ProductionPanel.Visibility = Visibility.Collapsed;
     }
 
     private void LoadIntakeFields()
@@ -1848,10 +1918,14 @@ public partial class MainWindow : Window
                 "Save your choices on Configure the lab first to include and unlock this step in your lab plan."));
             return;
         }
+        AddStopReached(step);
+        if (CeremonyOn)
+            JourneyHost.Children.Add(CeremonyBanner());
         if (ConceptCard(planned.Module.Id) is { } concept)
             JourneyHost.Children.Add(concept);
 
         var latest = JourneyPlanner.LatestProgress(_project, planned.Module.Id);
+        var sealedView = SealedView(planned);
         var reopened = latest is { Mark: ModuleMark.Open, Reason: { Length: > 0 } why } ? " Reopened: " + why : "";
         var readinessSkipped = planned.Module.Id == ObservationStore.ReadinessModule
             && ObservationStore.Assumed(_project)
@@ -1863,8 +1937,10 @@ public partial class MainWindow : Window
         {
             ModuleAvailability.Recorded when readinessSkipped => "Recorded without a collection. The servers were assumed to match the design. Nothing was observed.",
             ModuleAvailability.Recorded when checkSkipped => "Recorded without a check. The domain was assumed to match the target. Nothing was observed.",
+            ModuleAvailability.Recorded when sealedView => (_project.AllowSoloRatificationDrill ? "Sealed in a solo dry run, not witnessed." : "Witnessed and sealed.") + " It is read-only until its seal is broken by agreement.",
             ModuleAvailability.Recorded => "Recorded. Changing an answer this step depends on reopens it.",
-            ModuleAvailability.Waiting => "Locked. Waiting on " + JourneyPlanner.WaitingTitles(_workspace.Journeys, planned.WaitingOn) + "." + reopened,
+            ModuleAvailability.InPlace => LabInPlace.Label + ". Foundry did not check it, and it is not recorded.",
+            ModuleAvailability.Waiting => "Locked. Waiting on " + JourneyPlanner.WaitingTitles(_workspace.Journeys, AnswersOnScreen(), planned.WaitingOn) + "." + reopened,
             _ => planned.Module.Work switch
             {
                 "later" => "Active. This version does not generate a script for this step, so there is nothing to record here.",
@@ -1874,7 +1950,9 @@ public partial class MainWindow : Window
                     => "Active. The check is skipped. The domain is assumed to match the target, and nothing was observed. Record step records that assumption." + reopened,
                 "script" when planned.Module.Id is ObservationStore.ReadinessModule or ObservationStore.DirectoryCheckModule
                     => "Active. This script only reads the computer. Run it yourself and import the JSON. Record step checks the imported observation first." + reopened,
+                "script" when CeremonyCovers(planned.Module.Id) => "Active. Read the script and run it yourself with the witness watching. When it is done, Witness and seal at the bottom of the page records it and seals the step. Foundry does not run the script." + reopened,
                 "script" => "Active. Read the script and run it yourself. Record step records that you did. Foundry does not run the script." + reopened,
+                _ when CeremonyCovers(planned.Module.Id) => "Active. When it is done, Witness and seal at the bottom of the page records this step and seals it. Nothing is installed." + reopened,
                 _ => "Active. Record step records this step. Nothing is installed." + reopened
             }
         };
@@ -1882,25 +1960,35 @@ public partial class MainWindow : Window
         AutomationProperties.SetAutomationId(statusBlock, "JourneyStatus-" + planned.Module.Id);
         JourneyHost.Children.Add(statusBlock);
 
-        var isLocked = planned.Availability == ModuleAvailability.Waiting;
-        if (isLocked)
+        AddInPlace(planned);
+        // Nothing to do on a step that is in place. Its commands stay readable.
+        var isLocked = planned.Availability is ModuleAvailability.Waiting or ModuleAvailability.InPlace || sealedView;
+        if (sealedView)
+            JourneyHost.Children.Add(SealedStepBanner(planned.Module.Id, step.Title));
+        else if (CeremonyOn && SealBrokenBanner(planned.Module.Id) is { } brokenSeal)
+            JourneyHost.Children.Add(brokenSeal);
+        if (planned.Availability == ModuleAvailability.Waiting)
         {
             JourneyHost.Children.Add(LockedStepBanner(
-                "Waiting on " + JourneyPlanner.WaitingTitles(_workspace.Journeys, planned.WaitingOn)
+                "Waiting on " + JourneyPlanner.WaitingTitles(_workspace.Journeys, AnswersOnScreen(), planned.WaitingOn)
                 + ". You can view this step, expand its scripts, and preview its ceremony sheet or guides now, "
                 + "but editing, importing, and recording are disabled until those earlier steps are recorded."));
         }
 
         var lockedContentStart = JourneyHost.Children.Count;
 
+        if (planned.Module.Id == LabSeals.Charter)
+            AddCharter(planned);
+        else if (planned.Module.Id == LabSeals.Closeout)
+            AddCloseout(planned);
         AddStepRatification(planned);
-        AddRecordNote(planned);
         AddCeremony(planned);
 
         if (planned.Module.Work == "script")
         {
             var moduleId = planned.Module.Id;
             var plan = LabInventory.Plan(_project);
+            AddNeededAddresses(moduleId, plan);
             var observes = moduleId is ObservationStore.ReadinessModule or ObservationStore.DirectoryCheckModule;
             // A later design answer, such as the forest or an offline server, changes which readiness notes apply.
             if (!isLocked && moduleId == ObservationStore.ReadinessModule && _projectPath is not null && ObservationStore.Reassess(_project, _projectPath))
@@ -1913,14 +2001,15 @@ public partial class MainWindow : Window
             var vmGuided = moduleId == "lab-vms"
                 && DesignAnswers.Value(_project, DesignAnswers.QuestionVmBuild) == "hyperv"
                 && plan.ToBuild.Count > 0;
+            var vmwareGuided = moduleId == LabVmware.Module && plan.ToBuild.Count > 0;
             var forestGuided = moduleId is "lab-ad-ds-dns" or "lab-child-domain"
                 && DirectoryTarget.Json(_project) is not null
                 && plan.Machines.Any(machine => machine.Key == (moduleId == "lab-child-domain" ? LabNames.ChildDomainController : LabNames.DomainController));
             var joinGuided = moduleId == LabJoin.Module && LabJoin.ToJoin(plan).Count > 0;
             var caGuided = LabCa.IsCaStep(moduleId) && LabCa.Machine(plan, moduleId) is not null;
-            var genericGuided = !vmGuided && !forestGuided && !joinGuided && !caGuided && rowRoles.Count == 0
+            var genericGuided = !vmGuided && !vmwareGuided && !forestGuided && !joinGuided && !caGuided && rowRoles.Count == 0
                 && IsGenericScriptGuided(moduleId, plan);
-            var guided = rowRoles.Count > 0 || vmGuided || forestGuided || joinGuided || caGuided || genericGuided;
+            var guided = rowRoles.Count > 0 || vmGuided || vmwareGuided || forestGuided || joinGuided || caGuided || genericGuided;
             var manualStart = JourneyHost.Children.Count;
 
             var scriptPath = Path.Combine(_workspace.ContentRoot, (planned.Module.Script ?? "").Replace('/', Path.DirectorySeparatorChar));
@@ -1971,6 +2060,14 @@ public partial class MainWindow : Window
                     toggle.Content = openScript ? "Hide script" : "Show script";
                 };
                 actions.Children.Add(toggle);
+                // The code summary of the step's script, and of each other script its folder holds.
+                if (CodeSummaryWindow.ForFile(Path.GetFileName(scriptPath), "Step-" + moduleId) is { } explain)
+                    actions.Children.Add(explain);
+                foreach (var other in others)
+                {
+                    if (CodeSummaryWindow.ForFile(other, "Step-" + moduleId + "-" + Path.GetFileNameWithoutExtension(other), other) is { } explainOther)
+                        actions.Children.Add(explainOther);
+                }
             }
 
             var copy = new Button
@@ -2008,7 +2105,8 @@ public partial class MainWindow : Window
             }
 
             JourneyHost.Children.Add(actions);
-            if (moduleId == ObservationStore.DirectoryCheckModule)
+            // "In place" replaced this skip. A lab that already used it keeps it, so it can be turned off.
+            if (moduleId == ObservationStore.DirectoryCheckModule && ObservationStore.CheckAssumed(_project))
             {
                 JourneyHost.Children.Add(SkipCollectionBox(
                     "SkipDirectoryCheck",
@@ -2090,7 +2188,7 @@ public partial class MainWindow : Window
 
             if (scriptText is not null)
             {
-                var howTo = HowToUse(scriptText);
+                var howTo = ScriptHowTo.Extract(scriptText);
                 var tailored = DesignCommands(moduleId);
                 // The commands for this design come first. The script's generic example lines give way to them.
                 if (tailored is not null || howTo is not null)
@@ -2118,11 +2216,12 @@ public partial class MainWindow : Window
                 else if (caGuided)
                 {
                     JourneyHost.Children.Add(CaCard(moduleId));
-                    JourneyHost.Children.Add(ManualSection(
-                        moduleId,
-                        "Manual steps, commands and the script",
-                        "What the guide does, as separate steps: read or keep a copy of the script, check its hash, and copy the lines for your design.",
-                        manual));
+                    if (CaPreflight.Problem(_project, moduleId) == null)
+                        JourneyHost.Children.Add(ManualSection(
+                            moduleId,
+                            "Manual steps, commands and the script",
+                            "Read the script, check its hash and copy the lines for your design.",
+                            manual));
                 }
                 else if (forestGuided)
                 {
@@ -2142,8 +2241,22 @@ public partial class MainWindow : Window
                         "What Join does, as separate steps: read or keep a copy of the script, check its hash, and copy each server's line.",
                         manual));
                 }
+                else if (vmwareGuided)
+                {
+                    AddDataDriveNotice();
+                    JourneyHost.Children.Add(EnvironmentPrepCard(forHyperV: false));
+                    JourneyHost.Children.Add(VmwareHostCard());
+                    JourneyHost.Children.Add(ConfirmCard());
+                    JourneyHost.Children.Add(BuildCard(vmware: true));
+                    JourneyHost.Children.Add(ManualSection(
+                        moduleId,
+                        "Manual steps, commands and the script",
+                        "What Build does, as separate steps: read or keep a copy of the script, check its hash, clone several VMs in one line, and address each one.",
+                        manual));
+                }
                 else if (vmGuided)
                 {
+                    AddDataDriveNotice();
                     JourneyHost.Children.Add(EnvironmentPrepCard(forHyperV: true));
                     JourneyHost.Children.Add(HostCard());
                     JourneyHost.Children.Add(ConfirmCard());
@@ -2156,8 +2269,13 @@ public partial class MainWindow : Window
                 }
                 else
                 {
-                    if (LabEnvironment.Hosting(_project) != LabEnvironment.HostingHyperV)
-                        JourneyHost.Children.Add(EnvironmentPrepCard(forHyperV: false));
+                    if (!LabEnvironment.IsVirtualized(LabEnvironment.Hosting(_project)))
+                    {
+                        AddDataDriveNotice();
+                        // Servers that already run need no install media or templates. The readiness file reports their updates.
+                        if (LabHave.Machines(DesignAnswers.Latest(_project.Answers)) != LabHave.Running)
+                            JourneyHost.Children.Add(EnvironmentPrepCard(forHyperV: false));
+                    }
                     JourneyHost.Children.Add(ReadinessGuideCard(observed, rowRoles));
                     var extra = observed.Where(item => item.Role is null || !rowRoles.Contains(item.Role)).ToList();
                     if (extra.Count > 0)
@@ -2191,6 +2309,11 @@ public partial class MainWindow : Window
                 lockedStack.Children.Add(element);
 
             ApplyLockedReadOnly(lockedStack);
+            if (sealedView)
+            {
+                JourneyHost.Children.Add(SealedFrame(lockedStack));
+                return;
+            }
 
             var lockedFrame = new Border
             {
@@ -2206,6 +2329,10 @@ public partial class MainWindow : Window
             AutomationProperties.SetAutomationId(lockedFrame, "LockedStepContent");
             JourneyHost.Children.Add(lockedFrame);
         }
+
+        // In a ceremony the seal comes last, after everything the step asks for, and opens its own dialog.
+        if (!isLocked && planned.Availability == ModuleAvailability.Active && SealsThroughDialog(planned))
+            JourneyHost.Children.Add(SealCallout(planned.Module.Id, step.RailTitle ?? step.Title));
     }
 
     private Border LockedStepBanner(string detail)
@@ -2220,13 +2347,16 @@ public partial class MainWindow : Window
             Margin = new Thickness(0, 2, 10, 0)
         };
         var text = new StackPanel();
-        text.Children.Add(new TextBlock
+        // A border has no place in the accessibility tree, so the heading carries the id.
+        var heading = new TextBlock
         {
             Text = "Locked \u2014 Read-only view",
             FontWeight = FontWeights.SemiBold,
             FontSize = 13.5,
             Foreground = Freeze("#334155")
-        });
+        };
+        AutomationProperties.SetAutomationId(heading, "LockedStepBanner");
+        text.Children.Add(heading);
         text.Children.Add(new TextBlock
         {
             Text = detail,
@@ -2249,7 +2379,6 @@ public partial class MainWindow : Window
             Margin = new Thickness(0, 0, 0, 12),
             Child = row
         };
-        AutomationProperties.SetAutomationId(banner, "LockedStepBanner");
         return banner;
     }
 
@@ -2276,7 +2405,10 @@ public partial class MainWindow : Window
             var id = AutomationProperties.GetAutomationId(button) ?? "";
             var viewOnly = id == "ManualSteps"
                 || id.StartsWith("ToggleScript-", StringComparison.Ordinal)
-                || id.StartsWith("StepGuide-", StringComparison.Ordinal);
+                || id.StartsWith("StepGuide-", StringComparison.Ordinal)
+                || id.StartsWith("CodeSummary-", StringComparison.Ordinal)
+                || id.StartsWith("Section-", StringComparison.Ordinal)
+                || id is "PrintCloseout" or "BreakSeal" or "RemoveCeremonyKeys";
             if (!viewOnly)
                 button.IsEnabled = false;
             return;
@@ -2306,15 +2438,27 @@ public partial class MainWindow : Window
 
     /// <summary>The readiness command for one server, as the guide and the manual rows show it.</summary>
     private string ReadinessCommand(LabMachine machine) =>
-        ".\\Get-LabServerReadiness.ps1 -IntendedRole " + machine.ReadinessRole + " -OutputPath " + ReadinessOutputPath(machine.Name);
+        ".\\Get-LabServerReadiness.ps1 -IntendedRole " + machine.ReadinessRole + " -OutputPath " + LabHost.PathArg(ReadinessOutputPath(machine.Name));
 
     /// <summary>One card: each server to read, its import state and findings, and Collect, which opens the guide for it.</summary>
+    private static void AddCompletedGroup(Panel parent, StackPanel rows, string title, string id)
+    {
+        if (rows.Children.Count == 0) return;
+        var group = new Expander
+        {
+            Header = title + " (" + rows.Children.Count + ")",
+            Content = rows, Margin = new Thickness(0, 10, 0, 4)
+        };
+        AutomationProperties.SetAutomationId(group, id);
+        parent.Children.Add(group);
+    }
+
     private Border ReadinessGuideCard(IReadOnlyList<Observation> observed, IReadOnlySet<string> roles)
     {
         var plan = LabInventory.Plan(_project!);
         var machines = plan.ToRead;
         var stack = new StackPanel();
-        var imported = machines.Count(machine => observed.Any(item => item.Role == machine.ReadinessRole));
+        var imported = machines.Count(machine => ObservationStore.ReadinessFor(observed, machine, plan.Machines) is not null);
         stack.Children.Add(new TextBlock { Text = "Collect readiness from each server", FontSize = 15, FontWeight = FontWeights.SemiBold });
         var assumed = ObservationStore.Assumed(_project!);
         var progress = new TextBlock
@@ -2328,10 +2472,11 @@ public partial class MainWindow : Window
         };
         AutomationProperties.SetAutomationId(progress, "ReadinessProgress");
         stack.Children.Add(progress);
+        var completed = new StackPanel();
 
         foreach (var machine in machines)
         {
-            var observation = observed.LastOrDefault(item => item.Role == machine.ReadinessRole);
+            var observation = ObservationStore.ReadinessFor(observed, machine, plan.Machines);
             var blockers = observation?.Blockers.Count ?? 0;
             var notes = observation?.Notes.Count ?? 0;
             var dot = new System.Windows.Shapes.Ellipse
@@ -2351,7 +2496,7 @@ public partial class MainWindow : Window
                 Text = observation is null
                     ? "Not imported yet"
                     : "Imported from " + (observation.Host ?? "a server") + (observation.Synthetic ? " (synthetic)" : "")
-                        + (blockers > 0 ? " · " + blockers + (blockers == 1 ? " blocker" : " blockers") : notes > 0 ? " · " + notes + (notes == 1 ? " note" : " notes") : ""),
+                        + (blockers > 0 ? " · " + blockers + (blockers == 1 ? " blocker" : " blockers") : ""),
                 Foreground = blockers > 0 ? (Brush)FindResource("ErrorInk") : (Brush)FindResource("Muted"),
                 FontSize = 12,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -2396,28 +2541,33 @@ public partial class MainWindow : Window
             entry.Children.Add(row);
             if (observation is not null)
             {
-                var lines = observation.Status is null
-                    ? [("Imported before Foundry evaluated observations. Collect again.", true)]
-                    : observation.Blockers.Select(text => ("Blocker: " + text, true)).Concat(observation.Notes.Select(text => ("Note: " + text, false))).ToList();
-                var first = true;
-                foreach (var (text, blocker) in lines)
-                {
-                    var finding = new TextBlock
+                var attention = observation.Status is null
+                    ? observation.Blockers.Prepend("Imported before Foundry evaluated observations. Collect again.")
+                    : observation.Blockers;
+                foreach (var blocker in attention)
+                    entry.Children.Add(new TextBlock
                     {
-                        Text = text,
-                        TextWrapping = TextWrapping.Wrap,
-                        FontSize = 12,
-                        Foreground = blocker ? (Brush)FindResource("ErrorInk") : (Brush)FindResource("Muted"),
-                        Margin = new Thickness(24, 0, 0, 4)
+                        Text = "Blocker · " + blocker, TextWrapping = TextWrapping.Wrap,
+                        Foreground = (Brush)FindResource("ErrorInk"), Margin = new Thickness(24, 0, 0, 4)
+                    });
+                if (notes > 0)
+                {
+                    var details = new StackPanel();
+                    foreach (var note in observation.Notes)
+                        details.Children.Add(Muted(note, 12));
+                    var more = new Expander
+                    {
+                        Header = notes + (notes == 1 ? " note" : " notes"), Content = details,
+                        Margin = new Thickness(22, 0, 0, 6)
                     };
-                    if (first)
-                        AutomationProperties.SetAutomationId(finding, "Findings-ReadinessFor-" + machine.ReadinessRole);
-                    first = false;
-                    entry.Children.Add(finding);
+                    AutomationProperties.SetAutomationId(more, "Findings-ReadinessFor-" + machine.ReadinessRole);
+                    entry.Children.Add(more);
                 }
             }
 
-            stack.Children.Add(new Border
+            var clear = observation is { Status: "ok", Synthetic: false } && blockers == 0
+                && string.Equals(observation.Host, machine.Name, StringComparison.OrdinalIgnoreCase);
+            (clear ? completed : stack).Children.Add(new Border
             {
                 BorderBrush = CommandLine,
                 BorderThickness = new Thickness(0, 1, 0, 0),
@@ -2425,6 +2575,8 @@ public partial class MainWindow : Window
             });
         }
 
+        AddCompletedGroup(stack, completed, "Imported without blockers", "ReadyMachines");
+        AddHostReadiness(stack);
         stack.Children.Add(SkipCollectionBox(
             "SkipReadinessCollection",
             ObservationStore.QuestionAssumed,
@@ -2466,21 +2618,7 @@ public partial class MainWindow : Window
         return card;
     }
 
-    /// <summary>Whether a path exists on this computer. Foundry often runs on the Hyper-V host, so this is a useful hint, never a rule.</summary>
-    private static string? LocalHint(string? path, bool file)
-    {
-        if (string.IsNullOrWhiteSpace(path))
-            return null;
-        try
-        {
-            var found = file ? File.Exists(path.Trim()) : Directory.Exists(path.Trim());
-            return found ? "Found on this computer." : "Not found on this computer. That is fine when this is not the Hyper-V host.";
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-        {
-            return null;
-        }
-    }
+    private const string HostPathHint = "Enter paths on the VM host. Browse shows files on this computer.";
 
     /// <summary>The Hyper-V host's switch, templates and VM folder: a form until saved, then a summary with Change.</summary>
     private Border HostCard()
@@ -2499,7 +2637,7 @@ public partial class MainWindow : Window
             var details = new StackPanel();
             details.Children.Add(new TextBlock
             {
-                Text = "Every Build command uses these. Foundry runs none of them.",
+                Text = "Every Build command uses these settings. " + HostPathHint,
                 Foreground = (Brush)FindResource("Muted"),
                 Margin = new Thickness(0, 2, 0, 10)
             });
@@ -2521,15 +2659,23 @@ public partial class MainWindow : Window
             }
 
             Fact("Network", switchSummary, id: readyToBuild ? null : "HostSwitch");
-            Fact("Server template", saved.ServerTemplate, LocalHint(saved.ServerTemplate, true), "HostServerTemplate");
-            if (LabHost.NeedsSeparateJumpTemplate(plan))
+            foreach (var group in LabMedia.Groups(plan))
             {
-                var jumpPath = saved.JumpTemplate ?? LabHost.Suggested(plan).JumpTemplate ?? "";
-                Fact("Jump server Desktop template", jumpPath, LocalHint(jumpPath, true), "HostJumpTemplate");
+                var (label, template, id) = group.Id switch
+                {
+                    LabMedia.GroupDesktop => ("Jump server Desktop", saved.JumpTemplate ?? LabHost.Suggested(plan).JumpTemplate ?? "", "HostJumpTemplate"),
+                    LabMedia.GroupClient => ("Windows 11", saved.ClientTemplate ?? "", "HostClientTemplate"),
+                    _ => ("Server", saved.ServerTemplate, "HostServerTemplate")
+                };
+                if (LabHost.MediaOf(saved, group.Id) == LabMedia.Iso)
+                {
+                    var iso = LabHost.IsoOf(saved, group);
+                    Fact(label + " ISO", iso, null, id);
+                }
+                else
+                    Fact(label + " template", template, null, id);
             }
-            if (plan.ToBuild.Any(machine => machine.IsClient))
-                Fact("Windows 11 template", saved.ClientTemplate ?? "", LocalHint(saved.ClientTemplate, true));
-            Fact("VM folder", saved.VmRoot, LocalHint(saved.VmRoot, false), "HostVmRoot");
+            Fact("VM folder", saved.VmRoot, null, "HostVmRoot");
             Fact("Each VM", saved.MemoryGb + " GB memory, " + saved.Processors + (saved.Processors == 1 ? " processor" : " processors")
                 + (LabWorkspace.UseDataDisk(_project) ? ", " + LabWorkspace.DataDiskGb(saved) + " GB D:\\ data disk" : ""));
             Fact("Working directory", LabWorkspace.Folder(_project));
@@ -2580,9 +2726,16 @@ public partial class MainWindow : Window
         {
             SwitchMode = saved.SwitchMode,
             SwitchName = saved.SwitchName,
+            EarlierNames = saved.EarlierNames,
             ServerTemplate = saved.ServerTemplate,
             JumpTemplate = saved.JumpTemplate ?? LabHost.Suggested(plan).JumpTemplate,
             ClientTemplate = saved.ClientTemplate,
+            ServerMedia = saved.ServerMedia,
+            JumpMedia = saved.JumpMedia,
+            ClientMedia = saved.ClientMedia,
+            ServerIso = saved.ServerIso,
+            JumpIso = saved.JumpIso,
+            ClientIso = saved.ClientIso,
             VmRoot = saved.VmRoot,
             MemoryGb = saved.MemoryGb,
             Processors = saved.Processors,
@@ -2592,7 +2745,7 @@ public partial class MainWindow : Window
         };
         stack.Children.Add(new TextBlock
         {
-            Text = "Tell Foundry about the host once. Every Build command then uses your switch, templates and folder.",
+            Text = "Set the switch, media and VM folder once. " + HostPathHint,
             Foreground = (Brush)FindResource("Muted"),
             Margin = new Thickness(0, 2, 0, 12)
         });
@@ -2644,7 +2797,7 @@ public partial class MainWindow : Window
         switchHint.Margin = new Thickness(22, 2, 0, 0);
         stack.Children.Add(switchHint);
 
-        // A path box with Browse and a hint that says whether this computer has it.
+        // A path box with Browse and guidance for the host.
         TextBox PathRow(string label, string id, string? value, bool file, string help)
         {
             stack.Children.Add(Label(label));
@@ -2655,9 +2808,7 @@ public partial class MainWindow : Window
             row.Children.Add(browse);
             row.Children.Add(box);
             stack.Children.Add(row);
-            var hint = Hint(LocalHint(value, file) is { } local ? help + " " + local : help);
-            stack.Children.Add(hint);
-            box.TextChanged += (_, _) => hint.Text = LocalHint(box.Text, file) is { } found ? help + " " + found : help;
+            stack.Children.Add(Hint(help));
             browse.Click += (_, _) =>
             {
                 if (file)
@@ -2676,15 +2827,34 @@ public partial class MainWindow : Window
             return box;
         }
 
-        var serverTemplate = PathRow("Server template VHDX", "HostServerTemplate", draft.ServerTemplate, true,
-            "A sysprepped (generalized) " + (plan.ToBuild.FirstOrDefault(machine => !machine.IsClient && machine.Key != LabNames.JumpServer)?.Os ?? plan.ToBuild.FirstOrDefault(machine => !machine.IsClient)?.Os ?? "Windows Server") + " VHDX. Each VM gets a differencing disk on it, so keep it read-only.");
-        TextBox? jumpTemplate = null;
-        if (LabHost.NeedsSeparateJumpTemplate(plan))
-            jumpTemplate = PathRow("Jump server Desktop template VHDX", "HostJumpTemplate", draft.JumpTemplate ?? LabHost.Suggested(plan).JumpTemplate, true,
-                "A sysprepped Windows Server Desktop Experience VHDX for the Tier 0 PKI jump server (certsrv.msc, pkiview.msc, RSAT) while the other Tier 0 servers use Server Core.");
-        TextBox? clientTemplate = null;
-        if (plan.ToBuild.Any(machine => machine.IsClient))
-            clientTemplate = PathRow("Windows 11 template VHDX", "HostClientTemplate", draft.ClientTemplate, true, "A sysprepped Windows 11 VHDX for the test client.");
+        // One row per machine group: a template VHDX (recommended) or an ISO to install from.
+        stack.Children.Add(Label("Where each group of VMs comes from"));
+        var mediaRows = new List<MediaRowState>();
+        Action refreshMediaNote = () => { };
+        foreach (var group in LabMedia.Groups(plan))
+        {
+            var (templateValue, templateHelp, legacyId) = group.Id switch
+            {
+                LabMedia.GroupDesktop => (draft.JumpTemplate ?? LabHost.Suggested(plan).JumpTemplate,
+                    "A sysprepped Windows Server Desktop Experience VHDX for the Tier 0 PKI jump server (certsrv.msc, pkiview.msc, RSAT) while the other Tier 0 servers use Server Core.",
+                    "HostJumpTemplate"),
+                LabMedia.GroupClient => (draft.ClientTemplate ?? "D:\\Hyper-V\\Templates\\Win11.vhdx", "A sysprepped Windows 11 VHDX for the test client.", "HostClientTemplate"),
+                _ => (draft.ServerTemplate,
+                    "A sysprepped (generalized) " + group.Machines[0].Os + " VHDX. Keep it read-only. VMs copy it or share it, as the design chose.",
+                    "HostServerTemplate")
+            };
+            var row = MediaRow(stack, "Host", group, LabHost.MediaOf(draft, group.Id), "template VHDX", templateValue,
+                "Virtual hard disk (*.vhdx)|*.vhdx", templateHelp, LabHost.IsoOf(draft, group), changed: () => refreshMediaNote());
+            // The template boxes keep the ids the UI checks have always used.
+            AutomationProperties.SetAutomationId(row.TemplateBox, legacyId);
+            mediaRows.Add(row);
+        }
+
+        var mediaNote = MediaNote(mediaRows);
+        refreshMediaNote = mediaNote.Refresh;
+        stack.Children.Add(mediaNote.Element);
+        MediaRowState? MediaFor(string id) => mediaRows.FirstOrDefault(row => row.Group.Id == id);
+
         var vmRoot = PathRow("VM folder", "HostVmRoot", draft.VmRoot, false, "Each VM gets a folder here, with its disk and configuration. The build creates it when missing.");
 
         stack.Children.Add(Label("Each VM"));
@@ -2700,6 +2870,8 @@ public partial class MainWindow : Window
         stack.Children.Add(sizes);
         stack.Children.Add(Hint("4 GB and 2 processors suit every lab server. A domain controller or CA rarely needs more."));
 
+        // Only a lab that already has the data disk shows it. New labs keep everything on C:.
+        var hasDataDisk = plan.DataDisk || draft.IncludeDataDisk == true;
         var dataDiskRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
         var includeDataDisk = new CheckBox
         {
@@ -2717,8 +2889,11 @@ public partial class MainWindow : Window
         dataDiskRow.Children.Add(includeDataDisk);
         dataDiskRow.Children.Add(dataDiskGb);
         dataDiskRow.Children.Add(new TextBlock { Text = "GB dynamic VHDX (working directory: " + LabWorkspace.Folder(_project) + ")", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0) });
-        stack.Children.Add(dataDiskRow);
-        stack.Children.Add(Hint("Keeps scripts, updates, ceremony transcripts, and backups on D:\\ instead of C:\\. Change the working directory under Machines > More options."));
+        if (hasDataDisk)
+        {
+            stack.Children.Add(dataDiskRow);
+            stack.Children.Add(Hint("Keeps scripts, updates, ceremony transcripts, and backups on D:\\ instead of C:\\. Change the working directory under Machines > More options."));
+        }
 
         TextBox? uplinkBox = null;
         if (plan.UplinkSwitch == LabNetwork.ExternalSwitchPlaceholder)
@@ -2744,14 +2919,21 @@ public partial class MainWindow : Window
             {
                 SwitchMode = existing.IsChecked == true ? HyperVHost.ExistingSwitch : HyperVHost.CreateSwitch,
                 SwitchName = switchName.Text,
-                ServerTemplate = serverTemplate.Text,
-                JumpTemplate = jumpTemplate?.Text,
-                ClientTemplate = clientTemplate?.Text,
+                EarlierNames = draft.EarlierNames ?? false,
+                ServerTemplate = MediaFor(LabMedia.GroupServers)?.TemplateBox.Text ?? draft.ServerTemplate,
+                JumpTemplate = MediaFor(LabMedia.GroupDesktop)?.TemplateBox.Text,
+                ClientTemplate = MediaFor(LabMedia.GroupClient)?.TemplateBox.Text,
+                ServerMedia = MediaFor(LabMedia.GroupServers)?.Media,
+                JumpMedia = MediaFor(LabMedia.GroupDesktop)?.Media,
+                ClientMedia = MediaFor(LabMedia.GroupClient)?.Media,
+                ServerIso = MediaFor(LabMedia.GroupServers)?.IsoBox.Text,
+                JumpIso = MediaFor(LabMedia.GroupDesktop)?.IsoBox.Text,
+                ClientIso = MediaFor(LabMedia.GroupClient)?.IsoBox.Text,
                 VmRoot = vmRoot.Text,
                 MemoryGb = int.TryParse(memory.Text.Trim(), out var gb) ? gb : 0,
                 Processors = int.TryParse(processors.Text.Trim(), out var count) ? count : 0,
                 UplinkSwitchName = uplinkBox?.Text ?? draft.UplinkSwitchName,
-                IncludeDataDisk = includeDataDisk.IsChecked == true,
+                IncludeDataDisk = hasDataDisk ? includeDataDisk.IsChecked == true : draft.IncludeDataDisk,
                 DataDiskGb = int.TryParse(dataDiskGb.Text.Trim(), out var dgb) ? dgb : LabWorkspace.DefaultDataDiskGb
             };
             var problems = LabHost.Check(host, plan);
@@ -2791,13 +2973,13 @@ public partial class MainWindow : Window
     /// Asks the person to settle the inventory's names and addresses before the first VM, since a built VM keeps its
     /// name. A later rename or address change asks again.
     /// </summary>
-    private Border ConfirmCard()
+    private Border ConfirmCard(bool numbered = true)
     {
         var plan = LabInventory.Plan(_project!);
         var confirmation = _project!.InventoryConfirmed;
         var confirmed = LabActivity.Confirmed(_project, plan);
         var stack = new StackPanel();
-        stack.Children.Add(new TextBlock { Text = "2. Confirm names and addresses", FontSize = 15, FontWeight = FontWeights.SemiBold });
+        stack.Children.Add(new TextBlock { Text = (numbered ? "2. " : "") + "Confirm names and addresses", FontSize = 15, FontWeight = FontWeights.SemiBold });
         if (!confirmed)
         {
             var warnText = new TextBlock
@@ -2845,7 +3027,7 @@ public partial class MainWindow : Window
             };
             var text = new TextBlock();
             text.Inlines.Add(new System.Windows.Documents.Run(machine.Name) { FontWeight = FontWeights.SemiBold });
-            text.Inlines.Add(new System.Windows.Documents.Run("  " + (machine.Offline ? "offline" : machine.Address ?? "no address")) { Foreground = (Brush)FindResource("Muted") });
+            text.Inlines.Add(new System.Windows.Documents.Run("  " + (machine.Offline ? "offline" : machine.KnownAddress ?? (plan.OwnNetwork ? "address from your network" : "no address"))) { Foreground = (Brush)FindResource("Muted") });
             chip.Child = text;
             list.Children.Add(chip);
         }
@@ -2859,7 +3041,7 @@ public partial class MainWindow : Window
             {
                 LabActivity.Confirm(_project!, LabInventory.Plan(_project!), DateTimeOffset.Now);
                 SaveProject();
-                ShowSaved("Confirmed the names and addresses", "Build is on.");
+                ShowSaved("Confirmed the names and addresses", "The inventory is saved.");
                 ShowStep(_stepIndex);
             };
             buttons.Children.Add(confirm);
@@ -2885,8 +3067,7 @@ public partial class MainWindow : Window
         if (LabNames.AnyAddressOpen(_project, plan))
             Open("Change static IPs", "ConfirmChangeIps", InventoryEdit.Addresses);
 
-        // Once both Hyper-V host settings and names/addresses are confirmed, collapse Step 2 so Step 3 (Build each VM) sits at the top.
-        if (confirmed && _project.HyperVHost is not null && !_editingHost)
+        if (confirmed && !_editingHost && !_editingVmwareHost)
         {
             var body = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
             body.Children.Add(new TextBlock
@@ -2947,13 +3128,13 @@ public partial class MainWindow : Window
     /// The last guide for a machine as a small numbered pipeline: each page done (a check), skipped (a dash), stopped at
     /// (an amber !), or not reached (its number). Null before the first guide.
     /// </summary>
-    private FrameworkElement? GuidePipeline(string activity, string subject)
+    private FrameworkElement? GuidePipeline(string activity, string subject, (string Step, string Short)[]? buildPages = null)
     {
         var run = LabActivity.LatestRun(_project!, activity, subject);
         if (run.Count == 0)
             return null;
         var ending = run.LastOrDefault(entry => entry.Step.Length == 0)?.Outcome;
-        var pages = GuidePages[activity];
+        var pages = buildPages ?? GuidePages[activity];
         var states = pages.Select(page =>
         {
             var marked = run.LastOrDefault(entry => entry.Step == page.Step)?.Outcome;
@@ -3019,10 +3200,12 @@ public partial class MainWindow : Window
     /// <summary>Notes the guide's opening, each page's outcome, and how it ended, in the project's activity.</summary>
     private void LogGuide(string activity, string subject, ImportObservationWindow window, DateTimeOffset opened)
     {
-        LabActivity.Add(_project!, opened, activity, subject, "", "opened");
+        // The step the guide was opened from, so its notes thread shows what the guide did.
+        var step = _steps.Count > 0 ? _steps[_stepIndex].ModuleId : null;
+        LabActivity.Add(_project!, opened, activity, subject, "", "opened", moduleId: step);
         var now = DateTimeOffset.Now;
-        foreach (var (step, outcome) in window.Outcomes)
-            LabActivity.Add(_project!, now, activity, subject, step, outcome);
+        foreach (var (page, outcome) in window.Outcomes)
+            LabActivity.Add(_project!, now, activity, subject, page, outcome, moduleId: step);
         var ending = window.Ending switch
         {
             GuideEnding.Finished => activity switch
@@ -3030,6 +3213,7 @@ public partial class MainWindow : Window
                 LabActivity.Build => "built",
                 LabActivity.Forest => "promoted",
                 LabActivity.Guide => "done",
+                "prepare" => "reviewed",
                 LabActivity.Join => "joined",
                 LabActivity.Install or LabActivity.Subordinate => "installed",
                 _ => "imported"
@@ -3045,33 +3229,39 @@ public partial class MainWindow : Window
             GuideEnding.Stopped => "stopped",
             _ => "cancelled"
         };
-        LabActivity.Add(_project!, now, activity, subject, "", ending);
+        LabActivity.Add(_project!, now, activity, subject, "", ending, moduleId: step);
+        OfferIssue(window, opened);
     }
 
     /// <summary>Each machine to build, whether it is marked built, and Build, which opens the guide for it.</summary>
-    private Border BuildCard()
+    private Border BuildCard(bool vmware = false)
     {
-        var plan = LabInventory.Plan(_project!);
-        var host = _project!.HyperVHost;
+        var project = _project!;
+        var plan = LabInventory.Plan(project);
+        // VMware keeps its host settings in the design answers; they are ready once they pass the check.
+        var settings = vmware ? VmwareSettingsNow(plan) : null;
+        var hostReady = settings != null
+            ? LabVmware.Check(settings, plan).Count == 0 && !_editingVmwareHost
+            : project.HyperVHost is not null && !_editingHost;
         var machines = plan.ToBuild;
-        var built = machines.Count(machine => LabHost.IsBuilt(_project, machine.Key));
+        var built = machines.Count(machine => LabHost.IsBuilt(project, machine.Key));
         var stack = new StackPanel();
-        var confirmed = LabActivity.Confirmed(_project, plan);
+        var confirmed = LabActivity.Confirmed(project, plan);
         stack.Children.Add(new TextBlock { Text = "3. Build each VM", FontSize = 15, FontWeight = FontWeights.SemiBold });
         var progress = new TextBlock
         {
-            Text = built + " of " + machines.Count + " built. Build one VM at a time, in the order you need them: the domain controller first. "
-                + "A server's readiness can be collected as soon as it is built.",
+            Text = built + " of " + machines.Count + " built. Open Build for the next machine.",
             Foreground = (Brush)FindResource("Muted"),
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 2, 0, 10)
         };
         AutomationProperties.SetAutomationId(progress, "BuildProgress");
         stack.Children.Add(progress);
+        var completed = new StackPanel();
 
         foreach (var machine in machines)
         {
-            var mark = LabHost.Built(_project, machine.Key);
+            var mark = LabHost.Built(project, machine.Key);
             var dot = new System.Windows.Shapes.Ellipse
             {
                 Width = 10,
@@ -3085,7 +3275,7 @@ public partial class MainWindow : Window
             name.Inlines.Add(new System.Windows.Documents.Run(machine.Name) { FontWeight = FontWeights.SemiBold });
             name.Inlines.Add(new System.Windows.Documents.Run("  " + machine.Title) { Foreground = (Brush)FindResource("Muted"), FontSize = 12 });
             name.Inlines.Add(new System.Windows.Documents.Run(
-                "  · " + (machine.Offline ? "not connected" : machine.Address ?? "no address") + (machine.Uplink ? " + uplink" : "") + (machine.IsClient ? " · TPM" : ""))
+                "  · " + (machine.Offline ? "not connected" : machine.KnownAddress ?? (plan.OwnNetwork ? "address from your network" : "no address")) + (machine.Uplink ? " + uplink" : "") + (machine.NeedsTpm ? " · vTPM" : ""))
             { Foreground = (Brush)FindResource("Muted"), FontSize = 12 });
             var state = new TextBlock
             {
@@ -3104,13 +3294,20 @@ public partial class MainWindow : Window
                 Content = mark is null ? "Build" : "Guide",
                 Style = Chip(mark is null ? "ChipButtonPrimary" : "ChipButtonAccent"),
                 Margin = new Thickness(0),
-                IsEnabled = host is not null && (confirmed || mark is not null),
-                ToolTip = host is null ? "Save the host settings first."
+                IsEnabled = hostReady && (confirmed || mark is not null),
+                ToolTip = !hostReady ? "Save the host settings first."
                     : !confirmed && mark is null ? "Confirm the names and addresses first."
+                    : vmware && machine.IsClient ? "Create " + machine.Name + " in Workstation, install Windows and configure the guest."
                     : "Check the host, create " + machine.Name + ", and set it up."
             };
             AutomationProperties.SetAutomationId(open, "BuildFor-" + machine.Key);
-            open.Click += (_, _) => BuildMachine(target, plan);
+            open.Click += (_, _) =>
+            {
+                if (vmware)
+                    VmwareBuildMachine(target, plan);
+                else
+                    BuildMachine(target, plan);
+            };
             buttons.Children.Add(open);
             if (mark is not null)
             {
@@ -3118,7 +3315,7 @@ public partial class MainWindow : Window
                 AutomationProperties.SetAutomationId(undo, "UnbuildFor-" + machine.Key);
                 undo.Click += (_, _) =>
                 {
-                    LabHost.Unmark(_project!, target.Key);
+                    LabHost.Unmark(project, target.Key);
                     SaveProject();
                     StatusText.Text = target.Name + " is no longer marked built.";
                     ShowStep(_stepIndex);
@@ -3137,7 +3334,8 @@ public partial class MainWindow : Window
             Grid.SetColumn(buttons, 4);
             row.Children.Add(dot);
             row.Children.Add(name);
-            if (GuidePipeline(LabActivity.Build, machine.Name) is { } pipeline)
+            var pages = settings == null ? null : VmwareBuildPages(machine, LabVmware.IsoFor(settings, machine, plan) != null);
+            if (GuidePipeline(LabActivity.Build, machine.Name, pages) is { } pipeline)
             {
                 pipeline.Margin = new Thickness(12, 0, 0, 0);
                 Grid.SetColumn(pipeline, 2);
@@ -3148,14 +3346,15 @@ public partial class MainWindow : Window
             row.Children.Add(buttons);
             var entry = new StackPanel();
             entry.Children.Add(row);
-            stack.Children.Add(new Border { BorderBrush = CommandLine, BorderThickness = new Thickness(0, 1, 0, 0), Child = entry });
+            (mark is null ? stack : completed).Children.Add(new Border { BorderBrush = CommandLine, BorderThickness = new Thickness(0, 1, 0, 0), Child = entry });
         }
 
-        if (host is null || !confirmed)
+        AddCompletedGroup(stack, completed, "Built machines", "BuiltMachines");
+        if (!hostReady || !confirmed)
         {
             stack.Children.Add(new TextBlock
             {
-                Text = host is null ? "Save the host settings above to turn on Build." : "Confirm the names and addresses above to turn on Build.",
+                Text = !hostReady ? "Save the host settings above to turn on Build." : "Confirm the names and addresses above to turn on Build.",
                 Foreground = (Brush)FindResource("Muted"),
                 FontSize = 12,
                 Margin = new Thickness(0, 6, 0, 0)
@@ -3175,22 +3374,27 @@ public partial class MainWindow : Window
         var plan = LabInventory.Plan(_project!);
         var machines = LabJoin.ToJoin(plan);
         var domain = DirectoryTarget.Domain(_project!) ?? "the lab domain";
-        var joined = machines.Count(machine => LabJoin.Joined(_project!, machine.Key) is not null);
+        var joined = machines.Count(machine => LabJoin.Joined(_project!, machine.Key) is not null || LabJoin.Observed(_project!, machine) is not null);
         var stack = new StackPanel();
         stack.Children.Add(new TextBlock { Text = "Join each server to " + domain, FontSize = 15, FontWeight = FontWeights.SemiBold });
         var progress = new TextBlock
         {
             Text = joined + " of " + machines.Count + " joined. The domain exists now, so the member servers and the client can join it, one at a time. "
-                + "The domain controller made the forest" + (plan.ToBuild.Any(machine => machine.Offline) ? ", and an offline CA stays in a workgroup." : "."),
+                + (LabSetup.Existing(DesignAnswers.Latest(_project!.Answers)) ? "The domain has its own domain controller" : "The domain controller made the forest") + (plan.ToBuild.Any(machine => machine.Offline) ? ", and an offline CA stays in a workgroup." : "."),
             Foreground = (Brush)FindResource("Muted"),
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 2, 0, 10)
         };
         AutomationProperties.SetAutomationId(progress, "JoinProgress");
         stack.Children.Add(progress);
+        if (joined < machines.Count)
+            stack.Children.Add(JoinAccountRow());
+        var completed = new StackPanel();
 
         foreach (var machine in machines)
         {
+            // A mark is the person's word. A readiness file that shows the server in the domain is as good.
+            var observed = LabJoin.Observed(_project!, machine);
             var mark = LabJoin.Joined(_project!, machine.Key);
             var dot = new System.Windows.Shapes.Ellipse
             {
@@ -3198,15 +3402,15 @@ public partial class MainWindow : Window
                 Height = 10,
                 Margin = new Thickness(2, 0, 12, 0),
                 VerticalAlignment = VerticalAlignment.Center,
-                Fill = mark is null ? StepBadge : Teal,
-                ToolTip = mark is null ? "Not joined" : "Joined"
+                Fill = mark is null && observed is null ? StepBadge : Teal,
+                ToolTip = mark is null && observed is null ? "Not joined" : "Joined"
             };
             var name = new TextBlock { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
             name.Inlines.Add(new System.Windows.Documents.Run(machine.Name) { FontWeight = FontWeights.SemiBold });
             name.Inlines.Add(new System.Windows.Documents.Run("  " + machine.Title) { Foreground = (Brush)FindResource("Muted"), FontSize = 12 });
             var state = new TextBlock
             {
-                Text = mark is null ? "Not joined" : "Joined " + ProjectOverviews.When(mark.JoinedAt, DateTimeOffset.Now),
+                Text = mark is null ? observed is null ? "Not joined" : "Joined, as its readiness file shows" : "Joined " + ProjectOverviews.When(mark.JoinedAt, DateTimeOffset.Now),
                 Foreground = (Brush)FindResource("Muted"),
                 FontSize = 12,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -3218,14 +3422,28 @@ public partial class MainWindow : Window
             var target = machine;
             var open = new Button
             {
-                Content = mark is null ? "Join" : "Guide",
-                Style = Chip(mark is null ? "ChipButtonPrimary" : "ChipButtonAccent"),
+                Content = mark is null && observed is null ? "Join" : "Guide",
+                Style = Chip(mark is null && observed is null ? "ChipButtonPrimary" : "ChipButtonAccent"),
                 Margin = new Thickness(0),
                 ToolTip = "Put the script on " + machine.Name + ", join it to " + domain + ", restart it, and check."
             };
             AutomationProperties.SetAutomationId(open, "JoinFor-" + machine.Key);
             open.Click += (_, _) => JoinMachine(target, plan);
             buttons.Children.Add(open);
+            if (mark is null && observed is null)
+            {
+                var already = new Button { Content = "Already joined", Style = Chip("ChipButtonMuted"), Margin = new Thickness(6, 0, 0, 0), ToolTip = "You joined " + machine.Name + " to " + domain + " another way, such as your own build process." };
+                AutomationProperties.SetAutomationId(already, "AlreadyJoinedFor-" + machine.Key);
+                already.Click += (_, _) =>
+                {
+                    LabJoin.MarkJoined(_project!, target, DirectoryTarget.Domain(_project!) ?? domain, DateTimeOffset.Now);
+                    SaveProject();
+                    StatusText.Text = target.Name + " is marked joined.";
+                    ShowStep(_stepIndex);
+                };
+                buttons.Children.Add(already);
+            }
+
             if (mark is not null)
             {
                 var undo = new Button { Content = "Not joined", Style = Chip("ChipButtonMuted"), Margin = new Thickness(6, 0, 0, 0), ToolTip = "Clear the mark, for example after you remove it from the domain." };
@@ -3260,9 +3478,10 @@ public partial class MainWindow : Window
 
             row.Children.Add(state);
             row.Children.Add(buttons);
-            stack.Children.Add(new Border { BorderBrush = CommandLine, BorderThickness = new Thickness(0, 1, 0, 0), Child = row });
+            (mark is null && observed is null ? stack : completed).Children.Add(new Border { BorderBrush = CommandLine, BorderThickness = new Thickness(0, 1, 0, 0), Child = row });
         }
 
+        AddCompletedGroup(stack, completed, "Joined machines", "JoinedMachines");
         return GuideCard(stack, "JoinGuide");
     }
 
@@ -3283,38 +3502,37 @@ public partial class MainWindow : Window
         }
 
         var domain = DirectoryTarget.Domain(_project) ?? "the lab domain";
-        var netbios = DirectoryTarget.Netbios(_project);
         var folder = LabWorkspace.Folder(_project);
         var hyperV = DesignAnswers.Value(_project, DesignAnswers.QuestionVmBuild) == "hyperv";
         var first = new List<GuideCommand>();
         if (hyperV)
         {
             var console = "vmconnect.exe localhost " + machine.Name;
-            first.Add(new GuideCommand("On the Hyper-V host: open its console", console, console,
-                "Sign in as the local Administrator. Turn on View > Enhanced session so a paste reaches the VM; otherwise use Clipboard > Type clipboard text."));
+            first.Add(new GuideCommand(GuideActions.Console(machine), "On the Hyper-V host: open its console", console, console,
+                "Sign in as the local Administrator. Turn on View > Enhanced session so a paste reaches the VM; otherwise use " + LabHost.TypedPaste));
         }
 
-        first.Add(SaveScriptCommand(scriptPath, folder, "To read it first, open Manual steps on the step and use Show script."));
-        var run = "Set-Location " + folder + "; " + LabJoin.Line(_project, plan, machine);
-        var account = netbios is { Length: > 0 } ? netbios + "\\Administrator" : "a domain administrator";
+        first.Add(SaveScriptCommand([GuideActions.Destination(machine)], scriptPath, folder, "To read it first, open Manual steps on the step and use Show script."));
+        var run = LabHost.Location(folder) + "; " + LabJoin.Line(_project, plan, machine);
+        var account = LabJoin.Account(_project) ?? "an account that can join computers";
         var steps = new List<GuideStep>
         {
             new("Put the script on it",
                 "Open " + machine.Name + (hyperV ? "'s console on the Hyper-V host" : "") + ", sign in, open Windows PowerShell as an administrator, and paste each block.",
                 first),
             new("Join the domain",
-                "In the same window, join " + machine.Name + " to " + domain + ". The script checks the name, the DNS server and the domain controller first, asks you to type CONFIRM, then asks for " + account + "'s password.",
-                [new GuideCommand("Join " + machine.Name + " to " + domain, run, run,
+                "In the same window, join " + machine.Name + " to " + domain + ". The script checks the name, the DNS server and the domain controller first, asks you to type CONFIRM, then asks for " + (LabJoin.Account(_project) is { } known ? known + "'s password." : account + "."),
+                [new GuideCommand(GuideActions.On(machine, "Join-LabDomain"), "Join " + machine.Name + " to " + domain, run, run,
                     "If Windows says running scripts is disabled, run Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned first. The password goes to Windows; the script does not keep it.")],
                 new GuideStop(
                     "Did it say \"Refusing to continue\"? Fix what it names and run it again. If it says " + machine.Name + " is already joined to " + domain + ", mark it joined instead.",
                     "It is already joined: mark it joined",
                     "It refused: stop here")),
             new("Restart and check",
-                "Restart " + machine.Name + " to finish the join, sign in as " + account + ", and check it. Then mark it joined.",
+                "Restart " + machine.Name + " to finish the join, sign in with a domain account, and check it. Then mark it joined.",
                 [
-                    new GuideCommand("Restart it", "Restart-Computer", "Restart-Computer", "The join takes effect after the restart."),
-                    new GuideCommand("After it restarts: check the join (reads only)", LabJoin.Verify, LabJoin.Verify,
+                    new GuideCommand(GuideActions.On(machine, "Restart-Computer", GuideKind.Restart), "Restart it", "Restart-Computer", "Restart-Computer", "The join takes effect after the restart."),
+                    new GuideCommand(GuideActions.On(machine, "Test-DomainJoin", GuideKind.Check), "After it restarts: check the join (reads only)", LabJoin.Verify, LabJoin.Verify,
                         "Domain should be " + domain + " and PartOfDomain True.")
                 ])
         };
@@ -3454,17 +3672,18 @@ public partial class MainWindow : Window
         if (hyperV)
         {
             var console = "vmconnect.exe localhost " + dc.Name;
-            first.Add(new GuideCommand("On the Hyper-V host: open " + dc.Name + "'s console", console, console,
+            first.Add(new GuideCommand(GuideActions.Console(dc), "On the Hyper-V host: open " + dc.Name + "'s console", console, console,
                 "Sign in as the local Administrator. Turn on View > Enhanced session so a paste reaches the VM; otherwise switch delivery mode to Manual offline file transfer."));
         }
 
-        var saveTarget = "New-Item -ItemType Directory -Force -Path " + folder + " | Out-Null; Set-Location " + folder + Environment.NewLine
-            + "@'" + Environment.NewLine + json + Environment.NewLine + "'@ | Set-Content -Path " + folder + "\\lab-directory.target.json -Encoding ASCII";
-        first.Add(new GuideCommand("Save lab-directory.target.json in " + folder, saveTarget, saveTarget,
-            "Writes the recorded domain target (" + domain + ") so " + scriptName + " reads it directly."));
-        first.Add(SaveScriptCommand(scriptPath, folder, "To read it first, open Manual steps on this step and use Show script."));
+        var saveTarget = "New-Item -ItemType Directory -Force -Path " + LabHost.Quote(folder) + " | Out-Null; " + LabHost.Location(folder) + Environment.NewLine
+            + "@'" + Environment.NewLine + json + Environment.NewLine + "'@ | Set-Content -LiteralPath " + LabHost.Quote(folder + "\\lab-directory.target.json") + " -Encoding ASCII";
+        first.Add(new GuideCommand(GuideActions.Support(GuideActions.Destination(dc)), "Save lab-directory.target.json in " + folder, saveTarget, saveTarget,
+            "Writes the recorded domain target (" + domain + ") so " + scriptName + " reads it directly.",
+            Support: new GuideSupport("lab-directory.target.json", System.Text.Encoding.UTF8.GetBytes(json), folder, [GuideActions.Destination(dc)])));
+        first.Add(SaveScriptCommand([GuideActions.Destination(dc)], scriptPath, folder, "To read it first, open Manual steps on this step and use Show script."));
 
-        var promote = "Set-Location " + folder + "; .\\" + scriptName + " -Lab -TargetPath " + folder + "\\lab-directory.target.json";
+        var promote = LabHost.Location(folder) + "; .\\" + scriptName + " -Lab -TargetPath " + LabHost.PathArg(folder + "\\lab-directory.target.json");
         var account = string.IsNullOrWhiteSpace(netbios) ? "Administrator" : netbios + "\\Administrator";
         var verify = "Get-ADDomain | Select-Object DNSRoot, NetBIOSName, Forest; Get-Service NTDS, DNS, Netlogon | Format-Table Name, Status -AutoSize";
         var steps = new List<GuideStep>
@@ -3476,7 +3695,7 @@ public partial class MainWindow : Window
                 "In the same elevated window on " + dc.Name + ", run " + scriptName + " to create " + domain
                     + (child ? " as a child of " + DirectoryTarget.ForestRoot(_project) + ". It asks for a forest root Enterprise Admin and a DSRM password." : " and install AD DS + DNS. It asks you to confirm the domain name and enter a DSRM password.")
                     + " It does not restart automatically.",
-                [new GuideCommand("Run " + scriptName + " on " + dc.Name, promote, promote,
+                [new GuideCommand(GuideActions.On(dc, child ? "Install-ChildDomain" : "Install-ADForest"), "Run " + scriptName + " on " + dc.Name, promote, promote,
                     "If Windows says running scripts is disabled, run Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned first. Passwords go straight to Windows; Foundry never stores them.")],
                 new GuideStop(
                     "Did it say \"Refusing to continue\"? Fix what it names and run it again. If " + dc.Name + " is already promoted for " + domain + ", finish the guide instead.",
@@ -3485,9 +3704,9 @@ public partial class MainWindow : Window
             new("Restart and verify",
                 "Restart " + dc.Name + " to complete domain controller promotion, sign back in as " + account + ", and confirm AD DS and DNS are running. Then record the step and run Check the forest.",
                 [
-                    new GuideCommand("Restart " + dc.Name, "Restart-Computer", "Restart-Computer",
+                    new GuideCommand(GuideActions.On(dc, "Restart-Computer", GuideKind.Restart), "Restart " + dc.Name, "Restart-Computer", "Restart-Computer",
                         "First boot after promotion takes a couple of minutes while Active Directory and SYSVOL initialize."),
-                    new GuideCommand("After restart: verify AD DS and DNS (reads only)", verify, verify,
+                    new GuideCommand(GuideActions.On(dc, "Test-DomainController", GuideKind.Check), "After restart: verify AD DS and DNS (reads only)", verify, verify,
                         "DNSRoot should be " + domain + " and NTDS, DNS, and Netlogon should all be Running.")
                 ])
         };
@@ -3495,7 +3714,7 @@ public partial class MainWindow : Window
         var title = (child ? "Build child domain on " : "Build new forest on ") + dc.Name;
         var window = new ImportObservationWindow(title, dc.Name, null, _ => ParseResult<string>.Fail(["Nothing to import."]), askForNote: false) { Owner = this };
         window.AddGuide(steps, "");
-        AttachGuideDelivery(window, moduleId + "-" + dc.Key, title, dc.Name);
+        AttachGuideDelivery(window, (child ? "child-" : "forest-") + dc.Key, title, dc.Name);
         window.UseFinish("Done on " + dc.Name);
         var opened = DateTimeOffset.Now;
         var finished = window.ShowDialog() == true;
@@ -3535,7 +3754,7 @@ public partial class MainWindow : Window
         {
             LabCa.EnterpriseRoot => "One guide: put the script on " + machine.Name + ", install " + LabCa.CaName(_project!, moduleId) + " as an Enterprise Admin, and check its key.",
             LabCa.Root when LabCa.IssuesDirectly(plan) => "One guide: put the script on " + machine.Name + ", install " + LabCa.CaName(_project!, moduleId) + ", check its key, and issue a test certificate from it. No CA sits under this root: it issues certificates itself.",
-            _ when LabCa.IsRoot(moduleId) => "One guide: put the script on " + machine.Name + (machine.Offline ? ", which has no network," : "") + " install " + LabCa.CaName(_project!, moduleId) + ", and check its key. Its certificate and CRL go to the enterprise CA later.",
+            _ when LabCa.IsRoot(moduleId) => "One guide: put the script on " + machine.Name + (machine.Offline ? ", which has no network," : "") + " install " + LabCa.CaName(_project!, moduleId) + ", and check its key." + (LabRootCeremony.IsOn(_project!) ? " The next steps sign a sample request and a CRL with it." : " Its certificate and CRL go to the enterprise CA later."),
             _ => "One guide across two machines: " + machine.Name + " writes a request, " + (root?.Name ?? "the root") + " issues it, and " + machine.Name + " installs it and starts."
         };
         var progress = new TextBlock
@@ -3564,13 +3783,13 @@ public partial class MainWindow : Window
             Text = mark is not null
                 ? "Installed " + ProjectOverviews.When(mark.InstalledAt, DateTimeOffset.Now) + " · " + mark.KeyAlgorithm
                 : stale is not null
-                    ? "Marked with " + stale.KeyAlgorithm + "; the design says " + key
+                    ? LabCa.StaleReason(_project!, moduleId) ?? "Review installation."
                     : "Not installed",
             Foreground = stale is not null ? (Brush)FindResource("BannerInk") : (Brush)FindResource("Muted"),
             FontSize = 12,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(12, 0, 12, 0),
-            TextWrapping = TextWrapping.NoWrap
+            MaxWidth = 420, TextWrapping = TextWrapping.Wrap
         };
         AutomationProperties.SetAutomationId(state, "CaState-" + moduleId);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -3583,6 +3802,7 @@ public partial class MainWindow : Window
             ToolTip = what
         };
         AutomationProperties.SetAutomationId(open, "CaInstallFor-" + moduleId);
+        AddPreflight(stack, open, moduleId);
         open.Click += (_, _) => InstallCa(moduleId);
         buttons.Children.Add(open);
         if (mark is not null || stale is not null)
@@ -3592,6 +3812,7 @@ public partial class MainWindow : Window
             undo.Click += (_, _) =>
             {
                 LabCa.Unmark(_project!, moduleId);
+                JourneyPlanner.ReopenStaleCas(_workspace.Journeys, _project!, DateTimeOffset.Now, moduleId);
                 SaveProject();
                 StatusText.Text = machine.Name + " is no longer marked installed.";
                 ShowStep(_stepIndex);
@@ -3635,19 +3856,25 @@ public partial class MainWindow : Window
         var plan = LabInventory.Plan(_project);
         if (LabCa.Machine(plan, moduleId) is not { } machine || LabCa.KeyAlgorithm(_project, moduleId) is not { } key)
             return;
+        if (CaPreflight.Problem(_project, moduleId) is { } problem)
+        {
+            JourneyError.Text = problem;
+            return;
+        }
         var module = _workspace.Journeys.Modules.First(item => item.Id == moduleId);
         var scriptPath = Path.Combine(_workspace.ContentRoot, (module.Script ?? "").Replace('/', Path.DirectorySeparatorChar));
         var rootModule = _workspace.Journeys.Modules.First(item => item.Id == LabCa.Root);
         var approvePath = Path.Combine(Path.GetDirectoryName(Path.Combine(_workspace.ContentRoot, (rootModule.Script ?? "").Replace('/', Path.DirectorySeparatorChar)))!, LabCa.ApproveScriptName);
-        if (!File.Exists(scriptPath) || !File.Exists(approvePath))
+        if (!File.Exists(scriptPath) || LabCa.IsEnterprise(moduleId) && !File.Exists(approvePath))
         {
             JourneyError.Text = "The CA scripts are missing from this build.";
             return;
         }
 
         var folder = LabWorkspace.Folder(_project);
-        var go = "Set-Location " + folder + "; ";
+        var go = LabHost.Location(folder) + "; ";
         var hyperV = DesignAnswers.Value(_project, DesignAnswers.QuestionVmBuild) == "hyperv";
+        var vmware = DesignAnswers.Value(_project, DesignAnswers.QuestionVmBuild) == LabEnvironment.HostingVmware;
         // An Enterprise Admin is the forest root's Administrator, which with a child domain is not the servers' domain.
         var rootNetbios = DirectoryTarget.ForestRootNetbios(_project);
         var enterpriseAdmin = rootNetbios is { Length: > 0 } ? rootNetbios + "\\Administrator (an Enterprise Admin)" : "an Enterprise Admin";
@@ -3656,13 +3883,13 @@ public partial class MainWindow : Window
             : "";
 
         GuideCommand Console(LabMachine target, string signIn) =>
-            new("On the Hyper-V host: open " + target.Name + "'s console", "vmconnect.exe localhost " + target.Name, "vmconnect.exe localhost " + target.Name,
-                "Sign in as " + signIn + ". Turn on View > Enhanced session so a paste reaches the VM; otherwise use Clipboard > Type clipboard text.");
+            new(GuideActions.Console(target), "On the Hyper-V host: open " + target.Name + "'s console", "vmconnect.exe localhost " + target.Name, "vmconnect.exe localhost " + target.Name,
+                "Sign in as " + signIn + ". Turn on View > Enhanced session so a paste reaches the VM; otherwise use " + LabHost.TypedPaste);
 
         string Opening(LabMachine target, string signIn) =>
             "Open " + target.Name + (hyperV ? "'s console on the Hyper-V host" : "") + ", sign in as " + signIn + ", open Windows PowerShell as an administrator, and paste each block.";
 
-        var verify = new GuideCommand("Check " + LabCa.CaName(_project!, moduleId) + " (reads only)", LabCa.Verify(_project!, moduleId), LabCa.Verify(_project!, moduleId),
+        var verify = new GuideCommand(GuideActions.On(machine, "Test-CAInstallation", GuideKind.Check), "Check " + LabCa.CaName(_project!, moduleId) + " (reads only)", LabCa.Verify(_project!, moduleId), LabCa.Verify(_project!, moduleId),
             "CertSvc should be Running. " + LabCa.Expect(key));
         var signInHere = LabCa.IsRoot(moduleId) ? "the local Administrator" : enterpriseAdmin;
         var already = "It is already installed with " + key + ": mark it";
@@ -3672,9 +3899,9 @@ public partial class MainWindow : Window
         var auditLines = audit
             ? new List<GuideCommand>
             {
-                new("Turn on CA auditing", LabCa.AuditLine, LabCa.AuditLine,
+                new(GuideActions.On(machine, "Enable-CAAuditing"), "Turn on CA auditing", LabCa.AuditLine, LabCa.AuditLine,
                     "It audits every CA event (AuditFilter 127), turns on Certification Services success and failure in the audit policy, and restarts CertSvc. The events go to the Security log."),
-                new("Read it back (reads only)", LabCa.AuditCheck, LabCa.AuditCheck, "The filter should read 0x7f (127), and Certification Services should say Success and Failure.")
+                new(GuideActions.On(machine, "Test-CAAuditing", GuideKind.Check), "Read it back (reads only)", LabCa.AuditCheck, LabCa.AuditCheck, "The filter should read 0x7f (127), and Certification Services should say Success and Failure.")
             }
             : [];
         var auditIntro = audit ? " The lab design turns on CA auditing first." : "";
@@ -3694,7 +3921,9 @@ public partial class MainWindow : Window
             _ =>
                 " This is the key ceremony: the witness reads each line aloud before you paste it, and initials it on the ceremony sheet."
         };
-        var templatePatched = LabHost.TemplatePatched(_project, _project.HyperVHost?.ServerTemplate);
+        var templatePatched = hyperV && _project.HyperVHost is { } caHost
+            && LabHost.IsoFor(caHost, machine, plan) is null
+            && LabHost.BuiltFromPatched(_project, LabHost.TemplateFor(caHost, machine, plan), machine);
 
         var updateFolder = LabWorkspace.UpdatesFolder(_project!);
         var installUpdate = LabTransfer.InstallUpdateInVmFrom(_project!);
@@ -3705,50 +3934,60 @@ public partial class MainWindow : Window
                 "Windows Server 2025 lists ML-DSA only with the 2026-05 cumulative update (" + LabTransfer.MlDsaUpdate + ", " + LabTransfer.MlDsaBuild + ") or later. "
                     + "In the same window on " + target.Name + ", check. If it says OK, go on. If it says STOP, install the update, restart, sign in again, and check again.",
                 [
-                    new GuideCommand("Check for ML-DSA (reads only)", LabTransfer.MlDsaCheck, LabTransfer.MlDsaCheck,
-                        templatePatched ? "The template was patched in the VM guide, so it should say OK." : null),
-                    new GuideCommand("Only if it said STOP: install the update", installUpdate, installUpdate,
+                    new GuideCommand(GuideActions.On(target, "Test-MLDSA", GuideKind.Check), "Check for ML-DSA (reads only)", LabTransfer.MlDsaCheck, LabTransfer.MlDsaCheck,
+                        templatePatched ? "The operator marked the template patched. Check the installed guest here." : null),
+                    new GuideCommand(GuideActions.On(target, "Install-WindowsUpdate", optional: true), "Only if it said STOP: install the update", installUpdate, installUpdate,
                         carried
                             ? "It installs the .msu files the first page put on the disk, now in " + updateFolder + ". It can take 20 minutes or more, and it does not restart."
                             : target.Offline
-                                ? "Copy the .msu files into " + updateFolder + " first: with Enhanced session, copy them in the host's File Explorer and paste in the VM's. About 2.4 GB copies slowly this way. It does not restart."
+                                ? "Stage the verified .msu files in " + updateFolder + " using controlled media. Keep the root offline. It does not restart."
                                 : "Windows Update installs it through an uplink. Without one, copy the .msu files into " + updateFolder + " first. It does not restart."),
-                    new GuideCommand("Then restart it", "Restart-Computer", "Restart-Computer",
+                    new GuideCommand(GuideActions.On(target, "Restart-Computer", GuideKind.Restart, optional: true), "Then restart it", "Restart-Computer", "Restart-Computer",
                         "Sign in again, open Windows PowerShell as an administrator, and run the check again." + (carried ? " The transfer disk stays attached." : ""))
                 ]);
 
         var rootMachine = LabCa.Machine(plan, LabCa.RootOf(moduleId));
         var rawTransfer = LabCa.IsEnterprise(moduleId) && rootMachine is not null ? Transfer(rootMachine, plan) : Transfer(machine, plan);
-        var issuing = LabCa.Machine(plan, LabCa.EnterpriseOf(moduleId));
         var hasOfflineCarrier = rawTransfer.Carrier is not null;
         var initialDelivery = !string.IsNullOrWhiteSpace(_project.EnvironmentPrep?.DeliveryMode)
             ? LabEnvironment.DeliveryMode(_project)
             : hasOfflineCarrier ? LabGuideExport.ModeOfflineTransfer : LabGuideExport.ModeCopyPaste;
         var usedCarrierOnFinish = false;
+        var collector = Path.Combine(_workspace.ContentRoot, "discovery", "ca-key-evidence", RootEvidenceHandoff.Collector);
+        if (LabCa.IsRoot(moduleId) && machine.Offline && !File.Exists(collector))
+        {
+            JourneyError.Text = "The offline root key collector is missing from this build.";
+            return;
+        }
 
         List<GuideStep> BuildCaSteps(string deliveryMode)
         {
             var steps = new List<GuideStep>();
             // Only emit VHDX / USB transfer steps when Manual (Offline File Transfer) mode is active.
-            // In Copy/Paste (RDP Enhanced Session) mode, scripts and CRL/CRT/REQ files are copied directly over Enhanced Session.
+            // Console transfers depend on the platform and its guest integration tools.
             var useCarrier = deliveryMode == LabGuideExport.ModeOfflineTransfer && hasOfflineCarrier;
             var carrier = useCarrier ? rawTransfer.Carrier : null;
             var transferHost = useCarrier ? rawTransfer.Host : null;
             usedCarrierOnFinish = carrier is not null;
+            var evidence = LabCa.IsRoot(moduleId) && machine.Offline
+                ? new RootEvidenceHandoff(folder, machine.Name, LabCa.CaName(_project, moduleId),
+                    CaPreflight.Applies(_project) ? LabCa.ReviewId(_project, moduleId) : null)
+                : null;
 
             if (LabCa.IsRoot(moduleId) && carrier is not null)
         {
             // No network and no clipboard to count on: the scripts go in on the transfer disk or the USB drive.
-            var hostFolder = folder + "\\for-" + machine.Name;
+            var hostFolder = LabGuideExport.NewHandoffFolder(folder, machine.Name);
             var fill = new List<GuideCommand> { TransferReady(carrier, transferHost) };
-            fill.Add(SaveScriptCommand(scriptPath, hostFolder, "It goes to " + machine.Name + " on the disk. To read it first, open Manual steps on the step and use Show script."));
-            if (issuing is not null)
-                fill.Add(SaveScriptCommand(approvePath, hostFolder, "You use it on the Enterprise CA step, to issue " + issuing.Name + "'s request on " + machine.Name + "."));
+            fill.Add(SaveScriptCommand([transferHost is null ? "ADMIN" : "HOST"], scriptPath, hostFolder, "It goes to " + machine.Name + " on the disk. To read it first, open Manual steps on the step and use Show script.", GuideActions.Destination(machine)));
+            if (evidence != null)
+                fill.Add(SaveScriptCommand([transferHost is null ? "ADMIN" : "HOST"], collector, hostFolder,
+                    "Carry the read-only key collector with the installation script.", GuideActions.Destination(machine)));
             if (mlDsa)
             {
                 var updates = "New-Item -ItemType Directory -Force -Path " + LabHost.Quote(hostFolder + "\\Updates") + " | Out-Null; "
                     + "Copy-Item -Path " + LabHost.Quote(updateFolder + "\\*.msu") + " -Destination " + LabHost.Quote(hostFolder + "\\Updates");
-                fill.Add(new GuideCommand("ML-DSA, only if the template was not patched: add the update", updates, updates,
+                fill.Add(new GuideCommand(new GuideAction(transferHost is null ? "ADMIN" : "HOST", "Copy-WindowsUpdate", GuideKind.Transfer, machine.Name, true), "ML-DSA, only if the template was not patched: add the update", updates, updates,
                     "Skip it when the VM guide patched the template with " + LabTransfer.MlDsaUpdate + ". Otherwise it adds the .msu files from " + updateFolder + ", about 2.4 GB, so they travel too.",
                     templatePatched));
             }
@@ -3762,7 +4001,7 @@ public partial class MainWindow : Window
             var open = new List<GuideCommand>();
             if (hyperV)
                 open.Add(Console(machine, signInHere));
-            open.Add(TransferOpen(machine, hyperV));
+            open.Add(TransferOpen(machine, hyperV, [Path.GetFileName(scriptPath), RootEvidenceHandoff.Collector], mlDsa));
             steps.Add(new GuideStep("Open it on " + machine.Name,
                 (hyperV ? "Open " + machine.Name + "'s console on the Hyper-V host" : "Plug the USB drive into " + machine.Name + ", sign in at its console")
                     + ", sign in as " + signInHere + ", open Windows PowerShell as an administrator, and copy the scripts in.",
@@ -3773,11 +4012,12 @@ public partial class MainWindow : Window
             var first = new List<GuideCommand>();
             if (hyperV)
                 first.Add(Console(machine, signInHere));
-            first.Add(SaveScriptCommand(scriptPath, folder, "To read it first, open Manual steps on the step and use Show script."));
-            if (LabCa.IsRoot(moduleId) && issuing is not null)
-                first.Add(SaveScriptCommand(approvePath, folder, "You use it on the Enterprise CA step, to issue " + issuing.Name + "'s request here."));
+            first.Add(SaveScriptCommand([GuideActions.Destination(machine)], scriptPath, folder, "To read it first, open Manual steps on the step and use Show script."));
+            if (evidence != null)
+                first.Add(SaveScriptCommand([GuideActions.Destination(machine)], collector, folder, "For the installed root check."));
             steps.Add(new GuideStep("Put the script on it",
-                Opening(machine, signInHere) + (machine.Offline ? " It has no network, so the paste goes through the console: the design carries files by copy and paste." : ""),
+                Opening(machine, signInHere) + (!machine.Offline ? "" : deliveryMode == LabGuideExport.ModeOfflineTransfer
+                    ? " Transfer the files using controlled media." : vmware ? " " + LabVmware.ConsoleTransfer : " Keep the root offline and use its console."),
                 first));
         }
 
@@ -3795,34 +4035,50 @@ public partial class MainWindow : Window
             var direct = LabCa.IsRoot(moduleId) && LabCa.IssuesDirectly(plan);
             var installCommands = new List<GuideCommand>();
             if (ceremonyOn)
-                installCommands.Add(new GuideCommand("Open the ceremony record", LabCa.CeremonyStartFor(_project!), LabCa.CeremonyStartFor(_project!),
+                installCommands.Add(new GuideCommand(GuideActions.On(machine, "Start-CeremonyRecord"), "Open the ceremony record", LabCa.CeremonyStartFor(_project!), LabCa.CeremonyStartFor(_project!),
                     "Before anything else, with the witness present: it starts a transcript of this window in " + LabWorkspace.CeremonyFolder(_project) + ". Write the start time and both names on the ceremony sheet."));
-            installCommands.Add(new GuideCommand("Install " + LabCa.CaName(_project!, moduleId) + " on " + machine.Name, run, run,
+            installCommands.Add(new GuideCommand(GuideActions.On(machine, "Install-RootCA"), "Install " + LabCa.CaName(_project!, moduleId) + " on " + machine.Name, run, run,
                 "If Windows says running scripts is disabled, run Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned first."));
             steps.Add(new GuideStep("Install the CA",
                 "In the same window, install " + LabCa.CaName(_project!, moduleId) + " with " + LabCa.Describe(key) + ". The script shows what it will do and asks you to type CONFIRM." + noCrl + pqc + " It does not restart." + ceremony,
                 installCommands,
                 new GuideStop("Did it say \"Refusing to continue\"? Fix what it names and run it again. If " + machine.Name + " already has this CA with " + key + ", mark it instead.", already, "It refused: stop here")));
             var check = new List<GuideCommand>(auditLines) { verify };
-            if (ceremonyOn)
-                check.Add(new GuideCommand("Close the ceremony record", LabCa.CeremonyEndFor(_project!), LabCa.CeremonyEndFor(_project!),
-                    "It stops the transcript and prints its SHA-256. Both of you write the hash and the end time on the ceremony sheet and sign it. The transcript stays on " + machine.Name + "."));
-            if (LabCa.IsRoot(moduleId) && carrier is not null)
+            if (evidence != null)
             {
-                check.Add(TransferClose(machine, [], ""));
-                if (TransferDetach(carrier, transferHost, machine) is { } detach)
-                    check.Add(detach);
+                var collect = evidence.Collect();
+                check.Add(new GuideCommand(GuideActions.On(machine, "Get-CAKeyEvidence", GuideKind.Collection, optional: true),
+                    evidence.PreflightId == null ? "Collect the installed root key observation" : "Recommended · Collect root key evidence with the witness",
+                    collect, collect,
+                    "Use 64-bit Windows PowerShell. Record the displayed hashes. "
+                    + (evidence.PreflightId == null ? "Retain the observation for review." : "The completed installation event must match this certificate and key. Independent device evidence is still required.")
+                    + (carrier == null ? " Return the JSON files from " + evidence.LocalFolder + " using controlled media." : "")));
+            }
+            if (ceremonyOn)
+                check.Add(new GuideCommand(GuideActions.On(machine, "Stop-CeremonyRecord"), "Close the ceremony record", LabCa.CeremonyEndFor(_project!), LabCa.CeremonyEndFor(_project!),
+                    "It stops the transcript and prints its SHA-256. Both of you write the hash and the end time on the ceremony sheet and sign it. The transcript stays on " + machine.Name + "."));
+            if (carrier != null && evidence != null)
+            {
+                var export = evidence.Export();
+                check.Add(new GuideCommand(GuideActions.On(machine, "Export-CeremonyEvidence", GuideKind.Transfer),
+                    "Return collected evidence and release the disk", export, export,
+                    "Only the selected JSON files travel back. The transcript stays on the root. If collection was skipped, this only releases the disk."));
+                var receive = LabTransfer.FromVm(carrier, transferHost, machine.Name, evidence.ReturnFolder, evidence.Files, optional: true)!;
+                check.Add(new GuideCommand(new GuideAction(transferHost == null ? "ADMIN" : "HOST", "Receive-CeremonyEvidence", GuideKind.Transfer, machine.Name),
+                    transferHost == null ? "Reconnect the USB drive and retrieve evidence" : "Detach and retrieve the root evidence",
+                    receive, receive, "Compare the returned files in " + evidence.ReturnFolder + " with the recorded hashes."
+                    + (evidence.PreflightId == null ? "" : " After marking the CA installed, open Check installed root and select " + evidence.Installation + " and " + evidence.Observation + ".")));
             }
 
             if (LabCa.IsRoot(moduleId) && machine.Offline)
             {
                 var offlineAct = LabEnvironment.OfflineActivationCommands();
-                check.Add(new GuideCommand(
-                    "Optional: activate this offline Root CA without network access (slmgr.vbs /dti -> visualsupport.microsoft.com)",
+                check.Add(new GuideCommand(GuideActions.On(machine, "Start-OfflineActivation", GuideKind.Instruction, optional: true),
+                    "Optional: activate this offline Root CA without network access (slmgr.vbs /dti, then visualsupport.microsoft.com)",
                     offlineAct,
                     offlineAct,
                     "Optional for short-lived labs; required for long-lived or production offline Root/Policy CAs. " + LabEnvironment.MemberActivationNote,
-                    Done: true));
+                    Done: false));
             }
 
             steps.Add(new GuideStep("Check it",
@@ -3834,19 +4090,23 @@ public partial class MainWindow : Window
             if (direct)
             {
                 // A standalone CA holds every request until an operator issues it: the lesson of this lab.
+                var testRequest = LabWorkspace.CreateFolderCommand(folder) + "; " + LabCa.TestRequestLine(folder);
+                var testSubmit = LabCa.TestSubmitLine(LabCaNames.Root(_project!), folder);
+                var testRetrieve = LabCa.TestRetrieveLine(LabCaNames.Root(_project!), folder);
+                var testCheck = LabCa.TestCheck(folder);
                 steps.Add(new GuideStep("Issue a test certificate",
                     "In the same window on " + machine.Name + ", make a request with a new ECDSA P-256 key, submit it, and issue it yourself: a standalone CA holds each request until an operator issues it. "
-                        + "The certificate's own key stays classical; the CA's " + key + " signature is what makes it post-quantum. Then mark it installed.",
+                        + "Compare the ECDSA public key with the CA’s " + key + " signature. You can reopen pqc-test.cer in Inspect a certificate.",
                     [
-                        new GuideCommand("Make the request", go + LabCa.TestRequestLine, go + LabCa.TestRequestLine,
-                            "It writes " + LabCa.TestInf + " and a request for CN=pqc-test.lab, a TLS server certificate. The key stays in the machine store."),
-                        new GuideCommand("Submit it to " + LabCaNames.Root(_project!), LabCa.TestSubmitLine(LabCaNames.Root(_project!)), LabCa.TestSubmitLine(LabCaNames.Root(_project!)),
+                        new GuideCommand(GuideActions.On(machine, "New-TestRequest"), "Make the request", go + testRequest, go + testRequest,
+                            "It writes " + LabCa.TestInf(folder) + " and a request for CN=pqc-test.lab, a TLS server certificate. The key stays in the machine store."),
+                        new GuideCommand(GuideActions.On(machine, "Submit-TestRequest"), "Submit it to " + LabCaNames.Root(_project!), testSubmit, testSubmit,
                             "It should say the request is pending (taken under submission) and print its request ID."),
-                        new GuideCommand("Issue it (as the CA operator)", LabCa.TestIssueLine, LabCa.TestIssueLine,
+                        new GuideCommand(GuideActions.On(machine, "Approve-TestRequest"), "Issue it (as the CA operator)", LabCa.TestIssueLine, LabCa.TestIssueLine,
                             "It uses the request ID from the line above, in the same window. It should say the certificate was issued."),
-                        new GuideCommand("Retrieve and install it", LabCa.TestRetrieveLine(LabCaNames.Root(_project!)), LabCa.TestRetrieveLine(LabCaNames.Root(_project!)),
-                            "It writes " + LabCa.TestCertificate + " and puts the certificate with its key in the computer's Personal store."),
-                        new GuideCommand("Read the certificate (reads only)", LabCa.TestCheck, LabCa.TestCheck,
+                        new GuideCommand(GuideActions.On(machine, "Install-TestCertificate"), "Retrieve and install it", testRetrieve, testRetrieve,
+                            "It writes " + LabCa.TestCertificate(folder) + " and puts the certificate with its key in the computer's Personal store."),
+                        new GuideCommand(GuideActions.On(machine, "Test-Certificate", GuideKind.Check), "Read the certificate (reads only)", testCheck, testCheck,
                             "Issuer should be CN=" + LabCaNames.Root(_project!) + " and Key ECC. " + LabCa.SignatureExpect(key))
                     ]));
             }
@@ -3857,15 +4117,20 @@ public partial class MainWindow : Window
             var hierarchy = LabCa.Hierarchy(moduleId);
             var request = go + LabCa.RequestLine(_project, moduleId);
             var approve = go + LabCa.ApproveLineFor(_project!, hierarchy);
-            var gather = LabCa.GatherLine(_project!, machine, hierarchy);
+            var carryFolder = LabGuideExport.NewHandoffFolder(folder, machine.Name);
+            var response = LabCa.ResponseFiles(_project!, root, hierarchy);
+            var gather = LabCa.GatherLine(_project!, machine, hierarchy, carryFolder);
             var requestFile = LabCa.RequestFileFor(_project!, hierarchy);
             var issuedFile = LabCa.IssuedFileFor(_project!, hierarchy);
             var install = go + LabCa.InstallSubordinateLine(_project!, root, moduleId);
-            var carryFolder = "for-" + machine.Name;
+            var hardenedRequest = CaPreflight.Applies(_project!);
+            var approvalNote = (hardenedRequest ? "Enter the SHA-256 recorded separately on the issuer. " : "")
+                + "Check the subject and type the issuing CA common name (" + LabCa.CaName(_project!, moduleId) + ").";
             steps.Add(new GuideStep("Write the request",
                 "In the same window, write " + LabCa.CaName(_project!, moduleId) + "'s request with " + LabCa.Describe(key) + ". The script shows what it will do and asks you to type CONFIRM." + pqc,
-                [new GuideCommand("Write the request on " + machine.Name, request, request,
-                    "It installs the role and writes " + requestFile + ". The CA does not start until the second run, and it does not publish the default certificate templates.")],
+                [new GuideCommand(GuideActions.On(machine, "New-SubordinateCARequest"), "Write the request on " + machine.Name, request, request,
+                    "It installs the role and writes " + requestFile + ". The CA does not start until the second run, and it does not publish the default certificate templates."
+                    + (hardenedRequest ? " Keep the original request and .evidence.json on the issuer. Record the displayed SHA-256 separately for the root." : ""))],
                 new GuideStop("Did it say \"Refusing to continue\"? Fix what it names and run it again. If " + machine.Name + " already runs this CA with " + key + ", mark it instead.", already, "It refused: stop here")));
 
             var issue = new List<GuideCommand>();
@@ -3877,7 +4142,8 @@ public partial class MainWindow : Window
                 var carryOut = new List<GuideCommand>();
                 if (TransferAttach(carrier, transferHost, machine) is { } attach)
                     carryOut.Add(attach);
-                carryOut.Add(TransferClose(machine, [Path.GetFileName(requestFile)], "the request"));
+                carryOut.Add(SaveScriptCommand([GuideActions.Destination(machine)], approvePath, folder, "Carry the current approval script to the root with this request.", GuideActions.Destination(root)));
+                carryOut.Add(TransferClose(machine, [Path.GetFileName(requestFile), LabCa.ApproveScriptName], "the request and approval script"));
                 if (TransferMove(carrier, transferHost, machine, root) is { } toRoot)
                     carryOut.Add(toRoot);
                 steps.Add(new GuideStep("Carry the request",
@@ -3886,12 +4152,12 @@ public partial class MainWindow : Window
                             ? "Plug the drive into " + machine.Name + ", put the request on it, then move it to " + root.Name + "."
                             : "On the Hyper-V host, give it to " + machine.Name + "; in " + machine.Name + ", put the request on it; then, on the host, move it to " + root.Name + "."),
                     carryOut));
-                issue.Add(TransferOpen(root, hyperV));
-                issue.Add(new GuideCommand("Issue " + LabCa.CaName(_project!, moduleId) + "'s request", approve, approve,
-                    "It prints the request subject (" + LabCa.CaName(_project!, moduleId) + ") and asks you to type CONFIRM. " + root.Name + " has the script from the Root CA guide."));
-                issue.Add(new GuideCommand("Gather the three files for " + machine.Name, gather, gather,
+                issue.Add(TransferOpen(root, hyperV, [Path.GetFileName(requestFile), LabCa.ApproveScriptName]));
+                issue.Add(new GuideCommand(GuideActions.On(root, "Approve-SubordinateCARequest"), "Issue " + LabCa.CaName(_project!, moduleId) + "'s request", approve, approve,
+                    approvalNote));
+                issue.Add(new GuideCommand(GuideActions.On(root, "Export-CertificateChain"), "Gather the three files for " + machine.Name, gather, gather,
                     "The issued certificate, the root certificate (.crt) and the root CRL (.crl), in one folder."));
-                issue.Add(TransferClose(root, [carryFolder + "\\*"], "the three files"));
+                issue.Add(TransferClose(root, response.Select(f => Path.GetRelativePath(folder, Path.Combine(carryFolder, f))).ToList(), "the three files"));
                 if (TransferMove(carrier, transferHost, root, machine) is { } back)
                     issue.Add(back);
                 steps.Add(new GuideStep("Issue it on the root",
@@ -3901,35 +4167,37 @@ public partial class MainWindow : Window
                 steps.Add(new GuideStep("Install and start",
                     "Back on " + machine.Name + ", copy the three files in, then run the second line. It publishes the root to the forest, installs the certificate, and starts the CA.",
                     [
-                        TransferOpen(machine, hyperV),
-                        new GuideCommand("Install " + LabCa.CaName(_project!, moduleId) + " on " + machine.Name, install, install, "It asks you to type CONFIRM. It does not restart.")
+                        TransferOpen(machine, hyperV, response),
+                        new GuideCommand(GuideActions.On(machine, "Install-IssuingCACertificate"), "Install " + LabCa.CaName(_project!, moduleId) + " on " + machine.Name, install, install, "It asks you to type CONFIRM. It does not restart.")
                     ],
                     new GuideStop("Did it say \"Refusing to continue\"? Check the three file names in " + folder + " and run it again.", null, "It refused: stop here")));
             }
             else
             {
-                const string carry = "Copy files between the VMs through the host: with Enhanced session on, copy in one VM's File Explorer and paste in the other's. On Server Core, use a shared folder or a small virtual disk.";
-                issue.Add(SaveScriptCommand(approvePath, folder, "Skip this if " + root.Name + " already has it from the Root CA guide."));
-                issue.Add(new GuideCommand("Issue " + LabCa.CaName(_project!, moduleId) + "'s request", approve, approve,
-                    "It prints the request subject (" + LabCa.CaName(_project!, moduleId) + ") and asks you to type CONFIRM."));
-                issue.Add(new GuideCommand("Gather the three files for " + machine.Name, gather, gather,
+                var carry = deliveryMode == LabGuideExport.ModeOfflineTransfer ? "Use controlled transfer media."
+                    : vmware ? LabVmware.ConsoleTransfer
+                    : hyperV ? "Use the host and Enhanced session if available, or use controlled media." : "Use controlled media. Keep the root offline.";
+                issue.Add(SaveScriptCommand([GuideActions.Destination(root)], approvePath, folder, "Use the current approval script with the reviewed issuance policy."));
+                issue.Add(new GuideCommand(GuideActions.On(root, "Approve-SubordinateCARequest"), "Issue " + LabCa.CaName(_project!, moduleId) + "'s request", approve, approve,
+                    approvalNote));
+                issue.Add(new GuideCommand(GuideActions.On(root, "Export-CertificateChain"), "Gather the three files for " + machine.Name, gather, gather,
                     "The issued certificate, the root certificate (.crt) and the root CRL (.crl), in one folder to carry back."));
                 steps.Add(new GuideStep("Issue it on the root",
                     "Copy " + requestFile + " from " + machine.Name + " to the same folder on " + root.Name + ". " + carry + " Then, on " + root.Name + ":",
                     issue,
                     new GuideStop("Did it say \"Refusing to continue\"? Fix what it names, such as a request that is not in " + folder + ", and run it again.", null, "It refused: stop here")));
                 steps.Add(new GuideStep("Install and start",
-                    "Copy the three files from " + folder + "\\" + carryFolder + " on " + root.Name + " into " + folder + " on " + machine.Name + ". Then, back on " + machine.Name + ", run the second line. It publishes the root to the forest, installs the certificate, and starts the CA.",
-                    [new GuideCommand("Install " + LabCa.CaName(_project!, moduleId) + " on " + machine.Name, install, install,
+                    "Copy the three files from " + carryFolder + " on " + root.Name + (vmware && deliveryMode == LabGuideExport.ModeCopyPaste ? " via the Workstation host" : "") + " into " + folder + " on " + machine.Name + ". Then run the installation command. It publishes the root to the forest, installs the certificate, and starts the CA.",
+                    [new GuideCommand(GuideActions.On(machine, "Install-IssuingCACertificate"), "Install " + LabCa.CaName(_project!, moduleId) + " on " + machine.Name, install, install,
                         "It asks you to type CONFIRM. It does not restart.")],
                     new GuideStop("Did it say \"Refusing to continue\"? Check the three file names in " + folder + " and run it again.", null, "It refused: stop here")));
             }
 
-            var chain = "certutil -verify -urlfetch " + issuedFile;
+            var chain = "certutil -verify -urlfetch " + LabHost.PathArg(issuedFile);
             var checks = new List<GuideCommand>(auditLines)
             {
                 verify,
-                new("Check the chain and revocation (reads only)", chain, chain,
+                new(GuideActions.On(machine, "Test-ChainAndRevocation", GuideKind.Check), "Check the chain and revocation (reads only)", chain, chain,
                     "It should end with \"CertUtil: -verify command completed successfully.\" A CRL that cannot be fetched yet is fine until the publishing step.")
             };
             if (carrier is not null)
@@ -3948,8 +4216,10 @@ public partial class MainWindow : Window
         }
 
         var window = new ImportObservationWindow("Install " + LabCa.CaName(_project!, moduleId), machine.Name, null, _ => ParseResult<string>.Fail(["Nothing to import."]), askForNote: false) { Owner = this };
+        window.ReleaseProblem = () => CaPreflight.Problem(_project, moduleId);
         window.AddGuide(BuildCaSteps(initialDelivery), "");
-        AttachGuideDelivery(window, moduleId + "-" + machine.Key, "Install " + LabCa.CaName(_project!, moduleId), machine.Name, initialDelivery, BuildCaSteps);
+        AttachGuideDelivery(window, moduleId + "-" + machine.Key, "Install " + LabCa.CaName(_project!, moduleId), machine.Name, initialDelivery, BuildCaSteps,
+            LabHierarchies.ByNumber(_project, LabCa.Hierarchy(moduleId))?.FamilyTitle ?? "Primary");
         window.UseFinish("Mark " + machine.Name + " installed");
         var opened = DateTimeOffset.Now;
         var finished = window.ShowDialog() == true;
@@ -3962,11 +4232,18 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (CaPreflight.Problem(_project, moduleId) is { } blocked)
+        {
+            JourneyError.Text = blocked;
+            return;
+        }
         LabCa.MarkInstalled(_project, moduleId, machine, key, DateTimeOffset.Now, auditLines: audit && window.Ending == GuideEnding.Finished);
-        if (LabCa.IsRoot(moduleId) && usedCarrierOnFinish && window.Ending == GuideEnding.Finished)
+        JourneyPlanner.ReopenStaleCas(_workspace.Journeys, _project, DateTimeOffset.Now);
+        if (LabCa.IsRoot(moduleId) && usedCarrierOnFinish && window.Ending == GuideEnding.Finished && window.CompletedTransfer)
             LabHost.MarkTransferDisk(_project, DateTimeOffset.Now);
         SaveProject();
-        ShowSaved(machine.Name + " is marked installed", LabCa.CaName(_project!, moduleId) + " with " + key + ".");
+        ShowSaved(machine.Name + " is marked installed", LabCa.CaName(_project!, moduleId) + " with " + key + "."
+            + (CaPreflight.Applies(_project) && LabCa.IsRoot(moduleId) ? " Next, check the installed root with the installation event and a fresh key observation." : ""));
         ShowStep(_stepIndex);
     }
 
@@ -3986,93 +4263,76 @@ public partial class MainWindow : Window
         var folder = LabWorkspace.Folder(_project);
         var updateFolder = LabWorkspace.UpdatesFolder(_project);
         var template = LabHost.TemplateFor(host, machine, plan);
+        // A machine installed from an ISO has no template: no read-only line, no offline patch, and it installs Windows.
+        var iso = LabHost.IsoFor(host, machine, plan);
         // The folder, the script and the read-only template are one-time: once a guide went through them, later guides
         // fold them away. A new script version or a new template, such as the client's, shows its line again.
         var scriptSha = Hashing.FileSha256(scriptPath);
         var scriptSaved = LabHost.ScriptSaved(_project, scriptSha);
-        var prepChecks = _project.EnvironmentPrep?.CompletedChecks;
-        var prepPatched = prepChecks is { Count: > 0 }
-            && (prepChecks.Contains("hv-cleanup-sysprep") || prepChecks.Contains("hv-compact-lock") || prepChecks.Contains("hv-mldsa-dism"));
-        var templateDone = LabHost.TemplateReadOnly(_project, template)
-            || (prepChecks?.Contains("hv-compact-lock") == true);
+        var templateDone = iso is not null || LabHost.TemplateReadOnly(_project, template);
         // ML-DSA on Windows Server 2025 needs the 2026-05 update, and the offline root cannot get it from Windows Update.
-        // Patched into the template before the first VM, every VM starts with it. Once a VM is built on the template,
+        // Patched into the template before the first VM, every VM starts with it. Once a VM shares the template,
         // patching it would break that VM's differencing disk, so the lines are left out and each VM checks instead.
-        // If Step 0 (Prepare lab environment) already patched/finalized the template, fold these lines away cleanly.
-        var mlDsa = LabTransfer.NeedsMlDsaUpdate(_project) && !machine.IsClient;
-        var templatePatched = LabHost.TemplatePatched(_project, template) || prepPatched;
-        var serversBuilt = _project.MachineBuilds.Any(item => item.Key != LabNames.Client);
-        var patchShown = mlDsa && (templatePatched || !serversBuilt);
+        var mlDsa = LabTransfer.NeedsMlDsaUpdate(_project) && LabMedia.GroupOf(plan, machine)?.Id == LabMedia.GroupServers;
+        var templatePatched = LabHost.TemplatePatched(_project, template);
+        var patchShown = iso is null && mlDsa && !templatePatched && !LabDisks.TemplateInUse(_project);
         var hostSteps = new List<GuideCommand>
         {
-            new(
+            new(GuideActions.Host("Test-HyperVHost", GuideKind.Check),
                 "Check the host (reads only)",
                 LabCommands.HostCheck(plan, host, machine),
                 LabCommands.HostCheck(plan, host, machine),
                 "The values it checks are at the top. It prints one table with OK or STOP on each line, then a verdict. Run it for every VM."),
-            SaveScriptCommand(scriptPath, folder, scriptSaved
+            SaveScriptCommand(["HOST"], scriptPath, folder, scriptSaved
                 ? "An earlier VM saved this version. Open it only if " + folder + " on the host lost the file."
                 : _project.HostPrepared is null ? "Once per host. Later VMs fold this away."
                 : _project.HostPrepared.ScriptSha256 is null ? "Foundry does not know which version an earlier VM saved, so save it once more. Later VMs fold this away."
                 : "This version of " + fileName + " is new since the last VM, so save it again.") with { Done = scriptSaved }
         };
+        GuideCommand? patch = null;
+        GuideCommand? protect = null;
         var updateScript = Path.Combine(Path.GetDirectoryName(scriptPath)!, "Update-LabTemplate.ps1");
         if (patchShown && File.Exists(updateScript))
         {
-            hostSteps.Add(new GuideCommand(
-                "ML-DSA: download " + LabTransfer.MlDsaUpdate + " into " + updateFolder,
-                LabTransfer.CatalogUrl,
-                LabTransfer.CatalogUrl,
-                "Windows Server 2025 lists ML-DSA only with the 2026-05 cumulative update (" + LabTransfer.MlDsaUpdate + ", " + LabTransfer.MlDsaBuild + ") or later, and the offline root never sees Windows Update. "
-                    + "Open the Microsoft Update Catalog in a browser and download the Windows Server 2025 (24H2) x64 file, about 2.4 GB, into " + updateFolder + " on the host. "
-                    + "If the Catalog lists a checkpoint update with it, download that into the same folder. No template yet? The Windows Server 2025 evaluation is at " + LabTransfer.EvaluationUrl + "; this lab needs a GPT (Generation 2) VHDX, sysprepped.",
-                templatePatched));
-            hostSteps.Add(SaveScriptCommand(updateScript, folder, "Once per template. It patches the template offline with DISM.") with { Done = templatePatched });
-            var patch = "Set-Location " + folder + "; .\\Update-LabTemplate.ps1 -Lab -TemplateVhdx " + LabHost.Quote(template) + " -UpdateFolder " + LabHost.Quote(updateFolder);
-            hostSteps.Add(new GuideCommand(
-                "ML-DSA: patch the template before the first VM",
-                patch,
-                patch,
-                "It mounts the template, runs dism /Add-Package with the folder, prints the build before and after, and dismounts it. It shows what it will patch and asks you to type CONFIRM. "
-                    + "It refuses once a VM is built on the template, and when the template is read-only it says how to clear the flag for the patch.",
-                templatePatched));
+            var patchLine = LabHost.Location(folder) + "; .\\Update-LabTemplate.ps1 -Lab -TemplateVhdx " + LabHost.Quote(template) + " -UpdateFolder " + LabHost.Quote(updateFolder);
+            patch = new GuideCommand(GuideActions.Host("Update-HyperVTemplate", optional: true), "Only for an unpatched template that no VM shares", patchLine, patchLine,
+                "Stage " + LabTransfer.MlDsaUpdate + " or later and its prerequisites in " + updateFolder + ". Never change a template that a VM shares.",
+                Confirmation: "I confirmed the ML-DSA update on this template.");
+            hostSteps.Add(SaveScriptCommand(["HOST"], updateScript, folder, "Optional offline update for " + LabTransfer.MlDsaUpdate + " or later."));
+            hostSteps.Add(patch);
         }
 
-        hostSteps.Add(new GuideCommand(
-                "Optional: make the template read-only",
-                ReadOnlyTemplate(template),
-                ReadOnlyTemplate(template),
-                "Do this when the check says \"OK, not read-only yet\"" + (patchShown && !templatePatched ? ", after the patch" : "") + ". Every VM disk is a differencing disk on the template, so a change to the template breaks them all.",
-                templateDone));
-        var hostIntro = scriptSaved && templateDone
-            ? "On the Hyper-V host, open Windows PowerShell as an administrator and check the host. The folder, the script and the read-only template were done for an earlier VM."
-            : "On the Hyper-V host, open Windows PowerShell as an administrator. " + (scriptSaved || templateDone ? "What an earlier VM already did is folded away." : "Do this before the first VM.");
-        var create = "Set-Location " + folder + "; " + LabCommands.VmLine(plan, host, [machine], setUpSwitch: true) + " -Start";
+        if (iso is null)
+        {
+            protect = new GuideCommand(GuideActions.Host("Protect-HyperVTemplate", GuideKind.Run), "Protect the template if it is still writable", ReadOnlyTemplate(template), ReadOnlyTemplate(template),
+                "Check the read-only flag after patching. Changing a template breaks every VM that shares it.",
+                templateDone, "I confirmed this template is read-only.");
+            hostSteps.Add(protect);
+        }
+        var hostIntro = "On the Hyper-V host, check this VM in elevated Windows PowerShell. Reopen earlier instructions if the host or template changed.";
+        var create = LabHost.Location(folder) + "; " + LabCommands.VmLine(plan, host, [machine], setUpSwitch: true) + " -Start";
         var setup = new List<GuideCommand>
         {
-            new("On the host: open its console", "vmconnect.exe localhost " + machine.Name, "vmconnect.exe localhost " + machine.Name,
-                "Finish Windows setup (region, keyboard, the local Administrator password), then sign in. Turn on View > Enhanced session so a paste reaches the VM; otherwise use Clipboard > Type clipboard text."
-                    + (machine.IsClient ? " " + LabEnvironment.Win11LocalAccountNote : ""))
+            new(GuideActions.Console(machine), "On the host: open its console", "vmconnect.exe localhost " + machine.Name, "vmconnect.exe localhost " + machine.Name,
+                (iso is not null
+                    ? "It boots " + Path.GetFileName(iso) + ": press a key when asked, and install Windows. Then install its latest cumulative update. "
+                    : "")
+                + "Finish Windows setup (region, keyboard, " + (machine.IsClient ? "a local administrator" : "the local Administrator password") + "), then sign in. Turn on View > Enhanced session so a paste reaches the VM; otherwise use " + LabHost.TypedPaste)
         };
-        if (mlDsa)
+        if (mlDsa && LabMedia.CheckMlDsaGuest(_project, plan, machine))
         {
-            setup.Add(new GuideCommand(
+            setup.Add(new GuideCommand(GuideActions.Guest(machine, check: true),
                 "In " + machine.Name + ": check for ML-DSA (reads only)",
                 LabTransfer.MlDsaCheck,
                 LabTransfer.MlDsaCheck,
-                "Run before naming and rebooting so you know right away whether this template has ML-DSA. "
-                    + (patchShown
-                        ? "A patched template says OK. "
-                        : "Built on a template that was not patched, it says STOP until " + LabTransfer.MlDsaUpdate + " is installed in this VM. ")
-                    + (machine.Offline
-                        ? "The Root CA guide carries the update in and installs it."
-                        : "Online, Windows Update installs it through an uplink; otherwise copy the .msu in and run " + LabTransfer.InstallUpdateInVmFrom(_project!) + ", then restart.")));
+                "If the check says STOP, install " + LabTransfer.MlDsaUpdate + " or later from verified media, restart and check again."
+                + (machine.Offline ? " Use the offline transfer guide for this CA." : "")));
         }
 
         var address = LabCommands.Addresses(plan, "hyperv", initDataDisk: LabWorkspace.UseDataDisk(_project), workDir: folder)?.Lines.FirstOrDefault(line => line.AutomationId == "AddressFor-" + machine.Key);
         if (address?.Command is { } addressCommand)
         {
-            setup.Add(new GuideCommand(
+            setup.Add(new GuideCommand(GuideActions.Guest(machine),
                 machine.Address is null ? "In " + machine.Name + ": name it" : "In " + machine.Name + ": set its address and name",
                 addressCommand,
                 addressCommand,
@@ -4091,14 +4351,15 @@ public partial class MainWindow : Window
             new("Create the VM",
                 "In the same window, create " + machine.Name + " and start it. The script shows what it will do and asks you to type CONFIRM."
                     + (!machine.Offline && host.SwitchMode == HyperVHost.CreateSwitch && plan.Subnet is { } subnet ? " The first time, it also creates " + LabNetwork.SwitchName + " and gives the host " + subnet.HostAddress + "." : ""),
-                [new GuideCommand("Create " + machine.Name, create, create,
+                [new GuideCommand(GuideActions.Create(machine), "Create " + machine.Name, create, create,
                     machine.Title + ". " + host.MemoryGb + " GB, " + host.Processors + " processors"
-                    + (machine.Offline ? ", adapter not connected" : ", on " + LabHost.Switch(host))
+                    + (machine.Offline ? ", no network adapter" : ", on " + LabHost.Switch(host))
                     + (machine.Uplink && LabHost.Uplink(plan, host) is { } uplink ? ", second adapter on " + uplink : "")
-                    + (machine.IsClient ? ", virtual TPM" : "") + ".")]),
+                    + (machine.NeedsTpm ? ", virtual TPM" : "") + ".")]),
             new("Set it up",
                 "Finish Windows setup in " + machine.Name + ", then give it its name" + (machine.Address is null ? "" : " and address") + ". When it has restarted, mark it built.",
-                setup)
+                setup,
+                Instructions: machine.IsClient ? [(LabEnvironment.Win11AccountTitle, LabEnvironment.Win11LocalAccountHyperV)] : null)
         };
 
         var window = new ImportObservationWindow("Build " + machine.Name, machine.Name, null, _ => ParseResult<string>.Fail(["Nothing to import."]), askForNote: false) { Owner = this };
@@ -4118,12 +4379,14 @@ public partial class MainWindow : Window
             return;
         }
 
-        LabHost.MarkBuilt(_project, machine, DateTimeOffset.Now);
-        // Walked through to the end, the guide's one-time host lines count as done for the next VM.
-        if (window.Ending == GuideEnding.Finished)
-            LabHost.MarkPrepared(_project, scriptSha, template, DateTimeOffset.Now, patched: patchShown);
+        // One time for both: a guide that patched the template did so before it created this VM.
+        var now = DateTimeOffset.Now;
+        LabHost.MarkBuilt(_project, machine, now, existed: window.Ending == GuideEnding.AlreadyDone);
+        if (window.Ending == GuideEnding.Finished && window.Outcomes.Contains(("Prepare the host", "done")))
+            LabHost.MarkPrepared(_project, scriptSha, iso is null ? template : null, now,
+                patched: patch != null && window.Confirmed(patch), readOnly: protect != null && window.Confirmed(protect));
         SaveProject();
-        ShowSaved(machine.Name + " is marked built", "Its name stays. Collect its readiness on the Readiness step when you are ready.");
+        ShowSaved(machine.Name + " is marked built", "Its name stays. Collect its readiness on Read the servers when you are ready.");
         ShowStep(_stepIndex);
     }
 
@@ -4148,14 +4411,14 @@ public partial class MainWindow : Window
         if (carrier == LabTransfer.Vhd && host is not null)
         {
             var create = LabTransfer.CreateDisk(host);
-            return new GuideCommand("On the host: create the transfer disk", create, create,
+            return new GuideCommand(GuideActions.Host("New-TransferDisk", GuideKind.Transfer), "On the host: create the transfer disk", create, create,
                 "Once per lab: an 8 GB dynamic VHDX labeled " + LabTransfer.Label + ", " + LabTransfer.DiskPath(host) + ". If it is there, the line says so and changes nothing.",
                 _project?.HostPrepared?.TransferDiskCreated == true);
         }
 
-        return new GuideCommand("Label the USB drive " + LabTransfer.Label, LabTransfer.LabelUsb, LabTransfer.LabelUsb,
-            "Once: put in the drive's letter in place of E. The lines that follow find the drive by this label, never by its letter.",
-            _project?.HostPrepared?.TransferDiskCreated == true);
+        return new GuideCommand(new GuideAction(host is null ? "ADMIN" : "HOST", "Set-TransferLabel", GuideKind.Input, Optional: true), "Label the USB drive " + LabTransfer.Label, LabTransfer.LabelUsb, LabTransfer.LabelUsb,
+            "If already labeled " + LabTransfer.Label + ", skip this action. Otherwise replace E with the intended USB drive letter.",
+            false);
     }
 
     /// <summary>The host line that fills the disk or drive from a folder and hands it to a VM, or null when it is plugged in by hand.</summary>
@@ -4164,7 +4427,7 @@ public partial class MainWindow : Window
         if (LabTransfer.ToVm(carrier, host, folder, target.Name) is not { } put)
             return null;
         var what = carrier == LabTransfer.Vhd ? "the transfer disk" : "the USB drive";
-        return new GuideCommand(
+        return new GuideCommand(new GuideAction(host is null ? "ADMIN" : "HOST", "Send-TransferFiles", GuideKind.Transfer, target.Name),
             host is null ? "Put them on the USB drive" : "On the host: put them on " + what + " and give it to " + target.Name,
             put,
             put,
@@ -4176,7 +4439,7 @@ public partial class MainWindow : Window
     {
         if (LabTransfer.Between(carrier, host, from.Name, to.Name) is not { } move)
             return null;
-        return new GuideCommand("On the host: move it from " + from.Name + " to " + to.Name, move, move,
+        return new GuideCommand(GuideActions.Host("Move-DiskTo" + to.Name, GuideKind.Transfer, to.Name), "On the host: move it from " + from.Name + " to " + to.Name, move, move,
             "It detaches it from " + from.Name + ", which took it offline, and attaches it to " + to.Name + ".");
     }
 
@@ -4186,7 +4449,7 @@ public partial class MainWindow : Window
         var attach = carrier == LabTransfer.Vhd && host is not null ? LabTransfer.Attach(host, target.Name)
             : carrier == LabTransfer.Usb && host is not null ? LabTransfer.UsbAttach(target.Name)
             : null;
-        return attach is null ? null : new GuideCommand("On the host: give it to " + target.Name, attach, attach,
+        return attach is null ? null : new GuideCommand(GuideActions.Host("Connect-TransferDisk", GuideKind.Transfer, target.Name), "On the host: give it to " + target.Name, attach, attach,
             "If another VM still has it, take it offline there and detach it first.");
     }
 
@@ -4196,25 +4459,25 @@ public partial class MainWindow : Window
         var detach = carrier == LabTransfer.Vhd && host is not null ? LabTransfer.Detach(host, target.Name)
             : carrier == LabTransfer.Usb && host is not null ? LabTransfer.UsbDetach(target.Name)
             : null;
-        return detach is null ? null : new GuideCommand("On the host: take it back from " + target.Name, detach, detach,
+        return detach is null ? null : new GuideCommand(GuideActions.Host("Disconnect-TransferDisk", GuideKind.Transfer, target.Name), "On the host: take it back from " + target.Name, detach, detach,
             "Run it after the line in " + target.Name + " took it offline. The next guide attaches it again.");
     }
 
     /// <summary>The line inside a VM that brings the disk or drive online and copies its files into the working directory.</summary>
-    private GuideCommand TransferOpen(LabMachine target, bool hyperV)
+    private GuideCommand TransferOpen(LabMachine target, bool hyperV, string[] expected, bool updates = false)
     {
         var dest = LabWorkspace.Folder(_project);
-        var open = LabTransfer.OpenInVmTo(dest);
-        return new("In " + target.Name + ": copy what it carries into " + dest, open, open,
-            (hyperV ? "Paste it, or use Clipboard > Type clipboard text in the VM window, which types it. " : "Type or paste it. ")
-            + "It brings the disk online and lists " + dest + ".");
+        var open = LabTransfer.OpenInVmTo(dest, expected, updates);
+        return new(GuideActions.Exchange(target, false), "In " + target.Name + ": copy what it carries into " + dest, open, open,
+            (hyperV ? "Paste it with Enhanced session, or use " + LabHost.TypedPaste + " " : "Type or paste it. ")
+            + "If needed, bring only the verified " + LabTransfer.Label + " disk online in Disk Management. The command copies the expected files and lists " + dest + ".");
     }
 
     /// <summary>The line inside a VM that puts files on the disk or drive and takes it offline.</summary>
     private GuideCommand TransferClose(LabMachine target, IReadOnlyList<string> files, string what)
     {
         var close = LabTransfer.CloseInVmFrom(LabWorkspace.Folder(_project), files);
-        return new GuideCommand(
+        return new GuideCommand(GuideActions.Exchange(target, true, files),
             files.Count == 0 ? "In " + target.Name + ": take it offline" : "In " + target.Name + ": put " + what + " on it and take it offline",
             close,
             close,
@@ -4224,19 +4487,20 @@ public partial class MainWindow : Window
     }
 
     /// <summary>One paste that creates the folder and writes a script there from a here-string.</summary>
-    private static GuideCommand SaveScriptCommand(string scriptPath, string folder, string note)
+    private static GuideCommand SaveScriptCommand(string[] destinations, string scriptPath, string folder, string note, string? receiveOn = null)
     {
         var script = File.ReadAllText(scriptPath).TrimEnd();
         var fileName = Path.GetFileName(scriptPath);
         var lineCount = script.Split('\n').Length;
-        var prepare = "New-Item -ItemType Directory -Force -Path " + folder + " | Out-Null; Set-Location " + folder;
-        var save = "'@ | Set-Content -Path " + folder + "\\" + fileName + " -Encoding ASCII" + Environment.NewLine
+        var prepare = "New-Item -ItemType Directory -Force -Path " + LabHost.Quote(folder) + " | Out-Null; " + LabHost.Location(folder);
+        var save = "'@ | Set-Content -LiteralPath " + LabHost.Quote(Path.Combine(folder, fileName)) + " -Encoding ASCII" + Environment.NewLine
             + "Write-Host 'Saved " + folder + "\\" + fileName + "'";
-        return new GuideCommand(
+        return new GuideCommand(GuideActions.Support(destinations),
             "Create " + folder + " and save " + fileName + " there",
             prepare + Environment.NewLine + "@'" + Environment.NewLine + "    ... the " + lineCount + " lines of " + fileName + " ..." + Environment.NewLine + save,
             prepare + Environment.NewLine + "@'" + Environment.NewLine + script + Environment.NewLine + save,
-            "Copy puts the whole script between @' and '@, so one paste writes the file. " + note);
+            "Copy puts the whole script between @' and '@, so one paste writes the file. " + note,
+            Support: new GuideSupport(fileName, File.ReadAllBytes(scriptPath), folder, destinations, receiveOn));
     }
 
     /// <summary>A collapsed section at the bottom of a step. It stays open across re-renders once opened.</summary>
@@ -4304,29 +4568,29 @@ public partial class MainWindow : Window
 
         var fileName = Path.GetFileName(scriptPath);
         var folder = LabWorkspace.Folder(_project);
-        var putScript = SaveScriptCommand(scriptPath, folder, "To read it first, open Manual steps on the step and use Show script.");
+        var putScript = SaveScriptCommand([GuideActions.Destination(machine)], scriptPath, folder, "To read it first, open Manual steps on the step and use Show script.");
         var first = new List<GuideCommand>();
         var vmBuild = DesignAnswers.Value(_project, DesignAnswers.QuestionVmBuild);
         var hyperV = vmBuild == "hyperv" && machine.Source == MachineSource.Build;
         if (hyperV)
         {
-            // The VMs step named and addressed it. Here the console is the way in, and for an offline VM the only one.
+            // Create the VMs named and addressed it. Here the console is the way in, and for an offline VM the only one.
             var console = "vmconnect.exe localhost " + machine.Name;
-            first.Add(new GuideCommand(
+            first.Add(new GuideCommand(GuideActions.Console(machine),
                 "On the Hyper-V host: open its console",
                 console,
                 console,
                 (machine.Offline ? machine.Name + " is offline, so its console is the only way in. " : "")
-                    + "Turn on View > Enhanced session so a paste reaches the VM; otherwise use Clipboard > Type clipboard text."));
+                    + "Turn on View > Enhanced session so a paste reaches the VM; otherwise use " + LabHost.TypedPaste));
         }
-        else
+        else if (!LabEnvironment.IsVirtualized(vmBuild))
         {
-            // Without the guided Hyper-V build, nothing else in Foundry walks the person through naming the server.
-            var address = LabCommands.Addresses(plan, vmBuild)?.Lines
+            // Only a lab on your own machines lacks a separate VM setup step.
+            var address = LabCommands.Addresses(plan, vmBuild, workDir: folder)?.Lines
                 .FirstOrDefault(line => line.AutomationId == "AddressFor-" + machine.Key);
             if (address?.Command is { } addressCommand)
             {
-                first.Add(new GuideCommand(
+                first.Add(new GuideCommand(GuideActions.On(machine, machine.Offline ? "Set-ComputerName" : "Set-NetworkAndComputerName", GuideKind.Restart, optional: true),
                     "Set its address and name, if you have not yet",
                     addressCommand,
                     addressCommand,
@@ -4340,7 +4604,7 @@ public partial class MainWindow : Window
         var initialDelivery = !string.IsNullOrWhiteSpace(_project.EnvironmentPrep?.DeliveryMode)
             ? LabEnvironment.DeliveryMode(_project)
             : hasOfflineCarrier ? LabGuideExport.ModeOfflineTransfer : LabGuideExport.ModeCopyPaste;
-        var from = folder + "\\from-" + machine.Name;
+        var from = Path.Combine(folder, "from-" + machine.Name, Guid.NewGuid().ToString("N")[..12]);
         var hostJson = from + "\\" + Path.GetFileName(output);
 
         List<GuideStep> BuildReadinessSteps(string deliveryMode)
@@ -4349,35 +4613,33 @@ public partial class MainWindow : Window
             if (useCarrier && rawTransfer.Carrier is { } carrier)
             {
                 var transferHost = rawTransfer.Host;
-                var into = folder + "\\for-" + machine.Name;
+                var into = LabGuideExport.NewHandoffFolder(folder, machine.Name);
                 var fill = new List<GuideCommand>
                 {
                     TransferReady(carrier, transferHost),
-                    SaveScriptCommand(scriptPath, into, "It goes to " + machine.Name + " on the disk. To read it first, open Manual steps on the step and use Show script.")
+                    SaveScriptCommand([transferHost is null ? "ADMIN" : "HOST"], scriptPath, into, "Carry the readiness collector to " + machine.Name + ".", GuideActions.Destination(machine))
                 };
                 if (TransferIn(carrier, transferHost, into, machine) is { } put)
                     fill.Add(put);
                 var inVm = new List<GuideCommand>();
                 if (hyperV)
                     inVm.Add(first[0]);
-                inVm.Add(TransferOpen(machine, hyperV));
-                var collect = "Set-Location " + folder + "; " + ReadinessCommand(machine);
-                var back = LabTransfer.FromVm(carrier, transferHost, machine.Name, from) is { } take
-                    ? take + "; Get-Content " + LabHost.Quote(hostJson) + " -Raw | Set-Clipboard; Write-Host 'The JSON is on the clipboard. Paste it into Foundry.'"
-                    : null;
+                inVm.Add(TransferOpen(machine, hyperV, [fileName]));
+                var collect = LabWorkspace.CreateFolderCommand(folder) + "; " + LabHost.Location(folder) + "; " + ReadinessCommand(machine);
+                var back = LabTransfer.FromVm(carrier, transferHost, machine.Name, from, [Path.GetFileName(output)]);
                 var runCommands = new List<GuideCommand>
                 {
-                    new("Run " + fileName, collect, collect,
+                    new(GuideActions.On(machine, "Get-ServerReadiness", GuideKind.Collection), "Run " + fileName, collect, collect,
                         "It writes " + output + ". If Windows says running scripts is disabled, run Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned first."),
                     TransferClose(machine, [Path.GetFileName(output)], "the JSON")
                 };
                 if (back is not null)
                 {
-                    runCommands.Add(new GuideCommand(
-                        transferHost is null ? "Copy it off the USB drive" : "On the host: take it back and copy the JSON",
+                    runCommands.Add(new GuideCommand(new GuideAction(transferHost is null ? "ADMIN" : "HOST", "Receive-Readiness", GuideKind.Transfer, machine.Name),
+                        transferHost is null ? "Copy it off the USB drive" : "On the host: retrieve the JSON",
                         back,
                         back,
-                        (transferHost is null ? "Plug the drive into this computer first. " : "") + "It copies the JSON into " + from + " and puts it on the clipboard for the next page."));
+                        (transferHost is null ? "Plug the drive into this computer first. " : "") + "Bring " + hostJson + " to Foundry and choose the file on the next page."));
                 }
 
                 return
@@ -4395,40 +4657,42 @@ public partial class MainWindow : Window
                 ];
             }
 
+            var manual = deliveryMode == LabGuideExport.ModeOfflineTransfer;
             var copyFirst = new List<GuideCommand>(first) { putScript };
-            var run = "Set-Location " + folder + "; " + ReadinessCommand(machine)
-                + "; if ($?) { Get-Content " + output + " -Raw | Set-Clipboard; Write-Host 'The JSON is on the clipboard. Paste it into Foundry.' }";
+            var run = LabWorkspace.CreateFolderCommand(folder) + "; " + LabHost.Location(folder) + "; " + ReadinessCommand(machine)
+                + (manual ? "" : "; if ($?) { Get-Content -LiteralPath " + LabHost.Quote(output) + " -Raw | Set-Clipboard; Write-Host 'The JSON is on the clipboard. Paste it into Foundry.' }");
             return
             [
                 new(
                     "Put the script on it",
                     (hyperV
                         ? "Open " + machine.Name + "'s console on the Hyper-V host" + (machine.Offline ? "" : " (or use Remote Desktop)") + ", sign in, open Windows PowerShell as an administrator, and paste each block."
-                        : "Sign in to " + machine.Name + " from its console or Remote Desktop, open Windows PowerShell as an administrator, and paste each block."),
+                        : "Sign in to " + machine.Name + (machine.Offline ? " at its console" : " from its console or Remote Desktop") + ", open Windows PowerShell as an administrator, and paste each block."
+                            + (machine.Offline && !manual && vmBuild == LabEnvironment.HostingVmware ? " " + LabVmware.ConsoleTransfer : "")),
                     copyFirst),
                 new(
                     "Run it",
-                    "In the same window, run the collection as " + ObservationStore.RoleLabel(machine.ReadinessRole) + ". It only reads the computer. When it finishes, the JSON is on the clipboard.",
-                    [new GuideCommand(
-                        "Run " + fileName + " and copy what it wrote",
+                    "In the same window, run the collection as " + ObservationStore.RoleLabel(machine.ReadinessRole) + ". It only reads the computer. "
+                        + (manual ? "Bring " + output + " to Foundry and choose the file on the next page." : "When it finishes, the JSON is on the clipboard."),
+                    [new GuideCommand(GuideActions.On(machine, "Get-ServerReadiness", GuideKind.Collection),
+                        "Run " + fileName + (manual ? " and return the JSON file" : " and copy what it wrote"),
                         run,
                         run,
                         "If Windows says running scripts is disabled (the Windows 11 default), run Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned first. It lasts only for that window.")])
             ];
         }
 
-        var useInitialCarrier = initialDelivery == LabGuideExport.ModeOfflineTransfer && hasOfflineCarrier;
         ImportObservation(
             ObservationStore.ReadinessModule,
             "Collect readiness for " + machine.Name,
-            useInitialCarrier ? (rawTransfer.Host is null ? "this computer" : "the Hyper-V host") : machine.Name,
-            useInitialCarrier ? hostJson : output,
+            machine.Name,
+            output,
             machine.ReadinessRole,
             guide: BuildReadinessSteps(initialDelivery),
             activitySubject: machine.Name,
-            carried: useInitialCarrier,
+            hasOfflineCarrier: hasOfflineCarrier,
             initialDeliveryMode: initialDelivery,
-            rebuildSteps: hasOfflineCarrier ? BuildReadinessSteps : null);
+            rebuildSteps: BuildReadinessSteps);
     }
 
     /// <summary>Where the readiness command on a server writes its file.</summary>
@@ -4471,7 +4735,7 @@ public partial class MainWindow : Window
         string? samplePath = null,
         IReadOnlyList<GuideStep>? guide = null,
         string? activitySubject = null,
-        bool carried = false,
+        bool hasOfflineCarrier = false,
         string? initialDeliveryMode = null,
         Func<string, IReadOnlyList<GuideStep>>? rebuildSteps = null)
     {
@@ -4500,7 +4764,7 @@ public partial class MainWindow : Window
         {
             window.SetCopyStep("If the JSON is not on the clipboard, run this on " + (serverName ?? "the server"));
             window.AddGuide(guide, "Import");
-            AttachGuideDelivery(window, "collect-" + (serverName ?? title), title, serverName, initialDeliveryMode, rebuildSteps);
+            AttachGuideDelivery(window, "collect-" + moduleId, title, activitySubject ?? serverName, initialDeliveryMode, rebuildSteps);
         }
         var opened = DateTimeOffset.Now;
         var accepted = window.ShowDialog() == true;
@@ -4526,8 +4790,10 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (moduleId == ObservationStore.ReadinessModule)
+            JourneyPlanner.ReopenStaleCas(_workspace.Journeys, _project, DateTimeOffset.Now);
         // The guide that carried the JSON out went through creating the transfer disk.
-        if (carried)
+        if (hasOfflineCarrier && window.CompletedTransfer)
             LabHost.MarkTransferDisk(_project, DateTimeOffset.Now);
         SaveProject();
         JourneyError.Text = "";
@@ -4561,22 +4827,22 @@ public partial class MainWindow : Window
         AutomationProperties.SetAutomationId(combo, "Question-lab-directory-mode");
         var newForest = new ComboBoxItem
         {
-            Content = "New lab AD — build the forest in this lab  \u2605 lab default",
+            Content = "New lab AD: build the forest in this lab  \u2605 lab default",
             Tag = JourneyPlanner.ForestNew,
             FontWeight = FontWeights.SemiBold,
             Foreground = Teal
         };
-        AutomationProperties.SetName(newForest, "New lab AD — build the forest in this lab");
+        AutomationProperties.SetName(newForest, "New lab AD: build the forest in this lab");
         AutomationProperties.SetHelpText(newForest, "The lab default");
         combo.Items.Add(newForest);
         combo.Items.Add(new ComboBoxItem
         {
-            Content = "Existing lab AD — the forest is already there",
+            Content = "Existing lab AD: the forest is already there",
             Tag = JourneyPlanner.ForestExisting
         });
         combo.Items.Add(new ComboBoxItem
         {
-            Content = "No AD integration — CAs stay off the domain",
+            Content = "No AD integration: CAs stay off the domain",
             Tag = JourneyPlanner.ForestNone
         });
         // The shown value wins over the saved one, so a re-render keeps what the person just picked.
@@ -4790,6 +5056,8 @@ public partial class MainWindow : Window
             foreach (var line in set.Lines)
             {
                 Label(line.Label, line.AutomationId);
+                if (line.Command is null && !string.IsNullOrWhiteSpace(line.Detail))
+                    stack.Children.Add(Muted(line.Detail, 12));
                 if (line.Command is not null)
                     stack.Children.Add(CommandBlock(line.Command));
             }
@@ -4846,8 +5114,17 @@ public partial class MainWindow : Window
                 var machines = plan.ToRead;
                 if (machines.Count == 0)
                     return null;
-                if (DesignAnswers.Value(_project, DesignAnswers.QuestionVmBuild) != "hyperv")
+                // The VM steps show the address lines for Hyper-V and VMware; a machine built another way gets them here.
+                if (!LabEnvironment.IsVirtualized(DesignAnswers.Value(_project, DesignAnswers.QuestionVmBuild)))
+                {
+                    if (LabCommands.BuildSheet(plan, DesignAnswers.Latest(_project.Answers)) is { } sheet)
+                    {
+                        Heading("Machine build sheet", sheet.Note);
+                        AddLines(sheet);
+                    }
+
                     AddAddresses();
+                }
                 Heading("Commands for your design", "Run each server's line on that server, in " + LabWorkspace.Folder(_project) + ". Then import its JSON with Collect, step 3.");
                 AddServerRows("readiness", machines.Select(machine => (
                     machine.Name,
@@ -4868,7 +5145,7 @@ public partial class MainWindow : Window
                     machine.Name,
                     (string?)machine.Title,
                     "JoinCommand-" + machine.Key,
-                    "Set-Location " + workDir + "; " + LabJoin.Line(_project, plan, machine))).ToList());
+                    LabHost.Location(workDir) + "; " + LabJoin.Line(_project, plan, machine))).ToList());
                 stack.Children.Add(CommandBlock(LabJoin.Verify));
                 return new TailoredCommands(card, "-DomainName lab.example");
             }
@@ -4884,20 +5161,25 @@ public partial class MainWindow : Window
                 Heading("Commands for your design", "On " + (dc?.Name ?? "the domain controller") + ", in an elevated Windows PowerShell: save the target file, then run the script. It creates "
                     + made + (child ? ", a child of " + DirectoryTarget.ForestRoot(_project) + ", and asks for a forest root Enterprise Admin." : DirectoryTarget.HasChild(_project) ? ", the forest root. The child domain comes next, on LAB-DC02." : ", the lab's only domain.")
                     + " It does not restart; restart it yourself.");
-                var save = "New-Item -ItemType Directory -Force -Path " + workDir + " | Out-Null; Set-Location " + workDir + Environment.NewLine
-                    + "@'" + Environment.NewLine + json + Environment.NewLine + "'@ | Set-Content -Path " + workDir + "\\lab-directory.target.json -Encoding ASCII";
+                var save = "New-Item -ItemType Directory -Force -Path " + LabHost.Quote(workDir) + " | Out-Null; " + LabHost.Location(workDir) + Environment.NewLine
+                    + "@'" + Environment.NewLine + json + Environment.NewLine + "'@ | Set-Content -LiteralPath " + LabHost.Quote(workDir + "\\lab-directory.target.json") + " -Encoding ASCII";
                 Label("Save lab-directory.target.json", "TargetFile-" + moduleId);
                 stack.Children.Add(CommandBlock(save));
                 Label("Run " + (child ? "New-LabChildDomain.ps1" : "New-LabDirectory.ps1"), "DirectoryCommand-" + moduleId);
-                stack.Children.Add(CommandBlock("Set-Location " + workDir + "; .\\" + (child ? "New-LabChildDomain.ps1" : "New-LabDirectory.ps1") + " -Lab -TargetPath " + workDir + "\\lab-directory.target.json"));
+                stack.Children.Add(CommandBlock(LabHost.Location(workDir) + "; .\\" + (child ? "New-LabChildDomain.ps1" : "New-LabDirectory.ps1") + " -Lab -TargetPath " + LabHost.PathArg(workDir + "\\lab-directory.target.json")));
                 return new TailoredCommands(card, "-TargetPath ");
             }
-            case LabCa.EnterpriseRoot or LabCa.Root or LabCa.Enterprise or LabCa.Root2 or LabCa.Enterprise2:
+            case LabCa.EnterpriseRoot or LabCa.Root or LabCa.Enterprise or LabCa.Root2 or LabCa.Enterprise2 or LabCa.Root3 or LabCa.Enterprise3:
             {
                 if (LabCa.Machine(plan, moduleId) is not { } ca || LabCa.KeyAlgorithm(_project, moduleId) is not { } key)
                     return null;
+                if (CaPreflight.Problem(_project, moduleId) is { } problem)
+                {
+                    Heading("CA installation blocked", problem);
+                    return new TailoredCommands(card, LabCa.ScriptName(moduleId) + " -Lab");
+                }
                 var folder = LabWorkspace.Folder(_project);
-                var go = "Set-Location " + folder + "; ";
+                var go = LabHost.Location(folder) + "; ";
                 var issuing = LabCa.Machine(plan, LabCa.EnterpriseOf(moduleId));
                 var root = LabCa.Machine(plan, LabCa.RootOf(moduleId));
                 if (LabCa.IsEnterprise(moduleId))
@@ -4919,7 +5201,8 @@ public partial class MainWindow : Window
                         + (moduleId == LabCa.EnterpriseRoot ? ", as an Enterprise Admin." : ", signed in as the local Administrator."));
                     Label(ca.Name + " · " + ca.Title, "CaCommand-" + moduleId);
                     stack.Children.Add(CommandBlock(go + LabCa.InstallLine(_project, plan, moduleId)));
-                    if (LabCa.IsRoot(moduleId) && issuing is not null)
+                    if (LabCa.IsRoot(moduleId) && issuing is not null && !CaPreflight.Applies(_project)
+                        && CaPreflight.Problem(_project, LabCa.EnterpriseOf(moduleId)) == null)
                     {
                         Label(ca.Name + " · later, on the Enterprise CA step: issue " + issuing.Name + "'s request, then gather its files", "CaCommand-approve");
                         stack.Children.Add(CommandBlock(go + LabCa.ApproveLineFor(_project!, LabCa.Hierarchy(moduleId))));
@@ -4930,6 +5213,16 @@ public partial class MainWindow : Window
                 Label("Check it (reads only). " + LabCa.Expect(key), "CaCommand-verify");
                 stack.Children.Add(CommandBlock(LabCa.Verify(_project!, moduleId)));
                 return new TailoredCommands(card, LabCa.ScriptName(moduleId) + " -Lab");
+            }
+            case LabVmware.Module:
+            {
+                var vmware = LabVmware.Commands(DesignAnswers.Latest(_project.Answers), plan);
+                if (vmware is null)
+                    return null;
+                Heading("Commands for your design", vmware.Note);
+                AddLines(vmware);
+                AddAddresses();
+                return new TailoredCommands(card, vmware.GenericMarker);
             }
             case "lab-vms":
             {
@@ -4943,7 +5236,8 @@ public partial class MainWindow : Window
             }
             case "lab-tier0-hardening" or "lab-pki-jump" or "lab-adcs-roles" or "lab-ca-backup" or "lab-ndes" or "lab-cep-ces"
                 or "lab-certificate-templates" or "lab-security-baseline" or "lab-network-ports" or "lab-ksp" or "lab-hw-key-protection" or "lab-virtual-smart-card"
-                or "lab-server-tls" or "lab-key-archival" or "lab-nps" or "lab-kdc-check" or "lab-templates-2" or "lab-templates-3" or "lab-pqc-test":
+                or "lab-server-tls" or "lab-key-archival" or "lab-nps" or "lab-kdc-check" or "lab-templates-2" or "lab-templates-3" or "lab-pqc-test"
+                or LabRootCeremony.SignStep or LabRootCeremony.CrlStep or LabHsm.Module or LabHsm.PqcModule:
             {
                 var commands = LabExercises.For(moduleId, _project, plan);
                 if (commands is null)
@@ -4977,7 +5271,7 @@ public partial class MainWindow : Window
 
     private void RenderHowTo(string howTo, Func<string, bool>? skipCommand = null)
     {
-        var pieces = ParseHowTo(howTo)
+        var pieces = ScriptHowTo.Parse(howTo)
             .Where(piece => piece.Kind != "command" || skipCommand is null || !skipCommand(piece.Text))
             .ToList();
         if (pieces.Count == 0)
@@ -5120,6 +5414,14 @@ public partial class MainWindow : Window
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
         copy.Margin = new Thickness(6, 0, 0, 0);
+        // The code summary of the script or generated lines this row copies, such as a VM's address lines.
+        if (CodeSummaryWindow.ForCommand(label, command, command, automationId) is { } explain)
+        {
+            explain.Margin = new Thickness(6, 0, 0, 0);
+            explain.VerticalAlignment = VerticalAlignment.Center;
+            buttons.Children.Add(explain);
+        }
+
         buttons.Children.Add(copy);
         if (extra is not null)
             buttons.Children.Add(extra);
@@ -5180,6 +5482,13 @@ public partial class MainWindow : Window
 
     private UIElement CommandBlock(string command, bool withCopy = true)
     {
+        var step = _steps.Count > _stepIndex && _stepIndex >= 0 ? _steps[_stepIndex].Id : null;
+        bool Blocked()
+        {
+            if (_project == null || step == null || CaPreflight.Problem(_project, step) is not { } reason) return false;
+            JourneyError.Text = reason;
+            return true;
+        }
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -5222,8 +5531,10 @@ public partial class MainWindow : Window
             Margin = new Thickness(28, 0, 0, 8),
             Child = grid
         };
+        DataObject.AddCopyingHandler(box, (_, e) => { if (Blocked()) e.CancelCommand(); });
         copy.Click += (_, _) =>
         {
+            if (Blocked()) return;
             Clipboard.SetText(command);
             copy.Content = "Copied \u2713";
             copy.Background = new SolidColorBrush(Color.FromRgb(0x47, 0x55, 0x69));
@@ -5233,80 +5544,24 @@ public partial class MainWindow : Window
             border.BorderBrush = new SolidColorBrush(Color.FromRgb(0x94, 0xA3, 0xB8));
             StatusText.Text = "Copied the command. Foundry did not run it.";
         };
-        Grid.SetColumn(copy, 1);
         grid.Children.Add(line);
         if (withCopy)
-            grid.Children.Add(copy);
+        {
+            var tools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            // The code summary, when this block saves or runs a script or is a generated command Foundry explains.
+            if (CodeSummaryWindow.ForCommand(null, command, command, null) is { } explain)
+            {
+                explain.Margin = new Thickness(0, 0, 6, 0);
+                explain.VerticalAlignment = VerticalAlignment.Center;
+                tools.Children.Add(explain);
+            }
+
+            tools.Children.Add(copy);
+            Grid.SetColumn(tools, 1);
+            grid.Children.Add(tools);
+        }
+
         return border;
-    }
-
-    private readonly record struct HowToPiece(string Kind, string Text);
-
-    private static List<HowToPiece> ParseHowTo(string howTo)
-    {
-        var pieces = new List<HowToPiece>();
-        var paragraph = new StringBuilder();
-        var inStep = false;
-        var seenStep = false;
-
-        void Flush()
-        {
-            var text = paragraph.ToString().Trim();
-            paragraph.Clear();
-            if (text.Length == 0)
-                return;
-            var kind = inStep ? "step" : seenStep ? "note" : "intro";
-            if (inStep)
-                seenStep = true;
-            pieces.Add(new HowToPiece(kind, text));
-            inStep = false;
-        }
-
-        foreach (var raw in howTo.Replace("\r\n", "\n").Split('\n'))
-        {
-            var trimmed = raw.Trim();
-            if (trimmed.Equals("HOW TO USE", StringComparison.Ordinal))
-                continue;
-            if (trimmed.Length == 0)
-            {
-                Flush();
-                continue;
-            }
-
-            if (raw.Length > 0 && char.IsWhiteSpace(raw[0]))
-            {
-                Flush();
-                pieces.Add(new HowToPiece("command", trimmed));
-                continue;
-            }
-
-            if (trimmed.Length > 2 && char.IsDigit(trimmed[0]) && trimmed[1] == '.' && trimmed[2] == ' ')
-            {
-                Flush();
-                inStep = true;
-                paragraph.Append(trimmed);
-                continue;
-            }
-
-            if (paragraph.Length > 0)
-                paragraph.Append(' ');
-            paragraph.Append(trimmed);
-        }
-
-        Flush();
-        return pieces;
-    }
-
-    private static string? HowToUse(string script)
-    {
-        const string marker = "HOW TO USE";
-        var start = script.IndexOf(marker, StringComparison.Ordinal);
-        if (start < 0)
-            return null;
-        var end = script.IndexOf("#>", start, StringComparison.Ordinal);
-        if (end < 0)
-            return null;
-        return script[start..end].Trim();
     }
 
     private void CopyScript_Click(object sender, RoutedEventArgs e)
@@ -5385,7 +5640,11 @@ public partial class MainWindow : Window
             parent.Children.Remove(IntakeFields);
         _questionTarget = QuestionsHost;
         _assuranceHost = null;
+        var hasKeyCards = LabCaChoices.Applies(answers) || KeysFor(answers, false) != null;
         var visible = CatalogInterpreter.Visible(_workspace.Catalog, answers)
+            .Where(question => !hasKeyCards || question.Id is not
+                (LabKeyStorage.Question or LabKeyStorage.QuestionApi or LabKeyStorage.QuestionName or LabKeyStorage.QuestionCspName or LabKeyStorage.QuestionMlDsa
+                or LabCa.QuestionRootValidity or LabCa.QuestionIssuingValidity or "ca-key-size-rsa" or "ca-key-size-ecc" or "ca-key-size-pqc"))
             // The architecture sets the hierarchy. Only a Custom lab chooses it on this page.
             .Where(question => question.Id != DesignAnswers.QuestionHierarchy || LabDesigner.Architecture(answers) == LabPresets.Custom)
             .ToList();
@@ -5418,7 +5677,10 @@ public partial class MainWindow : Window
         _questionTarget = QuestionsHost;
         _rendering = false;
         if (stepId == "design-choices")
+        {
+            DecorateDesignForCeremony();
             RenderSidePane(answers);
+        }
     }
 
     private void RenderQuestion(Question question, IReadOnlyDictionary<string, string> answers)
@@ -5439,7 +5701,7 @@ public partial class MainWindow : Window
             if (!string.IsNullOrWhiteSpace(question.Details))
                 row.Children.Add(InfoButton(question.Id, question.Prompt, question.Details));
             _questionTarget.Children.Add(row);
-            var hint = CatalogInterpreter.VisibleHint(question);
+            var hint = question.Hint;
             if (!string.IsNullOrWhiteSpace(hint))
             {
                 _questionTarget.Children.Add(new TextBlock
@@ -5456,7 +5718,7 @@ public partial class MainWindow : Window
 
         var (left, right) = QuestionRow();
         _questionTarget = left;
-        AddQuestionHeader(question.Id, question.Prompt, CatalogInterpreter.VisibleHint(question), question.Details, question.Required);
+        AddQuestionHeader(question.Id, question.Prompt, question.Hint, question.Details, question.Required);
         _questionTarget = right;
 
         if (question.Type == QuestionType.Text)
@@ -5470,6 +5732,9 @@ public partial class MainWindow : Window
             var box = new TextBox { Text = shown ?? "", Tag = question.Id, Margin = new Thickness(0, 0, 0, 8) };
             AutomationProperties.SetAutomationId(box, "Question-" + question.Id);
             _questionTarget.Children.Add(box);
+            // A provider name is searched in the CSP/KSP catalog, so nobody has to know the exact vendor string.
+            if (question.Id is LabKeyStorage.QuestionName or LabKeyStorage.QuestionCspName)
+                _questionTarget.Children.Add(ProviderSearch(box, question.Id, AnswersOnScreen));
             if (suggestion is not null)
             {
                 var name = question.Id is LabCaNames.QuestionRoot or LabCaNames.QuestionIssuing;
@@ -5510,7 +5775,8 @@ public partial class MainWindow : Window
                 continue;
             // Another answer can rule an option out, such as Windows Server 2022 with an ML-DSA CA. It stays listed, turned off,
             // with the reason, so the person sees why. A saved answer that is ruled out stays selected and says so below.
-            var reason = CatalogInterpreter.Unavailable(option, answers);
+            var reason = CatalogInterpreter.Unavailable(option, answers)
+                ?? CaTerm.OptionReason(answers, question.Id, option.Value, DateOnly.FromDateTime(DateTime.UtcNow));
             var chosen = answers.TryGetValue(question.Id, out var current) && current == option.Value;
             var text = reason is null ? option.Label : option.Label + " (" + reason + ")";
             var isDefault = useDefault && option.Value == fallback;
@@ -5520,6 +5786,8 @@ public partial class MainWindow : Window
                 Tag = option.Value,
                 IsEnabled = reason is null || chosen
             };
+            if (reason != null && question.Id.StartsWith("ca-key-size-", StringComparison.Ordinal))
+                Explain(item, reason);
             if (isDefault)
             {
                 item.FontWeight = FontWeights.SemiBold;
@@ -5528,7 +5796,7 @@ public partial class MainWindow : Window
 
             AutomationProperties.SetAutomationId(item, "Option-" + question.Id + "-" + option.Value);
             AutomationProperties.SetName(item, text);
-            AutomationProperties.SetHelpText(item, isDefault ? "The lab default" : "");
+            AutomationProperties.SetHelpText(item, reason ?? (isDefault ? "The lab default" : ""));
             combo.Items.Add(item);
             if (reason is not null && chosen)
                 ruledOut = option.Label + " is ruled out: " + reason + ". Choose another answer here, or change the answer that rules it out.";
@@ -6008,7 +6276,7 @@ public partial class MainWindow : Window
         _sidePaneAnswers = shownAnswers;
         var plan = shownAnswers is null
             ? LabInventory.Plan(_project)
-            : LabInventory.Plan(shownAnswers, _project.MachineNames, _project.MachineAddresses);
+            : LabInventory.Plan(shownAnswers, _project.MachineNames, _project.MachineAddresses, KeysFor(shownAnswers, false));
         // Each machine locks on its own, once built, read, joined or hosting AD CS; a machine added later stays open.
         var namesOpen = LabNames.AnyNameOpen(_project, plan);
         var addressesOpen = LabNames.AnyAddressOpen(_project, plan);
@@ -6056,9 +6324,7 @@ public partial class MainWindow : Window
                 : machine.Offline
                     ? "offline, workgroup"
                     : machine.DomainJoined ? "domain-joined" : "workgroup";
-            var observed = machine.ReadinessRole is null
-                ? null
-                : _project.Observations.LastOrDefault(item => item.ModuleId == ObservationStore.ReadinessModule && item.Role == machine.ReadinessRole);
+            var observed = ObservationStore.CurrentReadinessFor(_project, machine, plan.Machines);
             var read = observed is null
                 ? ""
                 : observed.Blockers.Count > 0
@@ -6114,14 +6380,15 @@ public partial class MainWindow : Window
                 stack.Children.Add(name);
             }
             stack.Children.Add(new TextBlock { Text = machine.Title, TextWrapping = TextWrapping.Wrap });
-            if (_inventoryEdit == InventoryEdit.Addresses && machine.Address is not null)
+            var editable = machine.Address is not null || plan.OwnNetwork && machine.Source == MachineSource.Build && !machine.Offline;
+            if (_inventoryEdit == InventoryEdit.Addresses && editable)
             {
-                var addressLock = LabNames.AddressLock(_project, machine);
-                var box = new TextBox { Text = machine.Address, MaxLength = 15, Margin = new Thickness(0, 2, 0, 2), IsEnabled = addressLock is null, ToolTip = addressLock };
+                var addressLock = plan.OwnNetwork ? null : LabNames.AddressLock(_project, machine);
+                var box = new TextBox { Text = machine.KnownAddress ?? "", MaxLength = 15, Margin = new Thickness(0, 2, 0, 2), IsEnabled = addressLock is null, ToolTip = addressLock };
                 ToolTipService.SetShowOnDisabled(box, true);
                 AutomationProperties.SetHelpText(box, addressLock ?? "");
                 AutomationProperties.SetAutomationId(box, "InventoryIp-" + machine.Key);
-                AutomationProperties.SetName(box, "Fixed address for " + machine.Name);
+                AutomationProperties.SetName(box, (plan.OwnNetwork ? "Address of " : "Fixed address for ") + machine.Name);
                 boxes[machine.Key] = box;
                 stack.Children.Add(box);
             }
@@ -6129,9 +6396,9 @@ public partial class MainWindow : Window
             // The address of one server, not a range: the prefix length belongs to the lab network in the notes.
             var address = new TextBlock
             {
-                Text = (_inventoryEdit == InventoryEdit.Addresses && machine.Address is not null ? "" : machine.Address ?? "")
+                Text = (_inventoryEdit == InventoryEdit.Addresses && editable ? "" : machine.KnownAddress ?? (editable ? "Address from your network" : ""))
                     + (machine.Address is not null && machine.Uplink ? (_inventoryEdit == InventoryEdit.Addresses ? "" : " · ") + "second adapter on " + plan.UplinkSwitch : "")
-                    + (machine.Address is null && machine.Source == MachineSource.Build && machine.Offline ? "No network: adapter not connected" : ""),
+                    + (machine.Address is null && machine.Source == MachineSource.Build && machine.Offline ? "Offline · no network connection" : ""),
                 Foreground = (Brush)FindResource("Muted"),
                 TextWrapping = TextWrapping.Wrap
             };
@@ -6179,7 +6446,9 @@ public partial class MainWindow : Window
         if (_inventoryEdit == InventoryEdit.Names)
             InventoryActionHost.Children.Add(ActionNote("Type a host name for each machine: up to " + LabNames.MaxLength + " letters, digits and hyphens. Clear a box to use the suggestion."));
         else if (_inventoryEdit == InventoryEdit.Addresses)
-            InventoryActionHost.Children.Add(ActionNote("Type a fixed address for each online server, inside " + plan.Subnet?.Cidr + ". Not " + plan.Subnet?.HostAddress + ", which is the Hyper-V host's. Clear a box to use the planned address."));
+            InventoryActionHost.Children.Add(ActionNote(plan.OwnNetwork
+                ? "Type the address your network gives a server. Clear a box to use the one its readiness file reports."
+                : "Type a fixed address for each online server, inside " + plan.Subnet?.Cidr + ". Not " + plan.Subnet?.HostAddress + ", which is the Hyper-V host's. Clear a box to use the planned address."));
 
         var row = new WrapPanel();
         Button Chip(string text, string id, bool primary, RoutedEventHandler click)
@@ -6212,9 +6481,9 @@ public partial class MainWindow : Window
             }
 
             if (namesOpen)
-                Chip("Rename servers", "InventoryRename", true, (_, _) => Edit(InventoryEdit.Names));
+                Chip("Rename servers", "InventoryRename", false, (_, _) => Edit(InventoryEdit.Names));
             if (addressesOpen)
-                Chip("Change static IPs", "InventoryChangeIps", true, (_, _) => Edit(InventoryEdit.Addresses));
+                Chip(plan.OwnNetwork ? "Enter addresses" : "Change static IPs", "InventoryChangeIps", false, (_, _) => Edit(InventoryEdit.Addresses));
             if (LabNames.HasOpenCustom(_project, plan, names: true))
             {
                 Chip("Use suggested names", "InventoryResetNames", false, (_, _) =>
@@ -6227,10 +6496,10 @@ public partial class MainWindow : Window
 
             if (LabNames.HasOpenCustom(_project, plan, names: false))
             {
-                Chip("Use planned IPs", "InventoryResetIps", false, (_, _) =>
+                Chip(plan.OwnNetwork ? "Clear typed addresses" : "Use planned IPs", "InventoryResetIps", false, (_, _) =>
                 {
                     LabNames.ResetOpen(_project, plan, names: false);
-                    NamesChanged("Fixed addresses reset to the plan.");
+                    NamesChanged(plan.OwnNetwork ? "Typed addresses cleared." : "Fixed addresses reset to the plan.");
                 });
             }
 
@@ -6251,7 +6520,10 @@ public partial class MainWindow : Window
         InventoryActionHost.Children.Add(error);
         Chip(names ? "Save names" : "Save IPs", names ? "InventorySaveNames" : "InventorySaveIps", true, (_, _) =>
         {
-            var typed = boxes.ToDictionary(pair => pair.Key, pair => pair.Value.Text, StringComparer.Ordinal);
+            // On the person's own network a box that still shows the readiness file's address is not a typed one.
+            var typed = boxes.ToDictionary(pair => pair.Key, pair => !names && plan.OwnNetwork
+                && !_project.MachineAddresses.Any(item => item.Key == pair.Key)
+                && plan.Machines.FirstOrDefault(machine => machine.Key == pair.Key)?.KnownAddress == pair.Value.Text.Trim() ? "" : pair.Value.Text, StringComparer.Ordinal);
             var problems = names
                 ? LabNames.Apply(_project, typed)
                 : LabNames.ApplyAddresses(_project, typed, _sidePaneAnswers);
@@ -6263,7 +6535,7 @@ public partial class MainWindow : Window
             }
 
             _inventoryEdit = InventoryEdit.None;
-            NamesChanged(names ? "Machine names saved." : "Fixed addresses saved.");
+            NamesChanged(names ? "Machine names saved." : plan.OwnNetwork ? "Addresses saved." : "Fixed addresses saved.");
         });
         Chip("Cancel", names ? "InventoryCancelNames" : "InventoryCancelIps", false, (_, _) => Edit(InventoryEdit.None));
         InventoryActionHost.Children.Add(row);
@@ -6541,7 +6813,7 @@ public partial class MainWindow : Window
     {
         if (_project is null || questionId is not (LabUrls.QuestionHttp or LabUrls.QuestionOcsp))
             return null;
-        var plan = LabInventory.Plan(answers, _project.MachineNames, _project.MachineAddresses);
+        var plan = LabInventory.Plan(answers, _project.MachineNames, _project.MachineAddresses, KeysFor(answers, false));
         return questionId == LabUrls.QuestionHttp ? LabUrls.SuggestedHttp(answers, plan) : LabUrls.SuggestedOcsp(answers, plan);
     }
 
@@ -6604,6 +6876,8 @@ public partial class MainWindow : Window
             .ToHashSet(StringComparer.Ordinal);
         // The draft keeps answers for sections that are not on screen, so saving one section does not drop the others.
         var shown = AnswersOnScreen();
+        // Resolve new families against the previous design before replacing the recorded answers.
+        var keysToSave = stepId == "design-choices" ? KeysFor(shown, false) : null;
         if (stepId == "design-choices")
             _designDraft = new Dictionary<string, string>(shown, StringComparer.Ordinal);
         var before = _project.Answers.ToList();
@@ -6619,14 +6893,38 @@ public partial class MainWindow : Window
             Provenance = "human",
             AnsweredAt = before.LastOrDefault(answer => answer.QuestionId == pair.Key && answer.Value == pair.Value)?.AnsweredAt ?? now
         });
+        var organizationBefore = _project.Organization;
+        var scopeBefore = _project.Scope;
         _project.Organization = OrganizationBox.Text.Trim();
         _project.Scope = ScopeBox.Text.Trim();
         _project.Answers = kept.Concat(current).ToList();
         _project.UpdatedAt = now;
-        var reopened = JourneyPlanner.ReopenForChangedAnswers(_workspace.Journeys, _project, before, now);
+        var reopened = ApplyAnswerChanges(before, now);
+        if (reopened is null)
+        {
+            // The ceremony refused the change: what is on screen goes back to what is sealed.
+            _project.Organization = organizationBefore;
+            _project.Scope = scopeBefore;
+            _designDraft = null;
+            _draftKeys = null;
+            OrganizationBox.Text = organizationBefore;
+            ScopeBox.Text = scopeBefore;
+            if (stepId == "design-choices")
+                RenderQuestions(DesignAnswers.Latest(_project.Answers));
+            return false;
+        }
+
+        if (stepId == "design-choices" && LabDesigner.Architecture(shown) != LabPresets.Hardened)
+            _draftKeys = null;
+        if (keysToSave != null && (keysToSave != _project.Hardened?.Design || _draftKeys != null))
+        {
+            var changed = HardenedLab.Apply(_project, _workspace.Journeys, keysToSave, now);
+            reopened = reopened.Concat(changed).Distinct().ToList();
+            _draftKeys = null;
+        }
         if (reopened.Count > 0)
         {
-            StatusText.Text = "Reopened " + JourneyPlanner.WaitingTitles(_workspace.Journeys, reopened)
+            StatusText.Text = "Reopened " + JourneyPlanner.WaitingTitles(_workspace.Journeys, AnswersOnScreen(), reopened)
                 + " because an answer they depend on changed. Review them and record them again.";
         }
 
@@ -6638,7 +6936,8 @@ public partial class MainWindow : Window
         if (_project is null)
             return;
         var plan = JourneyPlanner.Plan(_workspace.Journeys, _project);
-        ReportBox.Text = ReportWriter.Write(_project, _workspace.Citations, DateTimeOffset.Now, plan);
+        ReportNotesBox.Visibility = LabNotes.Count(_project) > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ReportBox.Text = ReportWriter.Write(_project, _workspace.Citations, DateTimeOffset.Now, plan, ReportHasNotes);
         RenderReportDashboard(plan);
         RenderLessons(plan);
     }
@@ -6699,23 +6998,6 @@ public partial class MainWindow : Window
             Padding = new Thickness(12, 8, 12, 10),
             Child = stack
         });
-    }
-
-    private void Export_Click(object sender, RoutedEventArgs e)
-    {
-        if (_project is null)
-            return;
-        RefreshReport();
-        var dialog = new SaveFileDialog
-        {
-            Filter = "Markdown (*.md)|*.md",
-            FileName = _project.Name + " - report.md",
-            Title = "Export the lab report"
-        };
-        if (dialog.ShowDialog(this) != true)
-            return;
-        File.WriteAllText(dialog.FileName, ReportBox.Text);
-        StatusText.Text = "Report written to " + dialog.FileName;
     }
 
     private void SaveProject()

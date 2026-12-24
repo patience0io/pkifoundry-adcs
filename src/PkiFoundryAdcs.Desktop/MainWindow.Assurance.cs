@@ -76,6 +76,8 @@ public partial class MainWindow
     private string? FollowSuggestion(string questionId, IReadOnlyDictionary<string, string> answers) =>
         UrlSuggestion(questionId, answers) ?? NameSuggestion(questionId, answers);
 
+    private readonly HashSet<string> _foldedIdeas = [];
+
     /// <summary>The idea a step teaches, in a sentence or two, at the top of the step. Null when it has none.</summary>
     private Border? ConceptCard(string? moduleId)
     {
@@ -84,7 +86,7 @@ public partial class MainWindow
             return null;
 
         var stack = new StackPanel();
-        stack.Children.Add(new TextBlock { Text = "THE IDEA", FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = TealInk });
+
         var text = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) };
         Gloss(text, concept);
         AutomationProperties.SetAutomationId(text, "Concept-" + moduleId);
@@ -109,6 +111,15 @@ public partial class MainWindow
                 stack.Children.Add(line);
             }
         }
+        var key = _project?.Id + "/" + moduleId;
+        var idea = new Expander
+        {
+            Header = new TextBlock { Text = "THE IDEA", FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = TealInk },
+            Content = stack, IsExpanded = !_foldedIdeas.Contains(key)
+        };
+        AutomationProperties.SetAutomationId(idea, "Idea-" + moduleId);
+        idea.Collapsed += (_, _) => _foldedIdeas.Add(key);
+        idea.Expanded += (_, _) => _foldedIdeas.Remove(key);
         return new Border
         {
             Background = StepBadge,
@@ -116,7 +127,7 @@ public partial class MainWindow
             BorderThickness = new Thickness(3, 0, 0, 0),
             Padding = new Thickness(12, 8, 12, 8),
             Margin = new Thickness(0, 0, 0, 10),
-            Child = stack
+            Child = idea
         };
     }
 
@@ -377,13 +388,15 @@ public partial class MainWindow
         foreach (var item in checklist.Asked)
         {
             var line = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) };
-            line.Inlines.Add(new System.Windows.Documents.Run(item.Configured == ConfiguredState.Met ? "✓ " : item.Configured == ConfiguredState.Gap ? "! " : "• ")
+            // A tick is for what was checked on a server. A design that meets the recommendation is a plan until then.
+            var seen = item.Verified is VerifiedState.Observed or VerifiedState.Marked;
+            line.Inlines.Add(new System.Windows.Documents.Run(item.Configured == ConfiguredState.Gap ? "! " : seen ? "✓ " : "• ")
             {
-                Foreground = item.Configured == ConfiguredState.Met ? Teal : item.Configured == ConfiguredState.Gap ? (Brush)FindResource("BannerInk") : (Brush)FindResource("Muted"),
+                Foreground = item.Configured != ConfiguredState.Gap && seen ? Teal : item.Configured == ConfiguredState.Gap ? (Brush)FindResource("BannerInk") : (Brush)FindResource("Muted"),
                 FontWeight = FontWeights.Bold
             });
             line.Inlines.Add(new System.Windows.Documents.Run(item.Control.Title));
-            line.Inlines.Add(new System.Windows.Documents.Run(" · " + Assurance.Label(item.Verified).ToLowerInvariant())
+            line.Inlines.Add(new System.Windows.Documents.Run(" · " + (item.Verified == VerifiedState.NotYet && item.Configured == ConfiguredState.Met ? "planned" : LowerFirst(Assurance.Label(item.Verified))))
             {
                 Foreground = item.Verified switch
                 {

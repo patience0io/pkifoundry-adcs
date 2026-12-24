@@ -39,7 +39,7 @@ public sealed record LabHierarchy(int Number, string Family, string KeyAlgorithm
 
     /// <summary>Short chain description for UI matrices, e.g. "ML-DSA-87 -> ML-DSA-65" or "ECDSA-P384".</summary>
     public string ChainLabel => IsMlDsa && RootKeyAlgorithm != IssuingKeyAlgorithm
-        ? RootKeyAlgorithm + " -> " + IssuingKeyAlgorithm
+        ? RootKeyAlgorithm + " → " + IssuingKeyAlgorithm
         : KeyAlgorithm;
 
     public string FamilyTitle => LabDesigner.CryptoFamilies.FirstOrDefault(item => item.Id == Family)?.Title ?? Family;
@@ -157,7 +157,9 @@ public static class LabHierarchies
     /// Web and Remote Desktop use the ECDSA hierarchy when one exists. The first classical one, or the primary when every hierarchy is ML-DSA.
     /// </summary>
     public static LabHierarchy? Signing(IReadOnlyDictionary<string, string> answers) =>
-        All(answers).FirstOrDefault(item => item.IsClassical) ?? All(answers).FirstOrDefault();
+        (LabDesigner.Architecture(answers) is LabPresets.Hardened or LabPresets.Standard && HardenedDesigner.RequiresRsa(HardenedDesigner.Workloads(answers))
+            ? All(answers).FirstOrDefault(item => item.Family == "rsa") : null)
+        ?? All(answers).FirstOrDefault(item => item.IsClassical) ?? All(answers).FirstOrDefault();
 
     public static LabHierarchy? Signing(LabProject project) => Signing(DesignAnswers.Latest(project.Answers));
 
@@ -175,7 +177,8 @@ public static class LabHierarchies
 
     /// <summary>
     /// True when the lab builds a dedicated second Online Responder (OCSP02) for an ML-DSA hierarchy
-    /// alongside a classical hierarchy. Classical (SHA-256) and ML-DSA (NoHash) OCSP cannot share a responder.
+    /// alongside a classical hierarchy. One responder could hold both revocation configurations, since each has its own
+    /// signing certificate and hash setting; a separate one keeps the ML-DSA preview away from the classical responder.
     /// </summary>
     public static bool NeedsPqcOcsp(IReadOnlyDictionary<string, string> answers)
     {

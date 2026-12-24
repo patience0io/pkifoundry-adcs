@@ -5,24 +5,24 @@ Remote Desktop certificates that every domain computer enrolls for automatically
 the member server with a certificate for a name you choose, issued only after a CA manager approves it.
 
 1. Run the templates step first with -RdpTemplate and -WebApprovalTemplate, and publish the CRL.
-2. Save this file in D:\PkiFoundry on each computer named below. Compare the file hash with the one
+2. Save this file in C:\PkiFoundry on each computer named below. Compare the file hash with the one
    PKI Foundry for AD CS shows:
 
-   Get-FileHash D:\PkiFoundry\New-LabServerTls.ps1 -Algorithm SHA256
+   Get-FileHash C:\PkiFoundry\New-LabServerTls.ps1 -Algorithm SHA256
 
 3. Run each mode in an elevated Windows PowerShell session, in this order. PKI Foundry for AD CS shows the
    full lines for your design.
 
    On the domain controller, the Remote Desktop policy and the web name:
-     .\New-LabServerTls.ps1 -Lab -Policy -RdpTemplate "P0 Lab - Remote Desktop" -WebName web.corp.local -WebHost LAB-MEM01.corp.local
+     .\New-LabServerTls.ps1 -Lab -Policy -RdpTemplate "Lab - Remote Desktop" -WebName web.corp.local -WebHost LAB-MEM01.corp.local
    On the member server, install IIS and request the web certificate. The request waits:
-     .\New-LabServerTls.ps1 -Lab -Request -WebName web.corp.local -TemplateName "P0 Lab - Web Server Approval" -CAConfig "LAB-ISSCA01.corp.local\P0 Lab Issuing CA"
+     .\New-LabServerTls.ps1 -Lab -Request -WebName web.corp.local -TemplateName "Lab - Web Server Approval" -CAConfig "LAB-ISSCA01.corp.local\Lab Issuing CA"
    On the issuing CA, as a CA manager, approve the request ID the last step printed:
      .\New-LabServerTls.ps1 -Lab -Approve -RequestId 12
    On the member server, retrieve the certificate and bind it to the site:
-     .\New-LabServerTls.ps1 -Lab -Bind -WebName web.corp.local -CAConfig "LAB-ISSCA01.corp.local\P0 Lab Issuing CA" -RequestId 12
+     .\New-LabServerTls.ps1 -Lab -Bind -WebName web.corp.local -CAConfig "LAB-ISSCA01.corp.local\Lab Issuing CA" -RequestId 12
    On any domain computer, see which certificate Remote Desktop uses:
-     .\New-LabServerTls.ps1 -Lab -CheckRdp -RdpTemplate "P0 Lab - Remote Desktop"
+     .\New-LabServerTls.ps1 -Lab -CheckRdp -RdpTemplate "Lab - Remote Desktop"
 
 4. From LAB-CL01, open https://web.corp.local/web/ in Edge, and connect to LAB-MEM01.corp.local with
    Remote Desktop. Neither shows a certificate warning when the chain and the CRL are in place.

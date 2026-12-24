@@ -42,6 +42,8 @@
             BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
       <DockPanel>
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+          <ToggleButton x:Name="NotesButton" Style="{StaticResource NotesToggle}" Margin="0,0,14,0"
+                        AutomationProperties.AutomationId="NotesButton" Checked="NotesToggle_Changed" Unchecked="NotesToggle_Changed" />
           <Button x:Name="StepBackButton" Style="{StaticResource ChipButtonMuted}" Padding="9,5" ToolTip="Back"
                   AutomationProperties.AutomationId="StepBackButton" AutomationProperties.Name="Back" Click="StepBack_Click">
             <TextBlock Text="&#xE76B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
@@ -62,8 +64,10 @@
     </Border>
     <Border DockPanel.Dock="Bottom" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="16,8">
       <DockPanel>
-        <TextBlock x:Name="ProductFoot" DockPanel.Dock="Right" Margin="16,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource Muted}"
-                   AutomationProperties.AutomationId="ProductFoot" />
+        <Button DockPanel.Dock="Right" Margin="16,0,0,0" Style="{StaticResource ChipButtonMuted}" Padding="8,2"
+                AutomationProperties.AutomationId="InstalledVersions" Click="Versions_Click" ToolTip="View installed versions">
+          <TextBlock x:Name="ProductFoot" Foreground="{StaticResource Muted}" AutomationProperties.AutomationId="ProductFoot" />
+        </Button>
         <TextBlock DockPanel.Dock="Right" Margin="16,0,0,0" VerticalAlignment="Center">
           <Hyperlink Click="License_Click" Foreground="#0F5C5A" AutomationProperties.AutomationId="LicenseLink"
                      ToolTip="Microsoft Public License (Ms-PL). An independent open-source project by Patience0, not affiliated with Microsoft.">License</Hyperlink>
@@ -90,7 +94,10 @@
         <ColumnDefinition Width="Auto" />
         <ColumnDefinition Width="*" />
         <ColumnDefinition Width="Auto" />
+        <ColumnDefinition Width="Auto" />
       </Grid.ColumnDefinitions>
+      <!-- Notes on the open step: beside the page on a wide window, over it on a narrow one. -->
+      <Border x:Name="NotesDock" Grid.Row="0" Grid.RowSpan="2" Grid.Column="3" Panel.ZIndex="5" HorizontalAlignment="Right" Visibility="Collapsed" />
       <!-- The lab's steps, in groups: the shared foundation, each CA hierarchy, then finish and test, then the report. -->
       <Border x:Name="StepRail" Grid.Row="0" Grid.RowSpan="2" Grid.Column="0" Width="236" Background="#FAFBFC" BorderBrush="{StaticResource Line}" BorderThickness="0,0,1,0"
               Visibility="{Binding Visibility, ElementName=NavBar}">
@@ -135,6 +142,8 @@
             <Button x:Name="OpenLabsButton" DockPanel.Dock="Right" VerticalAlignment="Top" Content="Open a saved lab"
                     Style="{StaticResource ChipButtonMuted}" Padding="12,6" Click="ShowOpen_Click"
                     AutomationProperties.AutomationId="OpenLabsButton" ToolTip="Labs saved on this computer, or a lab file from anywhere." />
+            <ToggleButton x:Name="DesignNotesButton" DockPanel.Dock="Right" VerticalAlignment="Top" Style="{StaticResource NotesToggle}" Margin="0,0,12,0"
+                          Visibility="Collapsed" AutomationProperties.AutomationId="DesignNotesButton" Checked="NotesToggle_Changed" Unchecked="NotesToggle_Changed" />
             <Button x:Name="HomeButton" DockPanel.Dock="Right" VerticalAlignment="Top" Content="&#x2039;  Start" Margin="0,0,8,0"
                     Style="{StaticResource ChipButtonMuted}" Padding="12,6" Click="ShowHome_Click" Visibility="Collapsed"
                     AutomationProperties.AutomationId="HomeButton" ToolTip="Back to the Assess vs. Design &amp; Build start screen." />
@@ -197,9 +206,12 @@
           <StackPanel x:Name="LabsPanel" AutomationProperties.AutomationId="LabDesignerPage">
             <TextBlock Text="Design a lab" FontSize="26" FontWeight="SemiBold" Margin="0,6,0,0" />
             <DockPanel Margin="0,0,0,12">
-              <Button x:Name="UseCasesButton" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="12,0,0,0" Content="Start from use cases"
-                      Style="{StaticResource ChipButtonMuted}" Padding="10,3" Click="ShowDiscover_Click"
-                      AutomationProperties.AutomationId="UseCasesButton" ToolTip="Choose what the lab should let you do, and Foundry recommends a design." />
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                <Button x:Name="UseCasesButton" Content="Start from use cases"
+                        Style="{StaticResource ChipButtonMuted}" Padding="10,3" Click="ShowDiscover_Click"
+                        AutomationProperties.AutomationId="UseCasesButton" ToolTip="Choose what the lab should let you do, and Foundry recommends a design." />
+                <StackPanel x:Name="DesignerModeHost" />
+              </StackPanel>
               <StackPanel VerticalAlignment="Center">
                 <TextBlock x:Name="DesignerIntro" Foreground="{StaticResource Muted}" FontSize="14" TextWrapping="Wrap" AutomationProperties.AutomationId="DesignerIntro"
                            Text="Choose an architecture and a key family. Foundry writes the scripts and guides for that design; every detail stays editable on the next screen." />
@@ -207,10 +219,24 @@
                            AutomationProperties.AutomationId="DesignerDeviations" />
               </StackPanel>
             </DockPanel>
-            <StackPanel x:Name="DesignerHost" AutomationProperties.AutomationId="LabDesigner" />
-            <Border Margin="0,12,0,0" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12" Padding="20,10,20,10">
-              <StackPanel x:Name="DesignerSummaryHost" AutomationProperties.AutomationId="DesignerSummary" />
-            </Border>
+            <Grid>
+              <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+              </Grid.RowDefinitions>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition x:Name="PlanColumn" Width="0" />
+              </Grid.ColumnDefinitions>
+              <StackPanel>
+                <StackPanel x:Name="DesignerHost" AutomationProperties.AutomationId="LabDesigner" />
+                <StackPanel x:Name="DesignerSummaryHost" AutomationProperties.AutomationId="DesignerSummary" />
+              </StackPanel>
+              <!-- The guide's plan, beside the page. Notes take its place while they are open. -->
+              <Border x:Name="PlanCard" Grid.Column="1" VerticalAlignment="Top" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12" Padding="16,12,14,14" Visibility="Collapsed">
+                <StackPanel x:Name="PlanHost" AutomationProperties.AutomationId="PlanPanel" />
+              </Border>
+            </Grid>
           </StackPanel>
 
           <StackPanel x:Name="NamePanel" MaxWidth="820" HorizontalAlignment="Left" Visibility="Collapsed">
@@ -323,6 +349,9 @@
                       ToolTip="Write record.html and report.html directly into the lab folder." />
             </StackPanel>
           </DockPanel>
+          <CheckBox x:Name="ReportNotesBox" Content="Include notes in the report and in Save HTML" IsChecked="True" Margin="0,2,0,6" Visibility="Collapsed"
+                    ToolTip="Notes can hold real names, addresses and error text. Leave them out before you share the report."
+                    AutomationProperties.AutomationId="ReportNotesBox" Checked="ReportNotes_Changed" Unchecked="ReportNotes_Changed" />
           <StackPanel x:Name="ReportDashboardHost" Margin="0,4,0,12" />
           <StackPanel x:Name="LessonsHost" Margin="0,0,0,10" />
           <Expander Header="Inspect raw Markdown report (also included in Export report)" IsExpanded="False"
@@ -332,8 +361,22 @@
                      VerticalScrollBarVisibility="Auto" AutomationProperties.AutomationId="ReportBox" />
           </Expander>
         </StackPanel>
+        <StackPanel x:Name="ProductionPanel" Visibility="Collapsed" />
       </Grid>
     </ScrollViewer>
+    <Border Grid.Row="1" Grid.Column="1" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="16,10">
+      <Border.Style>
+        <Style TargetType="Border">
+          <Setter Property="Visibility" Value="Collapsed"/>
+          <Style.Triggers>
+            <DataTrigger Binding="{Binding IsVisible, ElementName=LabsPanel}" Value="True">
+              <Setter Property="Visibility" Value="Visible"/>
+            </DataTrigger>
+          </Style.Triggers>
+        </Style>
+      </Border.Style>
+      <StackPanel x:Name="DesignerActions" MaxWidth="1180" />
+    </Border>
     </Grid>
   </DockPanel>
 

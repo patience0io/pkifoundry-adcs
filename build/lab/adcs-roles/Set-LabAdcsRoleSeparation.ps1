@@ -17,7 +17,7 @@ Also creates 'Lab Enrollment', strips Domain Admins and Enterprise Admins from E
 User/Machine/WebServer templates, removes overlapping ManageCA+Officer ACEs on the CA DACL, and
 enables RoleSeparationEnabled = 1.
 
-1. Save this file in your working directory (such as D:\PkiFoundry) on the enterprise CA.
+1. Save this file in your working directory (such as C:\PkiFoundry) on the enterprise CA.
 2. Compare the file hash with the one PKI Foundry for AD CS shows for this script:
 
    Get-FileHash .\Set-LabAdcsRoleSeparation.ps1 -Algorithm SHA256

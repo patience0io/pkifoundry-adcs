@@ -5,7 +5,7 @@ management jump server (Desktop Experience) with AD CS and Active Directory GUI/
 so you can manage hardened Server Core Tier 0 PKI servers (certsrv.msc, certtmpl.msc,
 pkiview.msc, dsa.msc, gpmc.msc, dnsmgmt.msc, and PowerShell remoting) from one bastion host.
 
-1. Save this file in your working directory (such as D:\PkiFoundry or D:\PkiFoundry)
+1. Save this file in your working directory (such as C:\PkiFoundry or C:\PkiFoundry)
    on the domain-joined Desktop Experience jump server (for example, LAB-PKIJMP01).
 2. Compare the file hash with the one PKI Foundry for AD CS shows for this script:
 
@@ -150,7 +150,7 @@ if ($targets.Count -gt 0) {
 }
 $lines.Add('Security Boundary Reminder:')
 $lines.Add('  Offline Root and Policy CAs have NO network adapter and are NEVER managed over the network.')
-$lines.Add('  Use the Hyper-V console or local physical console + controlled transfer media (P0TRANSFER) only.')
+$lines.Add('  Use the Hyper-V console or local physical console + controlled transfer media (PKITRANSFER) only.')
 
 [System.IO.File]::WriteAllText($guidePath, ($lines.ToArray() -join "`r`n") + "`r`n", [System.Text.Encoding]::UTF8)
 Write-Host "Wrote operator quick-reference: $guidePath"

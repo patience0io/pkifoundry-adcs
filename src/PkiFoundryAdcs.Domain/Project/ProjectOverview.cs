@@ -14,7 +14,15 @@ public sealed record ProjectOverview(
     int Steps,
     string? CurrentStep,
     bool Synthetic,
-    IReadOnlyList<(string Label, string Value)> Facts);
+    IReadOnlyList<(string Label, string Value)> Facts)
+{
+    /// <summary>Every step is recorded or in place.</summary>
+    public bool Finished => Steps > 0 && Recorded == Steps;
+
+    /// <summary>The time between the entries in its record, without breaks over an hour.</summary>
+    public string? CreatedWith { get; init; }
+    public TimeSpan? Worked { get; init; }
+}
 
 public static class ProjectOverviews
 {
@@ -27,7 +35,10 @@ public static class ProjectOverviews
     /// <param name="label">Turns a question id and an answer value into the label the design page shows.</param>
     public static ProjectOverview Summarize(LabProject project, JourneyCatalog catalog, Func<string, string, string> label)
     {
-        var plan = JourneyPlanner.Plan(catalog, project);
+        // The steps the lab lists, in its order, so the counts and the next step match the open lab.
+        var plan = LabStops.Walk(JourneyPlanner.Plan(catalog, project));
+        var answers = DesignAnswers.Latest(project.Answers);
+        var parts = LabStops.Parts(plan, answers);
         var current = plan.FirstOrDefault(item => item.Availability == ModuleAvailability.Active)?.Module.Title;
         var facts = new List<(string Label, string Value)>();
 
@@ -37,8 +48,13 @@ public static class ProjectOverviews
                 facts.Add((title, label(questionId, value)));
         }
 
-        if (LabScenarios.Of(DesignAnswers.Latest(project.Answers)) is { } scenario)
+        facts.Add(("Goal", LabGoals.ById(LabGoals.Of(answers)).Title));
+        if (LabScenarios.Of(answers) is { } scenario)
             facts.Add(("Started from", scenario.Title));
+        if (parts.Count > 0)
+            facts.Add(("Stopping points", LabStops.Describe(parts)));
+        if (LabTimes.Worked(project) is { } worked)
+            facts.Add((parts.Count > 0 && parts.All(part => part.Reached) ? "Time taken" : "Time so far", LabRootCeremony.Duration(worked) + ", without breaks over an hour"));
         Answer("Hierarchy", DesignAnswers.QuestionHierarchy);
         Answer("Key algorithm", DesignAnswers.QuestionAlgorithm);
         Answer("Revocation", DesignAnswers.QuestionRevocation);
@@ -52,8 +68,7 @@ public static class ProjectOverviews
             facts.Add(("Lab domain", domain));
         if (inventory.ToRead.Count > 0)
         {
-            var read = inventory.ToRead.Count(machine => project.Observations.Any(item =>
-                item.ModuleId == ObservationStore.ReadinessModule && item.Role == machine.ReadinessRole));
+            var read = inventory.ToRead.Count(machine => ObservationStore.CurrentReadinessFor(project, machine, inventory.Machines) is not null);
             var readiness = read + " of " + inventory.ToRead.Count + " servers imported";
             if (read == 0 && ObservationStore.Assumed(project))
                 readiness = "assumed, none imported";
@@ -63,9 +78,15 @@ public static class ProjectOverviews
                 facts.Add(("Directory check", "assumed, not imported"));
         }
 
+        if (LabInPlace.All(plan) is { Count: > 0 } inPlace)
+            facts.Add(("In place, not checked", string.Join(", ", inPlace.Select(module => module.Title))));
+
         var scripts = project.ScriptArtifacts.Count(item => item.SupersededAt is null);
         if (scripts > 0)
             facts.Add(("Scripts kept", scripts.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+
+        if (LabNotes.OpenIssues(project).Count is > 0 and var open)
+            facts.Add(("Open issues", open.ToString(System.Globalization.CultureInfo.InvariantCulture)));
 
         var synthetic = project.Observations.Any(item => item.Synthetic);
         return new ProjectOverview(
@@ -75,11 +96,15 @@ public static class ProjectOverviews
             project.CreatedAt,
             project.UpdatedAt,
             project.SavedWith,
-            plan.Count(item => item.Availability == ModuleAvailability.Recorded),
+            plan.Count(item => item.Availability is ModuleAvailability.Recorded or ModuleAvailability.InPlace),
             plan.Count,
             current,
             synthetic,
-            facts);
+            facts)
+        {
+            CreatedWith = project.CreatedWith,
+            Worked = LabTimes.Worked(project)
+        };
     }
 
     /// <summary>A short time for a list, such as "today 14:05", "yesterday 09:12" or "12 Dec 2026".</summary>

@@ -3,7 +3,7 @@ name: Bug report
 about: Something in the app or a script does not work as described
 ---
 
-**Version:** (shown at the bottom right of the window, for example 0.27.0)
+**Version:** (shown at the bottom right of the window, for example 0.28.0)
 
 **What you did**
 

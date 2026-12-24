@@ -5,7 +5,7 @@ schedule (aligned with Microsoft's Practical PKI Part 2 CRL & AIA Publishing Gui
 an event-driven + hourly Scheduled Task using Robocopy to mirror CertEnroll (*.crl, *.crt) to one
 or more PKI web server shares so transient SMB/IIS blips never leave stale CRLs behind.
 
-1. Save this file in your working directory (such as D:\PkiFoundry) on each online Issuing CA.
+1. Save this file in your working directory (such as C:\PkiFoundry) on each online Issuing CA.
 2. Compare the file hash with the one PKI Foundry for AD CS shows for this script:
 
    Get-FileHash .\New-LabCrlPublishingTask.ps1 -Algorithm SHA256
@@ -214,7 +214,7 @@ $docLines = @(
     '   - Ceremony workflow:',
     '       a. Power on Offline Root CA (remains strictly network-disconnected).',
     '       b. Run certutil -crl and inspect NextUpdate with certutil -dump <root>.crl.',
-    '       c. Transfer signed Root .crl via controlled media (P0TRANSFER) to online management host.',
+    '       c. Transfer signed Root .crl via controlled media (PKITRANSFER) to online management host.',
     '       d. Publish to AD (certutil -dspublish -f <root>.crl) AND copy to EVERY PKI web share.',
     '       e. Verify HTTP 200 reachability and check pkiview.msc across all sites.'
 )

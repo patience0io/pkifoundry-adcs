@@ -30,6 +30,8 @@ dotnet run --project tests/PkiFoundryAdcs.Domain.Tests -c Release --no-build
 
 ## How changes reach a release
 
+AI coding tools help build this project, and a person reviews every change before it is released.
+
 Patience0 develops in a private repository and publishes reviewed snapshots here. Your merged pull request is carried into that development, so the next snapshot and release include it. In the history, you'll see snapshot commits titled `PKI Foundry for AD CS <version>` between merged contributions.
 
 ## License

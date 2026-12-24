@@ -6,19 +6,19 @@ This is a lab drill. It is not a production disaster-recovery procedure. It does
 another server, and it does not rebuild a CA from scratch. On the offline root, copy the backup folder
 onto the transfer disk this lab already uses. The root has no network.
 
-1. Save this file in D:\PkiFoundry on the CA.
+1. Save this file in C:\PkiFoundry on the CA.
 2. Compare the file hash with the one PKI Foundry for AD CS shows for this script:
 
-   Get-FileHash D:\PkiFoundry\Backup-LabCa.ps1 -Algorithm SHA256
+   Get-FileHash C:\PkiFoundry\Backup-LabCa.ps1 -Algorithm SHA256
 
 3. Back up. The password is typed at the console and is not written into a file. A new folder is created under the path you pass:
 
-   Set-Location D:\PkiFoundry
-   .\Backup-LabCa.ps1 -Lab -BackupFolder D:\PkiFoundry\ca-backup
+   Set-Location C:\PkiFoundry
+   .\Backup-LabCa.ps1 -Lab -BackupFolder C:\PkiFoundry\ca-backup
 
 4. Restore that same backup onto this CA. Pass the folder the backup created:
 
-   .\Backup-LabCa.ps1 -Lab -Restore -BackupFolder D:\PkiFoundry\ca-backup\<the folder the backup created>
+   .\Backup-LabCa.ps1 -Lab -Restore -BackupFolder C:\PkiFoundry\ca-backup\<the folder the backup created>
 
 5. This script does not restart the computer. Backup and restore stop and start Certificate Services themselves.
 #>

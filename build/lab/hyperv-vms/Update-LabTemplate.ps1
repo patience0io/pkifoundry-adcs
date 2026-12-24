@@ -95,21 +95,18 @@ foreach ($drive in @(Get-VM | Get-VMHardDiskDrive | Where-Object { $_.Path -and 
 }
 $children = @($children | Sort-Object -Unique)
 if ($children.Count -gt 0) {
-    throw "Refusing to continue. VM $($children -join ', ') is built on this template. A change to the template breaks its differencing disk. Install the update inside each VM instead: Add-WindowsPackage -Online -PackagePath $UpdateFolder -NoRestart"
+    throw "Refusing to continue. VM $($children -join ', ') shares this template. A change to the template breaks its differencing disk. Install the update inside each VM instead: Add-WindowsPackage -Online -PackagePath $UpdateFolder -NoRestart"
 }
 
 if ((Get-Item -LiteralPath $templatePath).IsReadOnly) {
-    throw "Refusing to continue. The template is read-only. No VM is built on it yet, so clear the flag to patch it, run this again, then make it read-only again: Set-ItemProperty -LiteralPath '$templatePath' -Name IsReadOnly -Value `$false"
+    throw "Refusing to continue. The template is read-only. No VM depends on it, so clear the flag to patch it, run this again, then make it read-only again: Set-ItemProperty -LiteralPath '$templatePath' -Name IsReadOnly -Value `$false"
 }
 
 if ([string]::IsNullOrWhiteSpace($UpdateFolder)) {
     foreach ($candidate in @(
         (Join-Path (Get-Location).ProviderPath 'Updates'),
-        'D:\PkiFoundry\Updates',
         'C:\PkiFoundry\Updates',
-        'D:\AdcsPkiFoundry\Updates',
-        'C:\AdcsPkiFoundry\Updates',
-        'C:\Temp\P0.PKI\Updates')) {
+        'D:\PkiFoundry\Updates')) {
         if (Test-Path -LiteralPath $candidate -PathType Container) {
             $UpdateFolder = $candidate
             break

@@ -48,7 +48,6 @@ public partial class MainWindow
     {
         ShowStartPage(DiscoverPanel, header: true);
         _pendingDesign = null;
-        _scenarioShown = null;
         // The current design's use cases are the ones to show, so Change use cases starts from them.
         if (_startDesign is not null && LabAdvisor.Chosen(_startDesign) is { Count: > 0 } chosen)
         {
@@ -206,7 +205,9 @@ public partial class MainWindow
         var pqc = CryptoPlace.Quiet;
         if (recommendation is not null)
         {
-            rsa = LabAdvisor.LightsRsa(_useCases) ? CryptoPlace.Required : CryptoPlace.Optional;
+            rsa = LabAdvisor.LightsRsa(_useCases)
+                ? recommendation.Architecture == LabPresets.Hardened ? CryptoPlace.Required : CryptoPlace.Included
+                : CryptoPlace.Optional;
             var eccBuilt = recommendation.Crypto == "ecc" || (recommendation.Parallel ?? []).Contains("ecc");
             ecc = eccBuilt ? CryptoPlace.Included : CryptoPlace.Optional;
             pqc = LabAdvisor.LightsPqc(_useCases) ? CryptoPlace.Experimental : CryptoPlace.Optional;
@@ -313,6 +314,8 @@ public partial class MainWindow
         });
 
         var recommendation = LabAdvisor.Recommend(_useCases);
+        var preserveKeys = _startingKeys != null || _startDesign != null && LabCaChoices.HasProviders(_startDesign);
+        var targetConflict = false;
         Dictionary<string, string>? design = null;
         if (recommendation is null)
         {
@@ -324,6 +327,36 @@ public partial class MainWindow
         else
         {
             design = LabAdvisor.Apply(_workspace.Catalog, NewDesign(), recommendation.UseCases);
+            if (_startDesign != null)
+            {
+                if (_startDesign.TryGetValue(LabSetup.Intent, out var intent)) design[LabSetup.Intent] = intent;
+                design = LabHave.Carry(_workspace.Catalog, design, _startDesign);
+            }
+            if (_startDesign != null && LabCaChoices.HasProviders(_startDesign))
+            {
+                var targets = LabCaChoices.Targets(design).ToHashSet();
+                var hardware = LabCaChoices.Targets(_startDesign)
+                    .Select(t => new CaOverride(t, LabCaChoices.Provider(_startDesign, t)))
+                    .Where(c => c.Provider != null && c.Provider.Device != KeyDevice.Software).ToList();
+                if (hardware.Count > 0)
+                {
+                    if (LabCaChoices.Applies(design) && !LabHsm.IsOn(design) && hardware.All(c => targets.Contains(c.Target)))
+                    {
+                        design = LabCaChoices.Apply(design, hardware);
+                        host.Children.Add(Muted("Your hardware choices carry over. Check the network and each new CA in the designer.", 12));
+                    }
+                    else
+                    {
+                        host.Children.Add(Muted("This recommendation changes the hardware targets. Return to the designer to review them or start a new experiment from Home.", 12));
+                        targetConflict = true;
+                    }
+                }
+            }
+            if (_startingKeys != null && _startingKeys.Overrides.Any(o => o.Provider != null))
+            {
+                targetConflict = true;
+                host.Children.Add(Muted("This design has customized Hardened keys. Keep the current design or start a new experiment from Home.", 12));
+            }
             var title = new TextBlock { Text = LabDesigner.Title(recommendation.Architecture), FontSize = 18, FontWeight = FontWeights.SemiBold };
             AutomationProperties.SetAutomationId(title, "AdviceArchitecture");
             host.Children.Add(title);
@@ -391,15 +424,17 @@ public partial class MainWindow
             Padding = new Thickness(16, 7, 16, 7),
             Margin = new Thickness(0, 10, 0, 0),
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            IsEnabled = recommendation is not null,
+            IsEnabled = recommendation is not null && !targetConflict,
             ToolTip = "Opens the lab designer with this design. Everything stays yours to change."
         };
         AutomationProperties.SetAutomationId(use, "DiscoveryUse");
         use.Click += (_, _) =>
         {
-            if (design is null)
+            if (design is null || targetConflict)
                 return;
+            _startingKeys = null;
             _startDesign = design;
+            if (_setupPage != null) _setupPage = SetupPage.Goal;
             _customizeOpen = false;
             ShowLabs();
         };
@@ -407,7 +442,7 @@ public partial class MainWindow
 
         var skip = new Button
         {
-            Content = "Skip and design manually",
+            Content = preserveKeys ? "Return to current design" : "Skip and design manually",
             Style = Chip("ChipButtonMuted"),
             Padding = new Thickness(12, 4, 12, 4),
             Margin = new Thickness(0, 5, 0, 0),
@@ -418,8 +453,11 @@ public partial class MainWindow
         skip.Click += (_, _) =>
         {
             // A design made from use cases starts over by hand; a design already made by hand stays.
-            if (_startDesign is null || LabAdvisor.Chosen(_startDesign).Count > 0)
+            if (!preserveKeys && (_startDesign is null || LabAdvisor.Chosen(_startDesign).Count > 0))
+            {
+                _startingKeys = null;
                 _startDesign = NewDesign();
+            }
             ShowLabs();
         };
         host.Children.Add(skip);
@@ -554,7 +592,7 @@ public partial class MainWindow
         var chosen = LabAdvisor.Chosen(answers);
         if (chosen.Count == 0)
         {
-            DesignerIntro.Text = "Choose an architecture and a key family. Foundry writes the scripts and guides for that design; every detail stays editable on the next screen.";
+            DesignerIntro.Text = "Choose a hierarchy and key family. You can edit the details later.";
             DesignerIntro.Foreground = (Brush)FindResource("Muted");
             UseCasesButton.Content = "Start from use cases";
             DesignerDeviations.Visibility = Visibility.Collapsed;
@@ -563,7 +601,7 @@ public partial class MainWindow
 
         var scenario = LabScenarios.Of(answers);
         DesignerIntro.Text = (scenario is null ? "Recommended for " : "Started from " + scenario.Title + ", recommended for ")
-            + LabAdvisor.Titles(chosen) + ". Change anything; Foundry says where the design differs.";
+            + LabAdvisor.Titles(chosen) + ".";
         DesignerIntro.Foreground = TealInk;
         UseCasesButton.Content = "Why, or change use cases";
         var deviations = LabAdvisor.Deviations(answers);

@@ -19,6 +19,20 @@
     "intendedRole",
     "server"
   ],
+  "allOf": [
+    {
+      "if": { "properties": { "intendedRole": { "const": "lab-host" } } },
+      "then": { "properties": {
+        "moduleVersion": { "const": "6" },
+        "server": { "type": "object", "required": ["capabilities"], "properties": {
+          "capabilities": { "required": ["guestName"] }
+        } }
+      } },
+      "else": { "properties": { "server": { "properties": {
+        "capabilities": { "not": { "required": ["guestName"] } }
+      } } } }
+    }
+  ],
   "properties": {
     "schemaVersion": { "const": "discovery.server-readiness.v1" },
     "synthetic": { "type": "boolean" },
@@ -42,7 +56,7 @@
       }
     },
     "intendedRole": {
-      "enum": ["domain-controller", "child-domain-controller", "root-ca", "enterprise-ca", "publication", "policy-ca", "standalone-ca", "dns", "ocsp", "ndes", "enrollment", "nps", "jump-server", "member", "client"]
+      "enum": ["domain-controller", "child-domain-controller", "root-ca", "enterprise-ca", "publication", "policy-ca", "standalone-ca", "dns", "ocsp", "ndes", "enrollment", "nps", "jump-server", "smtp-relay", "member", "client", "lab-host"]
     },
     "server": {
       "oneOf": [
@@ -52,6 +66,8 @@
     }
   },
   "$defs": {
+    "device": { "enum": ["unknown", "present", "absent", "failed"] },
+    "service": { "enum": ["unknown", "running", "stopped", "absent", "failed"] },
     "server": {
       "type": "object",
       "additionalProperties": false,
@@ -83,7 +99,59 @@
         "timeZone": { "type": "string" },
         "timeService": { "type": "string" },
         "installationType": { "type": "string", "description": "Server (Desktop Experience) or Server Core. Script version 3 and later." },
-        "pqcAlgorithms": { "type": "array", "items": { "type": "string" }, "description": "CNG post-quantum algorithms detected in Microsoft Software Key Storage Provider (such as ML-DSA, Composite-ML-DSA, ML-KEM). Script version 4 and later." }
+        "pqcAlgorithms": { "type": "array", "items": { "type": "string" }, "description": "CNG post-quantum algorithms detected in Microsoft Software Key Storage Provider (such as ML-DSA, Composite-ML-DSA, ML-KEM). Script version 4 and later." },
+        "capabilities": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "platform": { "enum": ["unknown", "hyperV", "vmware", "physical"] },
+            "confidence": { "enum": ["unknown", "hint", "service"] },
+            "vmms": { "$ref": "#/$defs/service" },
+            "hyperVModule": { "type": "boolean" },
+            "vmPresent": { "type": "boolean" },
+            "vmId": { "type": "string", "format": "uuid" },
+            "virtualTpm": { "type": "boolean" },
+            "automaticCheckpoints": { "type": "boolean" },
+            "secureBoot": { "type": "boolean" },
+            "networkAttached": { "type": "boolean" },
+            "usbPassthrough": { "enum": ["unknown", "candidate", "unsupported", "unavailable", "failed"] },
+            "guestName": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,62}$" },
+            "machineInstance": { "type": "string", "format": "uuid" },
+            "providerProbe": { "enum": ["unknown", "complete", "failed"] },
+            "tpmProbe": { "$ref": "#/$defs/device" },
+            "yubicoUsb": { "$ref": "#/$defs/device" },
+            "cardReader": { "$ref": "#/$defs/device" },
+            "connector": { "$ref": "#/$defs/service" },
+            "cloudHsmClient": { "$ref": "#/$defs/service" },
+            "utimacoClient": { "$ref": "#/$defs/service" }
+          }
+        },
+        "keyProviders": {
+          "type": "array",
+          "description": "The CSPs and KSPs Windows has registered, read from the registry. Module version 5 and later.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "api"],
+            "properties": {
+              "name": { "type": "string" },
+              "api": { "enum": ["csp", "ksp"], "description": "csp is a CryptoAPI provider; ksp is a CNG key storage provider." },
+              "version": { "type": "string", "pattern": "^[0-9]{1,10}([.][0-9]{1,10}){0,3}$" },
+              "type": { "type": "integer", "description": "A CSP's provider type, such as 24 for PROV_RSA_AES." }
+            }
+          }
+        },
+        "tpm": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["available"],
+          "description": "What the TPM holds, read with certutil -csptest on the Microsoft Platform Crypto Provider, which keeps no key. Present only when that provider is registered. Module version 5 and later.",
+          "properties": {
+            "available": { "type": "boolean", "description": "Whether the TPM answered." },
+            "rsaMaxBits": { "type": "integer", "description": "The largest RSA key it holds. A TPM 2.0 usually holds 2048." },
+            "eccCurves": { "type": "array", "items": { "type": "string" }, "description": "The ECDSA curves it holds, such as nistP256 and nistP384." }
+          }
+        }
       }
     }
   }

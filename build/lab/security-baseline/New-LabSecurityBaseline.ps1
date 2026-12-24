@@ -5,14 +5,14 @@ The settings are written here. They are cited from the Windows Server 2025 Secur
 in the Microsoft Security Compliance Toolkit 1.0. This script does not import those GPO backups
 and it does not download the toolkit.
 
-1. Save this file in D:\PkiFoundry on a domain controller.
+1. Save this file in C:\PkiFoundry on a domain controller.
 2. Compare the file hash with the one PKI Foundry for AD CS shows for this script:
 
-   Get-FileHash D:\PkiFoundry\New-LabSecurityBaseline.ps1 -Algorithm SHA256
+   Get-FileHash C:\PkiFoundry\New-LabSecurityBaseline.ps1 -Algorithm SHA256
 
 3. Open Windows PowerShell as an administrator, in the domain, and run:
 
-   Set-Location D:\PkiFoundry
+   Set-Location C:\PkiFoundry
    .\New-LabSecurityBaseline.ps1 -Lab -ServerVersion 2025
 
 4. On a domain controller, run gpupdate /force. This script does not restart the computer.

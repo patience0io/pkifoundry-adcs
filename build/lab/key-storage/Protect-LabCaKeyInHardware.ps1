@@ -1,16 +1,16 @@
 <#
 HOW TO USE
 PKI Foundry for AD CS does not run this file. You do.
-Use this script on a classical (RSA or ECDSA) lab CA when you chose Quasi-Hardware
+Use this script on a classical (RSA or ECDSA) lab CA when you chose software-then-hardware
 (Hardware-Protected in Memory) key protection. Parallel ML-DSA CAs stay on
 Microsoft Software Key Storage Provider (or a PQC-capable HSM KSP) because Windows
 TPM and PIV smart card providers currently support RSA and ECDSA only.
 
-1. Save this file in D:\PkiFoundry on your classical lab CA (Offline Root or
+1. Save this file in C:\PkiFoundry on your classical lab CA (Offline Root or
    Enterprise Issuing CA) after the CA is installed.
 2. Compare the file hash with the one PKI Foundry for AD CS shows for this script:
 
-   Get-FileHash D:\PkiFoundry\Protect-LabCaKeyInHardware.ps1 -Algorithm SHA256
+   Get-FileHash C:\PkiFoundry\Protect-LabCaKeyInHardware.ps1 -Algorithm SHA256
 
 3. Open Windows PowerShell as an administrator and run one of the two supported paths:
 
@@ -18,14 +18,14 @@ TPM and PIV smart card providers currently support RSA and ECDSA only.
    (Mint in software -> archive ceremony backup offline -> bind to hardware KSP ->
     verify CertSvc signs a fresh CRL -> purge the software key container)
 
-   Set-Location D:\PkiFoundry
-   .\Protect-LabCaKeyInHardware.ps1 -Lab -Mode SmartCardRepairStore -ArchiveFolder D:\PkiFoundry\ceremony-backup
+   Set-Location C:\PkiFoundry
+   .\Protect-LabCaKeyInHardware.ps1 -Lab -Mode SmartCardRepairStore -ArchiveFolder C:\PkiFoundry\ceremony-backup
 
    Path B - Native Hyper-V vTPM Check (for disposable online Enterprise Issuing CAs):
    (Verifies vTPM and Microsoft Platform Crypto Provider readiness for in-situ key
     generation where DR relies on Offline Root re-issuance instead of PFX backup)
 
-   Set-Location D:\PkiFoundry
+   Set-Location C:\PkiFoundry
    .\Protect-LabCaKeyInHardware.ps1 -Lab -Mode NativeVtpmVerify
 
 4. This script does not store passwords, download software, or restart the computer.
@@ -34,7 +34,7 @@ TPM and PIV smart card providers currently support RSA and ECDSA only.
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-  Bind a classical lab CA private key into hardware protection (Quasi-Hardware) or verify
+  Bind a classical lab CA private key into hardware protection (software-then-hardware) or verify
   native Hyper-V vTPM readiness for disposable online Issuing CAs. Lab only.
 
 .DESCRIPTION
@@ -68,7 +68,7 @@ param(
     [ValidateSet('SmartCardRepairStore', 'NativeVtpmVerify')]
     [string] $Mode,
 
-    [string] $ArchiveFolder = 'D:\PkiFoundry\ceremony-backup',
+    [string] $ArchiveFolder = '',
 
     [string] $TargetProvider = 'Microsoft Smart Card Key Storage Provider',
 
@@ -206,6 +206,7 @@ foreach ($line in ($storeDump -split "`r?`n")) {
 Write-Host ("Current key container : {0}" -f $(if ($oldContainer) { $oldContainer } else { '(not parsed)' }))
 
 # Step 2: Ceremony backup (interactive password prompt at console; never stored in script)
+if ([string]::IsNullOrWhiteSpace($ArchiveFolder)) { $ArchiveFolder = Join-Path (Get-Location).ProviderPath 'ceremony-backup' }
 if (-not (Test-Path $ArchiveFolder)) {
     New-Item -ItemType Directory -Path $ArchiveFolder -Force | Out-Null
 }

@@ -16,8 +16,8 @@ The script:
 - does not restart the computer
 
 ```powershell
-New-Item -ItemType Directory -Force -Path D:\PkiFoundry | Out-Null; Set-Location D:\PkiFoundry
-.\New-LabChildDomain.ps1 -Lab -TargetPath D:\PkiFoundry\lab-directory.target.json
+New-Item -ItemType Directory -Force -Path C:\PkiFoundry | Out-Null; Set-Location C:\PkiFoundry
+.\New-LabChildDomain.ps1 -Lab -TargetPath C:\PkiFoundry\lab-directory.target.json
 ```
 
 PKI Foundry for AD CS builds labs only; it has no production journey.

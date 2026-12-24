@@ -4,16 +4,16 @@ PKI Foundry for AD CS does not run this file. You do. It enrolls one code signin
 lab's ML-DSA hierarchy, shows its chain and signature algorithms, checks the chain and its CRLs, and
 signs a test script with it.
 
-1. Save this file in D:\PkiFoundry on the lab test computer Foundry names. Compare the file hash
+1. Save this file in C:\PkiFoundry on the lab test computer Foundry names. Compare the file hash
    with the one PKI Foundry for AD CS shows:
 
-   Get-FileHash D:\PkiFoundry\Test-LabMlDsaChain.ps1 -Algorithm SHA256
+   Get-FileHash C:\PkiFoundry\Test-LabMlDsaChain.ps1 -Algorithm SHA256
 
 2. Sign in as a Domain Admin (the template keeps the inbox Enroll rights), open Windows PowerShell as
    an administrator, and run the command Foundry shows, such as:
 
-   Set-Location D:\PkiFoundry
-   .\Test-LabMlDsaChain.ps1 -Lab -TemplateName "P0 Lab - Code Signing (ML-DSA-44)"
+   Set-Location C:\PkiFoundry
+   .\Test-LabMlDsaChain.ps1 -Lab -TemplateName "Lab - Code Signing (ML-DSA-44)"
 
 3. Type the template name again when asked. Lines that start with FAIL name what to look at.
 #>
@@ -31,7 +31,7 @@ signs a test script with it.
   Microsoft's Pure ML-DSA pilot, the leaf key is ML-DSA-44, signed by the ML-DSA-65 issuing CA under
   the ML-DSA-87 root. The script prints each certificate in the chain with its key and signature
   algorithm, runs certutil -verify -urlfetch, which fetches the AIA, CRLs, and PQC OCSP responder
-  the certificates name, and then signs D:\PkiFoundry\Signed-MlDsa.ps1 with Set-AuthenticodeSignature.
+  the certificates name, and then signs C:\PkiFoundry\Signed-MlDsa.ps1 with Set-AuthenticodeSignature.
 
   Windows needs the ML-DSA update to build or verify an ML-DSA chain. On a computer without it the
   chain does not build, and the script says so. Code signing over an ML-DSA chain is a lab test:

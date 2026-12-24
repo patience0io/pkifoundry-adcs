@@ -3,18 +3,18 @@ HOW TO USE
 PKI Foundry for AD CS does not run this file. You do. It changes Active Directory and the enterprise CA:
 it duplicates certificate templates, publishes those duplicates, and enables certificate auto-enrollment.
 
-1. Save this file in D:\PkiFoundry on the enterprise CA, after that CA is installed.
+1. Save this file in C:\PkiFoundry on the enterprise CA, after that CA is installed.
 2. Compare the file hash with the one PKI Foundry for AD CS shows for this script:
 
-   Get-FileHash D:\PkiFoundry\New-LabCertificateTemplates.ps1 -Algorithm SHA256
+   Get-FileHash C:\PkiFoundry\New-LabCertificateTemplates.ps1 -Algorithm SHA256
 
 3. Open Windows PowerShell as an Enterprise Admin and run the command Foundry shows. The names
-   start with the organization, such as "P0 Lab - Kerberos Authentication".
+   start with the organization, such as "Lab - Kerberos Authentication".
 
-   Set-Location D:\PkiFoundry
-   .\New-LabCertificateTemplates.ps1 -Lab -KerberosTemplate "P0 Lab - Kerberos Authentication" -SmartcardTemplate "P0 Lab - Smartcard Logon" -UserTemplate "P0 Lab - User" -MachineTemplate "P0 Lab - Machine" -WebTemplate "P0 Lab - Web Server" -OcspTemplate "P0 Lab - OCSP Response Signing"
+   Set-Location C:\PkiFoundry
+   .\New-LabCertificateTemplates.ps1 -Lab -KerberosTemplate "Lab - Kerberos Authentication" -SmartcardTemplate "Lab - Smartcard Logon" -UserTemplate "Lab - User" -MachineTemplate "Lab - Machine" -WebTemplate "Lab - Web Server" -OcspTemplate "Lab - OCSP Response Signing"
 
-   Add -CodeSigningTemplate "P0 Lab - Code Signing" when the lab design includes code signing, and
+   Add -CodeSigningTemplate "Lab - Code Signing" when the lab design includes code signing, and
    -SmartcardEnrollGroup "CORP\Domain Users" when it includes the virtual smart card test. The use
    cases add more: -RdpTemplate, -RdpAutoenrollGroup and -WebApprovalTemplate for the IIS site and
    Remote Desktop, -KraTemplate and -SecureEmailTemplate for S/MIME with key archival, and
@@ -80,6 +80,9 @@ it duplicates certificate templates, publishes those duplicates, and enables cer
 param(
     [Parameter(Mandatory = $true)]
     [switch] $Lab,
+
+    # Short Hardened lab. Preserve shorter template lifetimes.
+    [switch] $LimitLeafValidity,
 
     [Parameter(Mandatory = $true)]
     [ValidateLength(1, 64)]
@@ -303,6 +306,13 @@ function Copy-LabTemplate {
         # pKIExpirationPeriod is a negative interval in 100-nanosecond units, little-endian.
         $ticks = [long]([TimeSpan]::FromDays(365 * $ValidityYears).Ticks) * -1
         $attrs['pKIExpirationPeriod'] = [byte[]]([BitConverter]::GetBytes($ticks))
+    }
+    if ($LimitLeafValidity -and $Source -notin @('OCSPResponseSigning', 'KeyRecoveryAgent')) {
+        $limit = -[TimeSpan]::FromDays(365).Ticks
+        if (-not $attrs.ContainsKey('pKIExpirationPeriod') -or
+            [BitConverter]::ToInt64([byte[]]$attrs['pKIExpirationPeriod'], 0) -lt $limit) {
+            $attrs['pKIExpirationPeriod'] = [BitConverter]::GetBytes([long]$limit)
+        }
     }
     if ($DomainController) {
         $nameFlag = if ($attrs.ContainsKey('msPKI-Certificate-Name-Flag')) { [int]$attrs['msPKI-Certificate-Name-Flag'] } else { 0 }

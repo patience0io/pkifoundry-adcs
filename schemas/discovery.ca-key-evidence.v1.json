@@ -1,0 +1,446 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "discovery.ca-key-evidence.v1",
+  "title": "Local CA certificate and CNG key observation",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "moduleVersion",
+    "synthetic",
+    "observedAt",
+    "host",
+    "device",
+    "ca",
+    "certificate",
+    "key",
+    "export"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "discovery.ca-key-evidence.v1"
+    },
+    "moduleVersion": {
+      "const": "1"
+    },
+    "synthetic": {
+      "type": "boolean"
+    },
+    "observedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "host": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[^\\u0000-\\u001f]+$"
+    },
+    "device": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "machineInstance",
+        "platformHint",
+        "tpm",
+        "manufacturerId",
+        "manufacturerVersion"
+      ],
+      "properties": {
+        "machineInstance": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "platformHint": {
+          "enum": [
+            "hyperV",
+            "vmware",
+            "unknown"
+          ]
+        },
+        "tpm": {
+          "enum": [
+            "present",
+            "absent",
+            "unknown"
+          ]
+        },
+        "manufacturerId": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "manufacturerVersion": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9.]{1,64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "ca": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "tier",
+        "thumbprint"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\u0000-\\u001f]+$"
+        },
+        "tier": {
+          "enum": [
+            "root",
+            "issuing"
+          ]
+        },
+        "thumbprint": {
+          "type": "string",
+          "pattern": "^[0-9A-F]{40}$"
+        }
+      }
+    },
+    "certificate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "lengthBits",
+        "serial",
+        "publicKeyId",
+        "publicKeyOid",
+        "curve",
+        "signatureOid",
+        "notBefore",
+        "notAfter"
+      ],
+      "properties": {
+        "lengthBits": { "type": ["integer","null"], "minimum": 1 },
+        "serial": {
+          "type": "string",
+          "pattern": "^[0-9A-F]+$"
+        },
+        "publicKeyId": {
+          "type": "string",
+          "pattern": "^[0-9A-F]{64}$"
+        },
+        "publicKeyOid": {
+          "type": "string",
+          "pattern": "^[0-9]+(\\.[0-9]+)+$"
+        },
+        "curve": {
+          "enum": [
+            "P-256",
+            "P-384",
+            "P-521",
+            null
+          ]
+        },
+        "signatureOid": {
+          "type": "string",
+          "pattern": "^[0-9]+(\\.[0-9]+)+$"
+        },
+        "notBefore": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "notAfter": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "key": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "association",
+        "provider",
+        "algorithm",
+        "lengthBits",
+        "machineKey",
+        "implementationFlags",
+        "containerSha256",
+        "exportPolicy"
+      ],
+      "properties": {
+        "association": {
+          "enum": [
+            "matched",
+            "unavailable",
+            "denied",
+            "mismatch"
+          ]
+        },
+        "provider": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[^\\u0000-\\u001f]+$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "algorithm": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[^\\u0000-\\u001f]+$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lengthBits": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "machineKey": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "implementationFlags": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "containerSha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9A-F]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "exportPolicy": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "export": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "exportAllowed",
+        "plaintextExport",
+        "archiveAllowed",
+        "plaintextArchive",
+        "unknownBits"
+      ],
+      "properties": {
+        "exportAllowed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "plaintextExport": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "archiveAllowed": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "plaintextArchive": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unknownBits": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "key": {
+            "properties": {
+              "association": {
+                "enum": [
+                  "unavailable",
+                  "denied",
+                  "mismatch"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "key": {
+            "properties": {
+              "provider": {
+                "type": "null"
+              },
+              "algorithm": {
+                "type": "null"
+              },
+              "lengthBits": {
+                "type": "null"
+              },
+              "machineKey": {
+                "type": "null"
+              },
+              "implementationFlags": {
+                "type": "null"
+              },
+              "containerSha256": {
+                "type": "null"
+              },
+              "exportPolicy": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "key": {
+            "properties": {
+              "exportPolicy": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "export": {
+            "const": {
+              "exportAllowed": null,
+              "plaintextExport": null,
+              "archiveAllowed": null,
+              "plaintextArchive": null,
+              "unknownBits": null
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "export": {
+            "properties": {
+              "exportAllowed": {
+                "type": "boolean"
+              },
+              "plaintextExport": {
+                "type": "boolean"
+              },
+              "archiveAllowed": {
+                "type": "boolean"
+              },
+              "plaintextArchive": {
+                "type": "boolean"
+              },
+              "unknownBits": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

@@ -26,13 +26,14 @@ public static class LabRecordHtml
         IReadOnlyList<Citation> citations,
         DateTimeOffset generatedAt,
         IReadOnlyList<PlannedModule> journey,
-        string? contentRoot = null)
+        string? contentRoot = null,
+        bool includeNotes = true)
     {
         var design = DesignAnswers.Latest(project.Answers);
         var synthetic = project.Observations.Any(item => ObservationStore.IsCurrent(item) && item.Synthetic);
         var ceremonies = project.Ceremonies;
-        var scorecard = LabScorecard.Evaluate(project, journey);
-        var runbook = LabRunbook.Build(project, journey, contentRoot);
+        var scorecard = LabScorecard.Evaluate(project, journey, generatedAt);
+        var runbook = LabRunbook.Build(project, journey, contentRoot, generatedAt, includeNotes);
 
         var tokens = new Dictionary<string, string>(StringComparer.Ordinal)
         {
@@ -44,10 +45,14 @@ public static class LabRecordHtml
                 ? "<div class=\"lab-banner\">Synthetic data. A step recorded on a labeled fixture was not checked on a real server.</div>"
                 : "",
             ["SummaryHtml"] = Summary(project, design, journey, scorecard, runbook),
-            ["ScorecardHtml"] = Scorecard(scorecard),
+            ["ScorecardHtml"] = (scorecard.Hardened != null ? scorecard.Hardened.Html + "<h2>General posture</h2>" : "") + Scorecard(scorecard),
             ["RunbookHtml"] = Runbook(runbook),
-            ["DesignHtml"] = Design(project, design, citations, journey),
-            ["JournalHtml"] = Journal(project, journey),
+            ["DesignHtml"] = "<h3>Effective CA configuration</h3><ul>"
+                + string.Concat(CaState.All(project, generatedAt).Select(c => "<li>" + Encode(c.Summary) + "</li>"))
+                + "</ul>" + (LabDesigner.Architecture(design) == LabPresets.Custom ? ""
+                    : "<p>" + Encode(LabCompatibility.For(design, project.Hardened?.Design.Scope).Summary) + "</p>")
+                + Design(project, design, citations, journey),
+            ["JournalHtml"] = Notes(project, journey, includeNotes) + Journal(project, journey, includeNotes),
             ["ScriptsHtml"] = Scripts(project, runbook),
             ["EvidenceHtml"] = Evidence(project),
             ["CeremonyNav"] = ceremonies.Count == 0 ? "" : "<button type=\"button\" data-page=\"ceremonies\">Ceremonies</button>",
@@ -80,6 +85,35 @@ public static class LabRecordHtml
             html.Append(" · ").Append(Encode(project.Scope));
         html.Append("</p>");
 
+        if (scorecard.Comparable)
+            Posture(html, scorecard);
+        else
+            html.Append("<div class=\"lab-card\"><strong>This lab so far</strong><p>").Append(Encode(LabStops.Describe(scorecard.Parts))).Append(".</p><p class=\"lab-note\">")
+                .Append(Encode(LabScorecard.NotComparedYet)).Append("</p></div>");
+
+        html.Append("<div class=\"lab-tiles\">");
+        Tile(html, "Architecture", LabDesigner.Title(LabDesigner.Architecture(design)));
+        Tile(html, "Key", DesignAnswers.LabKeyAlgorithm(design) is { } key ? LabCa.Describe(key) : "Not chosen");
+        Tile(html, "Hosting", LabEnvironment.HostingInfo(LabEnvironment.Hosting(design)).ShortTitle);
+        Tile(html, "Connectivity", LabEnvironment.ConnectivityInfo(LabEnvironment.Connectivity(design)).ShortTitle);
+        Tile(html, "Hierarchies", string.Join(" + ", LabHierarchies.All(design).Select(h => h.ChainLabel)));
+        Tile(html, "Machines", plan.ToBuild.Count.ToString(CultureInfo.InvariantCulture));
+        Tile(html, "Domain", domain ?? "None");
+        Tile(html, "Recorded", recorded + " of " + journey.Count);
+        Tile(html, "Bundled scripts", runbook.Scripts.Count.ToString(CultureInfo.InvariantCulture));
+        html.Append("</div>");
+
+        Suggestions(html, "Still to do in this lab", scorecard.StillToDo, open: true);
+        if (scorecard.Comparable)
+            Suggestions(html, LabScorecard.ProductionHeading, scorecard.ForProduction, open: false);
+
+        html.Append("<p class=\"lab-note\">Foundry writes scripts and guides. It does not run them. A recorded step is what the operator attested. An imported file is checked only as far as its contents.</p>");
+        return html.ToString();
+    }
+
+    /// <summary>The score ring and the pillars.</summary>
+    private static void Posture(StringBuilder html, LabScorecardResult scorecard)
+    {
         // SVG radial gauge + 6-pillar bars
         var radius = 58.0;
         var circumference = 2.0 * Math.PI * radius;
@@ -121,38 +155,22 @@ public static class LabRecordHtml
         }
 
         html.Append("</div></div></div>");
+    }
 
-        html.Append("<div class=\"lab-tiles\">");
-        Tile(html, "Architecture", LabDesigner.Title(LabDesigner.Architecture(design)));
-        Tile(html, "Key", DesignAnswers.LabKeyAlgorithm(design) is { } key ? LabCa.Describe(key) : "Not chosen");
-        Tile(html, "Hosting", LabEnvironment.HostingInfo(LabEnvironment.Hosting(design)).ShortTitle);
-        Tile(html, "Connectivity", LabEnvironment.ConnectivityInfo(LabEnvironment.Connectivity(design)).ShortTitle);
-        Tile(html, "Hierarchies", string.Join(" + ", LabHierarchies.All(design).Select(h => h.ChainLabel)));
-        Tile(html, "Machines", plan.ToBuild.Count.ToString(CultureInfo.InvariantCulture));
-        Tile(html, "Domain", domain ?? "None");
-        Tile(html, "Recorded", recorded + " of " + journey.Count);
-        Tile(html, "Bundled scripts", runbook.Scripts.Count.ToString(CultureInfo.InvariantCulture));
-        html.Append("</div>");
-
-        if (scorecard.NextTimeRecommendations.Count > 0)
-        {
-            html.Append("<h3>Top Priorities for Next Time</h3>");
-            foreach (var rec in scorecard.NextTimeRecommendations.Take(4))
-            {
-                var badgeClass = rec.Status == ScoreStatus.Gap ? "lab-pill-gap" : "lab-pill-warn";
-                var gapPts = rec.Max - rec.Earned;
-                html.Append("<div class=\"lab-card rec-card\">")
-                    .Append("<div style=\"display:flex;justify-content:space-between;gap:8px;align-items:center;margin-bottom:4px;\">")
-                    .Append("<strong>").Append(Encode(rec.Title)).Append("</strong>")
-                    .Append("<span class=\"").Append(badgeClass).Append("\">+").Append(gapPts).Append(" pts · ").Append(Encode(rec.Category)).Append("</span>")
-                    .Append("</div>")
-                    .Append("<div style=\"font-size:13px;color:#334155;\">").Append(Encode(rec.NextTime)).Append("</div>")
-                    .Append("</div>");
-            }
-        }
-
-        html.Append("<p class=\"lab-note\">Foundry writes scripts and guides. It does not run them. A recorded step is what the operator attested. An imported file is checked only as far as its contents.</p>");
-        return html.ToString();
+    private static void Suggestions(StringBuilder html, string heading, IReadOnlyList<ScoreItem> items, bool open)
+    {
+        if (items.Count == 0)
+            return;
+        html.Append(open ? "<details open><summary><strong>" : "<details><summary><strong>").Append(Encode(heading)).Append("</strong> · ").Append(items.Count).Append("</summary>");
+        foreach (var rec in items)
+            html.Append("<div class=\"lab-card rec-card\">")
+                .Append("<div style=\"display:flex;justify-content:space-between;gap:8px;align-items:center;margin-bottom:4px;\">")
+                .Append("<strong>").Append(Encode(rec.Title)).Append("</strong>")
+                .Append("<span class=\"lab-pill-warn\">+").Append(rec.Max - rec.Earned).Append(" points · ").Append(Encode(rec.Category)).Append("</span>")
+                .Append("</div>")
+                .Append("<div style=\"font-size:13px;color:#334155;\">").Append(Encode(rec.NextTime)).Append("</div>")
+                .Append("</div>");
+        html.Append("</details>");
     }
 
     private static string Scorecard(LabScorecardResult scorecard)
@@ -181,7 +199,7 @@ public static class LabRecordHtml
 
         foreach (var pillar in scorecard.Pillars)
         {
-            html.Append("<h3>").Append(Encode(pillar.Name)).Append(" — ").Append(pillar.Earned).Append(" / ").Append(pillar.Max)
+            html.Append("<h3>").Append(Encode(pillar.Name)).Append(" · ").Append(pillar.Earned).Append(" / ").Append(pillar.Max)
                 .Append(" pts (").Append(pillar.Percent).Append("%)</h3>");
             html.Append("<table class=\"lab-table\"><thead><tr><th style=\"width:24%\">Control</th><th style=\"width:11%\">Status</th><th style=\"width:9%\">Points</th><th style=\"width:28%\">Current Lab State</th><th style=\"width:28%\">What to Consider Next Time</th></tr></thead><tbody>");
             foreach (var item in pillar.Items)
@@ -220,6 +238,7 @@ public static class LabRecordHtml
             var (statusCls, statusText) = step.Availability switch
             {
                 ModuleAvailability.Recorded => ("lab-pill-ok", "✓ Recorded" + (step.RecordedAt is { } at ? " · " + LabJournal.Stamp(at) + " UTC" : "")),
+                ModuleAvailability.InPlace => ("lab-pill-warn", LabInPlace.Label),
                 ModuleAvailability.Active => ("lab-pill-warn", "Active"),
                 _ => ("lab-pill-muted", "Pending")
             };
@@ -276,6 +295,12 @@ public static class LabRecordHtml
     {
         var html = new StringBuilder();
         var plan = LabInventory.Plan(project);
+        if (LabSetup.Existing(design) && design.ContainsKey(LabSetup.ExistingDns)) html.Append("<p>").Append(Encode(LabSetup.ManualNetworkNote)).Append("</p>");
+        if (design.ContainsKey(LabSetup.Intent)) html.Append("<p>").Append(Encode(LabSetup.Purpose(design))).Append("</p>");
+        if (LabStops.Parts(journey, design) is { Count: > 0 } stops)
+            html.Append("<p>Stopping points: ").Append(Encode(LabStops.Describe(stops))).Append("</p>");
+        if (LabTimes.Worked(project) is { } worked)
+            html.Append("<p>Time recorded: ").Append(Encode(LabRootCeremony.Duration(worked))).Append(", without breaks over an hour.</p>");
         if (LabScenarios.Of(design) is { } scenario)
             html.Append("<p>Started from ").Append(Encode(scenario.Title)).Append(", a ready-made lab.</p>");
         if (LabAdvisor.Chosen(design) is { Count: > 0 } useCases)
@@ -296,7 +321,7 @@ public static class LabRecordHtml
                 html.Append("<tr><td><code>").Append(Encode(m.Name)).Append("</code></td><td>")
                     .Append(Encode(m.Title)).Append("</td><td>")
                     .Append(Encode(m.Os)).Append("</td><td><code>")
-                    .Append(Encode(m.Address ?? "—")).Append("</code></td><td>")
+                    .Append(Encode(m.KnownAddress ?? "—")).Append("</code></td><td>")
                     .Append(Encode(net)).Append("</td></tr>");
             }
 
@@ -379,7 +404,17 @@ public static class LabRecordHtml
             }
         }
 
-        html.Append("<h3>Design Answers</h3><ul>");
+        if (LabSeals.ReportLines(project, journey) is { Count: > 0 } sealLines)
+        {
+            html.Append("<h3>Ceremony seals</h3>");
+            html.Append("<p class=\"lab-note\"><strong>").Append(Encode(sealLines[0])).Append("</strong> ")
+                .Append(Encode(sealLines[1])).Append("</p><ul>");
+            foreach (var line in sealLines.Skip(2))
+                html.Append("<li>").Append(Encode(line)).Append("</li>");
+            html.Append("</ul>");
+        }
+
+        html.Append("<h3>Design answer history</h3><p>Includes inherited defaults and superseded values.</p><ul>");
         var answers = project.Answers.Where(answer => !answer.QuestionId.StartsWith("checklist-", StringComparison.Ordinal)).ToList();
         if (answers.Count == 0)
             html.Append("<li>None yet.</li>");
@@ -427,9 +462,40 @@ public static class LabRecordHtml
         return html.ToString();
     }
 
-    private static string Journal(LabProject project, IReadOnlyList<PlannedModule> journey)
+    private static string Notes(LabProject project, IReadOnlyList<PlannedModule> journey, bool includeNotes)
     {
-        var entries = LabJournal.Build(project, journey);
+        if (LabNotes.Count(project) == 0 && project.Notes.Count == 0)
+            return "";
+        var html = new StringBuilder("<h3>Notes and issues</h3>");
+        if (!includeNotes)
+            return html.Append("<p>").Append(Encode(LabNotes.LeftOut(project))).Append("</p><h3>Journal</h3>").ToString();
+        html.Append("<p>Written by people during the lab. Names are not verified, and notes are not evidence.</p>");
+        foreach (var (heading, notes) in LabNotes.Sections(project))
+        {
+            html.Append("<h4>").Append(Encode(heading)).Append("</h4><ul>");
+            foreach (var note in notes)
+            {
+                var title = note.ModuleId.Length == 0 ? "The lab" : journey.FirstOrDefault(step => step.Module.Id == note.ModuleId)?.Module.Title ?? note.ModuleId;
+                var where = LabNotes.Where(note);
+                html.Append("<li><strong>").Append(Encode(title)).Append("</strong> <span class=\"lab-k\">")
+                    .Append(Encode((where.Length > 0 ? where + " · " : "") + LabJournal.Stamp(note.At) + " UTC" + LabNotes.By(note.Author)
+                        + (LabNotes.IsAfterCloseout(project, note) ? " · added after closeout" : ""))).Append("</span>");
+                if (note.Text is { } text)
+                    html.Append("<div style=\"white-space:pre-wrap\">").Append(Encode(text)).Append("</div>");
+                if (LabNotes.State(note) is { Length: > 0 } state && !note.IsOpenIssue)
+                    html.Append("<div style=\"white-space:pre-wrap\"><em>").Append(Encode(state)).Append("</em></div>");
+                html.Append("</li>");
+            }
+
+            html.Append("</ul>");
+        }
+
+        return html.Append("<h3>Journal</h3>").ToString();
+    }
+
+    private static string Journal(LabProject project, IReadOnlyList<PlannedModule> journey, bool includeNotes)
+    {
+        var entries = LabJournal.Build(project, journey, includeNotes);
         if (entries.Count == 0)
             return "<p>Nothing has been copied, recorded, or imported yet.</p>";
         var html = new StringBuilder();
@@ -480,7 +546,7 @@ public static class LabRecordHtml
         }
 
         if (project.HostPrepared?.ScriptSha256 is { Length: > 0 } hostHash)
-            html.Append("<p>The VM script saved on the Hyper-V host is SHA-256 <code>").Append(Encode(hostHash)).Append("</code>.</p>");
+            html.Append("<p>The VM script saved on the " + (LabEnvironment.Hosting(project) == LabEnvironment.HostingVmware ? "VMware Workstation" : "Hyper-V") + " host is SHA-256 <code>").Append(Encode(hostHash)).Append("</code>.</p>");
         return html.ToString();
     }
 
@@ -525,6 +591,9 @@ public static class LabRecordHtml
             html.Append("<div class=\"lab-meta\">");
             html.Append("<span class=\"lab-pill\">").Append(Encode(LabCeremony.DescribeMode(ceremony))).Append("</span>");
             html.Append("<span class=\"lab-pill-muted\">").Append(Encode(mechInfo.Title)).Append("</span>");
+            if (ceremony.PhysicalSecurity is { StorageArrangement: { Length: > 0 } stArr })
+                html.Append("<span class=\"lab-pill-muted\">").Append(Encode(LabCeremony.StorageArrangementInfoOf(stArr).ShortTitle)).Append("</span>");
+
             if (ceremony.Envelopes.Count > 0)
                 html.Append("<span class=\"lab-pill-muted\">").Append(Encode(ceremony.Envelopes.Count + (ceremony.Envelopes.Count == 1 ? " sealed envelope" : " sealed envelopes"))).Append("</span>");
             if (ceremony.Recovery?.ExerciseStatus is { Length: > 0 } exStatus && exStatus != LabCeremony.ExerciseNotRun)
@@ -532,7 +601,7 @@ public static class LabRecordHtml
             html.Append("</div>");
 
             html.Append("<p class=\"lab-note\">").Append(Encode(modeInfo.TechnicalReality)).Append("</p>");
-            foreach (var advisory in LabCeremony.Advisories(ceremony, design))
+            foreach (var advisory in LabCeremony.Advisories(ceremony, design, project))
                 html.Append("<div class=\"lab-warn\">").Append(Encode(advisory)).Append("</div>");
 
             if (ceremony.People.Count > 0)
@@ -567,6 +636,24 @@ public static class LabRecordHtml
                 html.Append("<h4>Checklist</h4><ul>");
                 foreach (var check in ceremony.Checks)
                     html.Append("<li>").Append(check.Done ? "Done. " : "Open. ").Append(Encode(check.Text)).Append("</li>");
+                html.Append("</ul>");
+            }
+
+            if (ceremony.PhysicalSecurity is { } phys)
+            {
+                var sInfo = LabCeremony.StorageArrangementInfoOf(phys.StorageArrangement);
+                html.Append("<h4>Physical Security &amp; Custody Controls</h4>");
+                html.Append("<div class=\"lab-boundary\"><strong>").Append(Encode(sInfo.Title)).Append(":</strong> ")
+                    .Append(Encode(sInfo.ProceduralVsEnforcedNote)).Append("</div>");
+                html.Append("<ul>");
+                if (phys.PrimaryLocation is { Length: > 0 } loc)
+                    html.Append("<li><strong>Primary location / safe:</strong> ").Append(Encode(loc)).Append("</li>");
+                if (phys.AccessRestrictions is { Length: > 0 } access)
+                    html.Append("<li><strong>Access restrictions:</strong> ").Append(Encode(access)).Append("</li>");
+                if (phys.FacilityControls.Count > 0)
+                    html.Append("<li><strong>Facility controls:</strong> ").Append(Encode(string.Join(", ", phys.FacilityControls.Select(LabCeremony.FacilityControlLabel)))).Append("</li>");
+                if (phys.Notes is { Length: > 0 } pNotes)
+                    html.Append("<li><strong>Notes:</strong> ").Append(Encode(pNotes)).Append("</li>");
                 html.Append("</ul>");
             }
 

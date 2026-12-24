@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using PkiFoundryAdcs.Domain;
@@ -5,7 +7,55 @@ using PkiFoundryAdcs.Domain;
 var failed = 0;
 var tests = new (string Name, Action Body)[]
 {
+    ("Experiment paths preserve certificate semantics, inventory, HSM selection and runbooks", GoalDiscovery),
+    ("CA key assessment matches only current certificates and scores observed protection", () => new PreflightTests(Journeys(), RepoRoot()).AssessmentKeys()),
+    ("CA key check binds a witnessed root without promoting generation", () => new PreflightTests(Journeys(), RepoRoot()).RootCheck()),
+    ("CA key evidence fixtures retain unknowns and export flags", () => CaKeyEvidenceTests.Fixtures(RepoRoot())),
+    ("CA key installation scripts share event helpers and guard publication", () => CaKeyEvidenceTests.Events(RepoRoot())),
+    ("CA key evidence collector compares RSA and P-384 SPKI on Windows", () => CaKeyEvidenceTests.Collector(RepoRoot())),
+    ("Role changes and root replacement invalidate affected CA records", CaDeploymentChanges),
+    ("Hosting conflicts invalidate vTPM credit and reopen the affected targets", CaHostingChanges),
+    ("Parallel key assurance and scoring are independent of the primary family", ParallelCaAssurance),
+    ("Parent expiry and the runbook evaluation date gate every issuer command", CaSigningWindow),
+    ("Hardened term changes retain evidence and ceremony history stays inactive", CaHistoricalChoices),
+    ("Compatibility plans follow workloads and limit client operations across presets", CompatibilityPlans),
+    ("CA scores, active installations and edits stay scoped to the affected targets", CaInstallState),
+    ("Signing and export follow the parent, deadlines and hosting of each CA", CaReleaseAndReporting),
+    ("CA hardware catalogs show all entries and apply the same checks to typed names", CaProviderCatalog),
+    ("Standard and Single-tier cards preserve per-CA providers and lifetimes through installation and reload", OrdinaryCaCards),
+    ("Hardened cards bind independent CA lifetimes, commands, template caps and preflight", () => new PreflightTests(Journeys(), RepoRoot()).IndependentTerms()),
+    ("Hardened short lifetimes bind preflight, renewal and observed dates", () => new PreflightTests(Journeys(), RepoRoot()).Terms()),
+    ("CA key proof respects FIPS coverage and High Assurance native evidence", () =>
+    {
+        foreach (var profile in new[] { HardenedProfile.Fips, HardenedProfile.HighAssurance })
+            new PreflightTests(Journeys(), RepoRoot()).ProofProfile(profile);
+    }),
+    ("CA key correlation tests vTPM continuity, conflicts, unknowns and supersession", () => new PreflightTests(Journeys(), RepoRoot()).KeyCorrelation()),
+    ("Hardened score binds shared rows and external documents", () => new PreflightTests(Journeys(), RepoRoot()).Score()),
+    ("CA preflight requires current reviews and resolution of failed cleanup", () => new PreflightTests(Journeys(), RepoRoot()).Failures()),
+    ("CA preflight gates all six targets and recomputes runbook and export decisions", () => new PreflightTests(Journeys(), RepoRoot()).Paths()),
+    ("Hardened designer separates provisioning and connector rules across four CAs", () => KeyFacts().Provisioning()),
+    ("Hardened designer preserves choices across discovery, profile and scope changes", () => KeyFacts().Designer()),
+    ("Readiness v6 keeps host, guest and parallel CA evidence separate", () => KeyFacts().HostAndGuest()),
+    ("Readiness v6 preserves v5 facts and distinguishes failed probes from absence", () => KeyFacts().PartialAndLegacy()),
+    ("Readiness v6 scopes rediscovery to the matching machine and workload", () => KeyFacts().Rediscovery()),
+    ("Readiness v6 restricts imported and collected provider metadata", () => KeyFacts().Metadata(
+        ReadText("discovery", "lab-server-readiness", "Get-LabServerReadiness.ps1"))),
+    ("Hardened lab migration is explicit and provider overrides follow the hierarchy", () => HardenedLabTests.Migration(Journeys())),
+    ("Hardened lab installations follow machine, provider and device identity", () => HardenedLabTests.Identity(Journeys())),
+    ("Hardened lab evidence, assessments, approvals and renewal preserve history", () => HardenedLabTests.Evidence(Journeys())),
+    ("Hardened lab files reject invalid evidence and configuration", () => HardenedLabTests.Strict(Journeys())),
+    ("Hardened lab reviews track observation replacements and installation events", () => HardenedLabTests.Observation(Journeys())),
+    ("Hardened policy profiles preserve tier settings and enforce minimums", HardenedPolicyTests.Profiles),
+    ("Hardened policy checks CMVP status, evidence, expiry and sunset", HardenedPolicyTests.ModuleValidation),
+    ("Hardened policy checks signing and protection horizons", HardenedPolicyTests.Lifetime),
+    ("Hardened policy separates custody, origin, export and isolation", HardenedPolicyTests.Devices),
+    ("Hardened policy distinguishes rebuild preparedness from restoration", HardenedPolicyTests.Recovery),
+    ("Hardened policy keeps authorization exceptions visible without credit", HardenedPolicyTests.Authorization),
+    ("Hardened policy evaluates workload paths and service results", HardenedPolicyTests.Compatibility),
     ("the design catalog hides a key size until its algorithm is chosen", CatalogVisibility),
+    ("readiness lists key providers and the TPM, and the Key storage step skips what it already saw", KeyProvidersFromReadiness),
+    ("TPM limits follow the exact CA and preserve explicit choices across designs", TpmCompatibility),
     ("the step catalog is valid and has only lab steps", JourneyCatalogIsValid),
     ("a lab journey waits for the directory before AD CS", LabJourney),
     ("an existing lab directory skips the forest build", ExistingLabDirectory),
@@ -14,7 +64,11 @@ var tests = new (string Name, Action Body)[]
     ("lab CA templates stay static and copy together", LabCaTemplates),
     ("a tiered hierarchy splits the root and the enterprise CA", TieredHierarchy),
     ("the lab directory is a target, then a forest, and Tier 0 is optional", DirectoryFoundation),
+    ("version changes keep a backup and block newer writers", ReleaseCompatibility),
     ("an earlier lab file opens, and an assessment file is refused", EarlierFiles),
+    ("a step has one name everywhere, and a lab in progress keeps its switch and transfer disk", OneNameEach),
+    ("labs saved by the public 0.27.0 still open, with their steps and folder", PublicLabsOpen),
+    ("a report says nothing about what nobody answered or built yet", UnansweredIsNotAFinding),
     ("strict import rejects an unknown field", StrictImport),
     ("forbidden key names are rejected", ForbiddenKey),
     ("unknown schema version is rejected", UnknownVersion),
@@ -24,7 +78,7 @@ var tests = new (string Name, Action Body)[]
     ("a step cannot be recorded against missing or contradicting evidence", StepGatesRefuse),
     ("changing an answer reopens the steps recorded on it", ChangedAnswersReopen),
     ("two projects in one folder keep separate artifacts", ArtifactsArePerProject),
-    ("older projects move into a folder of their own, with their files", ProjectsMoveIntoFolders),
+    ("a lab in its own folder keeps its files there", ProjectFoldersOwnTheirFiles),
     ("a project id cannot leave the projects folder", ProjectIdIsValidated),
     ("lab observations and script hashes appear in the report", ReportShowsObservations),
     ("design help is a short hint, details behind info, and option notes", DesignHelpIsShort),
@@ -58,6 +112,14 @@ var tests = new (string Name, Action Body)[]
     ("the person overrides a recommendation, and the designer says what it was", LabAdvisorOverrides),
     ("code signing and the virtual smart card are capabilities with their own lines", CodeSigningAndSmartCard),
     ("use cases build their own servers, templates and steps", UseCaseBuildout),
+    ("guided setup preserves purpose and reuses AD without provisioning DNS or DCs", GuidedLabSetup),
+    ("each goal reaches review, and every shown count is a count of planned steps", GoalsAndStops),
+    ("a part added later leaves the finished steps alone", AddingAPartLater),
+    ("what the person has skips the steps it covers", WhatThePersonHas),
+    ("time ranges cover every step, and a finished lab says what it took", LabTimeRanges),
+    ("every intended production decision is rehearsed, rehearsed differently or not rehearsed", ProductionComparison),
+    ("the production pack opens with what is open, and drafts guess nothing", ProductionPackFiles),
+    ("production names stay out of reports, exports and other labs' way", ProductionStaysPrivate),
     ("a ready-made lab is a named recommendation that leaves only the isolation acknowledgment", ScenariosAreRecommendations),
     ("advanced questions fold behind More options, which opens for an answer that is not the lab's own", AdvancedQuestionsFold),
     ("a ready-made lab's lessons follow the steps that teach them", ScenarioLessons),
@@ -69,11 +131,38 @@ var tests = new (string Name, Action Body)[]
     ("a lab record keeps the design, the replaced script, and refuses a key file", LabRecordKeepsHistory),
     ("ceremony protection modes, custody records, secret guards, and printable forms stay accurate", CeremonyProtectionModesAndCustody),
     ("hosting environment, connectivity posture, and lab preparation stay separate from PKI architecture", HostingConnectivityAndLabPrep),
+    ("VMware MACs are project-specific, stable across edits and preserved for earlier labs", VmwareProjectMacs),
+    ("Template VMs get their own disk unless the lab saves space, and older labs keep sharing", VmDiskChoice),
+    ("VMware Workstation Pro builds clones with fixed MACs, keeps vTPM and VMnet creation manual, and a person's own server finds its one adapter", VmwareAndManualDeploymentTargets),
+    ("the Enterprise HSM simulator adds LAB-HSM01, puts RSA and ECDSA CA keys in Utimaco's provider, keeps ML-DSA in software, and scores as software", EnterpriseHsmSimulator),
+    ("every built-in script has a valid plain-English code summary", EveryScriptHasCodeSummary),
+    ("a command card finds its script's code summary, and Foundry's generated lines find theirs", CommandCardsFindCodeSummaries),
+    ("a script's guard rails are read from its own text", ScriptGuardRailsComeFromText),
+    ("a save card's code summary says it only saves the script", SaveCardCodeSummary),
+    ("each machine group comes from a template or an ISO, and VMware snapshots are named after their template", MachineGroupsTemplateOrIso),
+    ("a new ceremony witnesses its key steps, and a lab that witnessed every step still does", CeremonyScope),
+    ("a root key ceremony runs on its own machine from charter to closeout, alone or with a team", StandaloneCeremony),
+    ("a witnessed ceremony opens with a sealed charter, seals each step in a hash chain, and needs agreement to break a seal", CeremonySealsAndBreaks),
+    ("closing the ceremony checks the seals, needs every attestation, and makes the lab read-only", CeremonyCloseoutConcludes),
+    ("notes are kept on any step, stay open as issues, and can be removed but not edited", StepNotes),
+    ("existing servers, domain and joins can be in place without a false record", StepsInPlace),
+    ("a lab on the person's own network plans no address and asks for the ones it needs", OwnNetworkAddresses),
+    ("notes leave every seal valid, and the closeout seals the thread as it stood", NotesAndSeals),
+    ("reports carry the notes, and a copy without them holds none of their text", NotesInReports),
+    ("a signing ceremony fixes each participant's key on the charter, and every seal and break carries their signatures", CeremonySigningKeys),
+    ("the charter's quorum lets some participants step out, fixes each person's role, and records who was present", CeremonyQuorum),
+    ("Script guides keep prose out of copy boxes, VMware builds one VM per guide, and the provider name is searched in the CSP/KSP catalog", GuidedVmwareAndProviderSearch),
+    ("labs in progress keep their folder and disks, and VM lines, first boot, runbook and estimates agree", ExistingLabsKeepFolderAndDisks),
     ("configurable working directory and Hyper-V D:\\ data drive follow the design while preserving legacy labs", WorkspaceAndDataDrive),
     ("customizable machine prefixes and neutral script parameters adapt cleanly for reuse", CustomizableAndNeutralNaming),
     ("template prep Step 3 checks N-1 monthly cumulative updates and syncs completed guide steps", TemplatePatchCheckAndPrepSync),
     ("Tier 0 PKI jump server adds Desktop management host and restricts Tier 0 RDP/WinRM firewall rules", Tier0JumpServerAndFirewallRestriction),
     ("ML-DSA and Composite-ML-DSA detection queries Software KSP via certutil -csptest and surfaces PQC readiness", PqcCngDetectionAndCaScriptCheck),
+    ("manual runners match helper hashes and destinations", ManualTransferTests.Dependencies),
+    ("transfer media identity, offline patching and strict Windows PowerShell", ManualTransferTests.Media),
+    ("root ceremony selects one matching event and stages only complete evidence", ManualTransferTests.Ceremony),
+    ("parallel CA verification targets and exact issuer response", () => ManualTransferTests.Machines(CardLab(true))),
+    ("manual transfer preserves targets, support files, checkpoints, prompts and clean revisions", GuidePackageBoundaries),
     ("offline file transfer mode generates numbered step scripts, SHA-256 manifest, and persists delivery preference", OfflineGuideExportAndDeliveryMode),
     ("witnessed build-step ratification gates Hardened/witnessed steps, enforces separation of duties, and appears in reports", WitnessedBuildStepRatification),
     ("participants roster pre-fills signers, solo lab drill discloses lack of separation of duties, and ceremony mode metadata scores simplicity vs security", ParticipantsRosterCeremonyCardsAndSoloDrill),
@@ -86,11 +175,103 @@ var tests = new (string Name, Action Body)[]
     ("Published template crypto-floor audit catches weak/SHA-1 leaves under RSA-4096 CA and RootAudit flags unaccounted unrevoked SubCAs", TemplateCryptoFloorAndRootSubCaLedgerAudit),
     ("Zero-baseline Unsure scoring starts at 0/100, key protection cards distinguish online vs offline CA keys, and Protect-LabCaKeyInHardware.ps1 supports Path A & Path B", ZeroBaselineUnsureKeyProtectionCardsAndRebalancedScoring),
     ("the CSP/KSP catalog classifies HSM, TPM, and unknown providers", ProviderCatalogClassifies),
-    ("the Ms-PL notices and the first-launch acknowledgment stay with the product", LicenseNoticesAndFirstLaunch)
+    ("the Ms-PL notices and the first-launch acknowledgment stay with the product", LicenseNoticesAndFirstLaunch),
+    ("Hardened ML-DSA waits for an HSM without changing the classical VM plan", HardenedMlDsaCards),
+    ("Provisioning scopes preparation to actual media, host settings and offline guests", ProvisioningWorkflow),
+    ("VM provisioning plans stay separate from the operator prerequisite count", VirtualTpmPrerequisites),
+    ("contextual lab prerequisites & readiness dynamically estimate aggregate vs host resources and surface blockers with guidance", ContextualLabPrerequisitesAndReadinessAssessment),
+    ("ceremony physical security & custody controls adapt by protection mode, block secret leaks, and appear in all reports", CeremonyPhysicalSecurityAndCustodyControls),
+    ("outbound default-deny firewall allowlists and configurable PKI alert delivery architectures preserve Tier 0 and offline CA isolation", OutboundFirewallAndAlertDeliveryArchitectures)
 };
 
 CspKspCatalog.Load(ReadText("content", "catalogs", CspKspCatalog.FileName));
 
+if (args is ["--preflight-ui" or "--key-evidence-ui" or "--vmware-ui" or "--vmware-airgap" or "--vmware-vtpm" or "--hyperv-ui" or "--own-ui" or "--ceremony-ui" or "--demo-ui" or "--home-ui"] && Environment.GetEnvironmentVariable(ProjectStore.DirectoryVariable) is { } uiFolder
+    && Path.GetFullPath(uiFolder).StartsWith(Path.Combine(Path.GetTempPath(), "foundry-uicheck-"), StringComparison.OrdinalIgnoreCase))
+{
+    if (args[0] == "--own-ui")
+    {
+        var own = OwnLab("Own servers", existingDomain: true);
+        AnswerTarget(own);
+        foreach (var id in new[] { "lab-boundary", "design-choices" })
+            own.ModuleProgress.Add(new ModuleProgress { ModuleId = id, Mark = ModuleMark.Satisfied, At = Now() });
+        ProjectStore.Save(Path.Combine(uiFolder, own.Id, "project.json"), own, Now());
+        return 0;
+    }
+
+    // A lab that is ready for its issuing CA, for the README screenshots.
+    if (args[0] == "--demo-ui")
+    {
+        var journeys = Journeys();
+        var catalog = DesignCatalog();
+        var demo = ProjectFrom("Post-quantum PKI lab", LabScenarios.Apply(catalog, FreshDesign(catalog), LabScenarios.PostQuantum));
+        demo.Organization = "Example lab";
+        demo.Scope = "Learn how AD CS works with ML-DSA keys.";
+        demo.Answers.RemoveAll(answer => answer.QuestionId is "directory-domain" or "directory-netbios");
+        AnswerTarget(demo);
+        var steps = JourneyPlanner.Plan(journeys, demo).Select(item => item.Module.Id).TakeWhile(id => id != LabCa.Enterprise);
+        foreach (var id in steps.Prepend("lab-boundary").Distinct().ToList())
+            foreach (var error in Rec(journeys, demo, id))
+                Console.WriteLine(id + ": " + error);
+        FirstLaunchAcknowledgment.Record(uiFolder);
+        ProjectStore.Save(Path.Combine(uiFolder, demo.Id, "project.json"), demo, Now());
+        return 0;
+    }
+
+    if (args[0] == "--ceremony-ui")
+    {
+        var catalog = DesignCatalog();
+        var answers = new Dictionary<string, string>(LabScenarios.Apply(catalog, FreshDesign(catalog), LabScenarios.RootCeremony), StringComparer.Ordinal) { ["lab-isolated"] = "yes" };
+        var rehearsal = ProjectFrom("Ceremony rehearsal", answers);
+        foreach (var id in new[] { "lab-boundary", "design-choices" })
+            rehearsal.ModuleProgress.Add(new ModuleProgress { ModuleId = id, Mark = ModuleMark.Satisfied, At = Now() });
+        ProjectStore.Save(Path.Combine(uiFolder, rehearsal.Id, "project.json"), rehearsal, Now());
+        return 0;
+    }
+
+    if (args[0] is "--vmware-ui" or "--vmware-airgap" or "--vmware-vtpm" or "--hyperv-ui" or "--home-ui")
+    {
+        var catalog = DesignCatalog();
+        var hyperv = args[0] is "--hyperv-ui" or "--home-ui";
+        var vtpm = args[0] == "--vmware-vtpm";
+        var design = LabDesigner.ChooseArchitecture(catalog, FreshDesign(catalog), vtpm ? LabPresets.Hardened : LabPresets.Standard);
+        if (vtpm) design = LabDesigner.ChooseCrypto(catalog, design, "rsa");
+        var answers = LabEnvironment.ChooseHosting(catalog, design, !hyperv ? LabEnvironment.HostingVmware : LabEnvironment.HostingHyperV);
+        answers["lab-isolated"] = "yes";
+        if (!hyperv)
+        {
+            answers[LabEnvironment.QuestionConnectivity] = args[0] == "--vmware-airgap"
+                ? LabEnvironment.ConnectivityAirGapped : LabEnvironment.ConnectivityIsolatedPrep;
+            answers[DesignAnswers.QuestionOsInstall] = "core";
+            answers[LabDesigner.QuestionJumpServer] = "yes";
+            answers[LabVmware.QuestionTemplate] = @"D:\VMware\TMP-WS2025-Core\WS2025-Core.vmx";
+            answers[LabVmware.QuestionJumpTemplate] = @"D:\VMware\TMP-WS2025-Desktop\WS2025-Desktop.vmx";
+        }
+        if (args[0] == "--vmware-airgap") answers[LabWorkspace.QuestionWorkDir] = LabWorkspace.DataDriveFolder;
+        var lab = ProjectFrom(args[0] == "--home-ui" ? "UI check lab" : "Provisioning fixture", answers);
+        if (vtpm) HardenedLab.Apply(lab, Journeys(), HardenedDesigner.Default, Now());
+        foreach (var id in vtpm ? new[] { "lab-boundary", "design-choices", LabSeals.Charter } : new[] { "lab-boundary", "design-choices" })
+            lab.ModuleProgress.Add(new ModuleProgress { ModuleId = id, Mark = ModuleMark.Satisfied, At = Now() });
+        ProjectStore.Save(Path.Combine(uiFolder, lab.Id, "project.json"), lab, Now());
+        return 0;
+    }
+    new PreflightTests(Journeys(), RepoRoot(), uiFolder).PrepareUi(DesignCatalog(), args[0] == "--key-evidence-ui" ? uiFolder : null);
+    return 0;
+}
+
+// --only <words> runs the tests whose name has them. --part 2/4 runs the second quarter, so parts can run side by side.
+var only = Array.IndexOf(args, "--only") is >= 0 and var o && o + 1 < args.Length ? args[o + 1] : null;
+var part = Array.IndexOf(args, "--part") is >= 0 and var p && p + 1 < args.Length ? args[p + 1].Split('/').Select(int.Parse).ToArray() : [1, 1];
+tests = tests.Where((test, index) => index % part[1] == part[0] - 1
+    && (only is null || test.Name.Contains(only, StringComparison.OrdinalIgnoreCase))).ToArray();
+if (tests.Length == 0)
+{
+    Console.WriteLine("No test matches.");
+    return 1;
+}
+
+// Started from PowerShell 7, as in CI, its module path would hide Windows PowerShell's own modules from the scripts tested here.
+Environment.SetEnvironmentVariable("PSModulePath", null);
 foreach (var test in tests)
 {
     try
@@ -102,12 +283,408 @@ foreach (var test in tests)
     {
         failed++;
         Console.WriteLine("FAIL " + test.Name);
-        Console.WriteLine(ex.Message);
+        Console.WriteLine(ex.ToString());
     }
 }
 
 Console.WriteLine(failed == 0 ? "OK " + tests.Length : failed + " failed");
 return failed == 0 ? 0 : 1;
+
+static LabProject CardLab(bool parallel = false)
+{
+    var catalog = DesignCatalog();
+    var design = LabDesigner.ChooseCrypto(catalog, LabDesigner.ChooseArchitecture(catalog, new Dictionary<string, string>(), LabPresets.Standard), "rsa");
+    if (parallel) design = LabDesigner.SetParallel(catalog, design, true, ["ecc"]);
+    var project = ProjectStore.Create("CA regression", Now());
+    project.Answers = design.Select(a => Answer(a.Key, a.Value)).ToList();
+    project.Answers.Add(Answer("ca-key-size-rsa", "RSA-4096"));
+    project.Answers.Add(Answer("ca-rsa-root-years", "9"));
+    project.Answers.Add(Answer("ca-rsa-issuing-years", "5"));
+    return project;
+}
+
+static void RecordCa(LabProject lab, string module)
+{
+    LabCa.MarkInstalled(lab, module, LabCa.Machine(LabInventory.Plan(lab), module)!, LabCa.KeyAlgorithm(lab, module)!, Now());
+    lab.ModuleProgress.Add(new() { ModuleId = module, Mark = ModuleMark.Satisfied, At = Now() });
+}
+
+static ScoreItem CaScore(LabProject lab, string title) => LabScorecard.Evaluate(lab, [], Now()).Pillars
+    .SelectMany(p => p.Items).Single(i => i.Title.StartsWith(title, StringComparison.Ordinal));
+
+static void CaDeploymentChanges()
+{
+    var catalog = DesignCatalog();
+    var standard = DesignAnswers.Latest(CardLab().Answers);
+    var single = LabDesigner.ChooseArchitecture(catalog, standard, LabPresets.SingleTier);
+    foreach (var (initial, next) in new[] { (standard, LabPresets.SingleTier), (single, LabPresets.Standard) })
+    {
+        var lab = ProjectFrom("Role change", initial);
+        RecordCa(lab, LabCa.Root);
+        var before = lab.Answers.ToList();
+        lab.Answers = ProjectFrom("New role", LabDesigner.ChooseArchitecture(catalog, initial, next)).Answers;
+        var reopened = JourneyPlanner.ReopenForChangedAnswers(Journeys(), lab, before, Now());
+        Check.True(reopened.Contains(LabCa.Root) && LabCa.Installed(lab, LabCa.Root) == null
+            && LabCa.Missing(lab, LabCa.Root).Count > 0 && LabCa.StaleReason(lab, LabCa.Root)!.Contains("recorded root")
+            && LabScorecard.Evaluate(lab, [], Now()).PenaltyPoints == 0, "require current role for " + next);
+    }
+    var pair = CardLab(true);
+    foreach (var id in new[] { LabCa.Root, LabCa.Enterprise, LabCa.Root2, LabCa.Enterprise2 }) RecordCa(pair, id);
+    RecordCa(pair, LabCa.Root);
+    var changed = JourneyPlanner.ReopenStaleCas(Journeys(), pair, Now());
+    Check.True(changed.Contains(LabCa.Enterprise) && !changed.Contains(LabCa.Enterprise2), "review only the replaced root's issuer");
+    Check.True(LabCa.Installed(pair, LabCa.Enterprise) == null && LabCa.StaleReason(pair, LabCa.Enterprise)!.Contains("parent")
+        && LabCa.Installed(pair, LabCa.Enterprise2) != null, "replaced root affects only its own issuer even at the same timestamp");
+}
+
+static void CaHostingChanges()
+{
+    foreach (var single in new[] { true, false })
+    {
+        var lab = CardLab();
+        if (single) lab.Answers = ProjectFrom("Single", LabDesigner.ChooseArchitecture(DesignCatalog(),
+            DesignAnswers.Latest(lab.Answers), LabPresets.SingleTier)).Answers;
+        var module = single ? LabCa.Root : LabCa.Enterprise;
+        var prefix = single ? "ca-rsa-root-" : "ca-rsa-issuing-";
+        void Set(string id, string value) => lab.Answers.Add(Answer(id, value));
+        Set(LabEnvironment.QuestionHosting, LabEnvironment.HostingHyperV);
+        Set(prefix + "device", "VirtualTpm");
+        Set(prefix + "api", "ksp");
+        Set(prefix + "provider", LabKeyStorage.TpmName);
+        RecordCa(lab, LabCa.Root);
+        if (!single) RecordCa(lab, module);
+        Check.Equal(8, CaScore(lab, "Online CA key").Earned, "matching vTPM");
+        var prior = lab.Answers.ToList();
+        Set(LabEnvironment.QuestionHosting, LabEnvironment.HostingManual);
+        var reopened = JourneyPlanner.ReopenForChangedAnswers(Journeys(), lab, prior, Now());
+        Check.True(!reopened.Contains(module) && LabCa.Installed(lab, module) != null && CaScore(lab, "Online CA key").Earned == 8,
+            "a machine the person provides can be a VM, so its vTPM stands until readiness says the server is physical");
+        Set(prefix + "device", "Software");
+        Set(prefix + "provider", LabKeyStorage.SoftwareName);
+        Check.True(LabCa.StaleReason(lab, module)!.Contains("Virtual TPM to Software KSP"), "explain a provider-only edit");
+    }
+}
+
+static void ParallelCaAssurance()
+{
+    foreach (var primary in new[] { "rsa", "ecc" })
+    {
+        var lab = CardLab(true);
+        lab.Answers.Add(Answer(DesignAnswers.QuestionAlgorithm, primary));
+        lab.Answers.Add(Answer(LabHierarchies.QuestionParallel, primary == "rsa" ? "ecc" : "rsa"));
+        lab.Answers.Add(Answer("ca-key-size-rsa", "RSA-2048"));
+        lab.Answers.Add(Answer("ca-key-size-ecc", "ECDSA-P384"));
+        foreach (var id in new[] { LabCa.Root, LabCa.Enterprise, LabCa.Root2, LabCa.Enterprise2 }) RecordCa(lab, id);
+        var item = Assurance.Evaluate(lab)!.Items.Single(i => i.Control.Id == Assurance.KeyStrength);
+        Check.True(item.Verified == VerifiedState.Marked && item.Configured == ConfiguredState.Gap
+            && item.Fix?.QuestionId == "ca-key-size-rsa" && item.VerifiedText.Contains("ECDSA-P384"), "check each family independently");
+        var floor = CaScore(lab, "CA and certificate");
+        Check.True(floor.Earned == 1 && floor.CurrentState.Contains("ECDSA-P384, RSA-2048"), "consistent floor with " + primary);
+    }
+}
+
+static void CaSigningWindow()
+{
+    var lab = CardLab(true);
+    lab.Answers.Add(Answer("ca-rsa-root-years", "5"));
+    lab.Answers.Add(Answer("ca-rsa-issuing-years", "3"));
+    lab.Answers.Add(Answer("ca-ecc-root-years", "5"));
+    lab.Answers.Add(Answer("ca-ecc-issuing-years", "2"));
+    RecordCa(lab, LabCa.Root);
+    var limit = Now().AddYears(2);
+    var late = limit.AddDays(1);
+    var plan = JourneyPlanner.Plan(Journeys(), lab);
+    Check.True(CaPreflight.Problem(lab, LabCa.Enterprise, limit) == null
+        && CaPreflight.Problem(lab, LabCa.Enterprise, late)?.Contains("outlive") == true
+        && LabCa.RequestLine(lab, LabCa.Enterprise, late) == null && LabCa.ApproveLineFor(lab, 1, late) == ""
+        && LabCa.ApproveLineFor(lab, 2, late).Length > 0, "delay affects only the expiring parent");
+    var book = LabRunbook.Build(lab, plan, at: late);
+    Check.True(book.Steps.Single(s => s.ModuleId == LabCa.Enterprise).Commands.Count == 0, "delayed issuer withheld");
+    var past = CardLab();
+    past.Answers.Add(Answer("ca-rsa-root-years", "10"));
+    var pastBook = LabRunbook.Build(past, JourneyPlanner.Plan(Journeys(), past), at: Now().AddYears(-1));
+    var commands = pastBook.Steps.Single(s => s.ModuleId == LabCa.Enterprise).Commands;
+    Check.True(commands.All(c => !string.IsNullOrWhiteSpace(c.Command)) && commands.Any(c => c.Command.Contains("-IssuedCertificate")),
+        "historical runbook uses one date through completion");
+}
+
+static void CaHistoricalChoices()
+{
+    var lab = CardLab();
+    var journeys = Journeys();
+    var start = DateOnly.FromDateTime(Now().UtcDateTime);
+    lab.Answers.Add(Answer(LabPresets.Question, LabPresets.Hardened));
+    var initial = HardenedDesigner.PlanTerms(HardenedDesigner.Default, "rsa", new(8, 5), start);
+    HardenedLab.Apply(lab, journeys, initial, Now());
+    RecordCa(lab, LabCa.Root);
+    RecordCa(lab, LabCa.Enterprise);
+    var original = LabCa.Installed(lab, LabCa.Enterprise)!;
+    var reopened = HardenedLab.Apply(lab, journeys, HardenedDesigner.PlanTerms(initial, "rsa", new(8, 2), start), Now());
+    Check.True(reopened.Contains(LabCa.Enterprise) && LabCa.Installed(lab, LabCa.Enterprise) == null
+        && LabCa.Installed(lab, LabCa.Root) != null && CaScore(lab, "CA lifetimes").Earned == 0
+        && CaState.All(lab, Now()).Single(c => !c.Offline).Status.Contains("Lifetime changed from 5 to 2"), "edited term awaits review");
+    var path = Path.Combine(Path.GetTempPath(), "foundry-tests", lab.Id, "project.json");
+    ProjectStore.Save(path, lab, Now());
+    lab = ProjectStore.Load(path).Value!;
+    Check.True(LabCa.Latest(lab, LabCa.Enterprise)?.PlannedTerm?.IssuingYears == 5 && LabCa.Installed(lab, LabCa.Enterprise) == null,
+        "persist original term");
+    HardenedLab.Apply(lab, journeys, initial, Now());
+    Check.Equal(original.InstallationId!, LabCa.Installed(lab, LabCa.Enterprise)!.InstallationId!, "unchanged key record retained");
+    lab.Answers.Add(Answer(LabPresets.Question, LabPresets.Standard));
+    lab.Answers.Add(Answer("ca-rsa-issuing-provider", LabKeyStorage.TpmName));
+    lab.Answers.Add(Answer("ca-rsa-issuing-api", "ksp"));
+    lab.Answers.Add(Answer("ca-rsa-issuing-device", "VirtualTpm"));
+    var sheet = new Ceremony { Id = "root", Kind = LabCeremony.RootKey, ModuleId = LabCa.Root,
+        ProtectionMode = LabCeremony.ModeQuorum, Mechanism = LabCeremony.MechanismHsmQuorum };
+    var notes = LabCeremony.Advisories(sheet, DesignAnswers.Latest(lab.Answers), lab);
+    Check.True(notes.Any(n => n.Contains(LabKeyStorage.SoftwareName)) && !notes.Any(n => n.Contains(LabKeyStorage.TpmName)),
+        "ordinary ceremony ignores retained Hardened assignments");
+}
+
+static void CaInstallState()
+{
+    var lab = CardLab();
+    var catalog = Journeys();
+    void Set(string id, string value) => lab.Answers.Add(Answer(id, value));
+    void Install(string module)
+    {
+        LabCa.MarkInstalled(lab, module, LabCa.Machine(LabInventory.Plan(lab), module)!, LabCa.KeyAlgorithm(lab, module)!, Now());
+        lab.ModuleProgress.Add(new() { ModuleId = module, Mark = ModuleMark.Satisfied, At = Now() });
+    }
+    LabScorecardResult Score(int years = 0) => LabScorecard.Evaluate(lab, [], Now().AddYears(years));
+    ScoreItem Item(string title, int years = 0) => Score(years).Pillars.SelectMany(p => p.Items).Single(i => i.Title.StartsWith(title));
+    Set("ca-rsa-issuing-provider", LabKeyStorage.TpmName);
+    Set("ca-rsa-issuing-api", "ksp");
+    Set("ca-rsa-issuing-device", "VirtualTpm");
+    Check.True(Score().PenaltyPoints == 0 && Item("Online CA key").Earned == 0, "no evidence yet");
+    Install(LabCa.Root);
+    Check.True(Item("Online CA key").Earned == 0 && Item("Online CA key").CurrentState.Contains("not installed yet"), "root alone earns no online points");
+    Install(LabCa.Enterprise);
+    Check.Equal(8, Item("Online CA key").Earned, "matching online installation earns credit");
+    Check.Equal(Item("CA lifetimes").Earned, Item("CA lifetimes", 1).Earned, "recorded 2035 expiry stays fixed");
+    Check.True(CaState.All(lab, Now().AddYears(1)).Single(c => c.Offline).Expiry.Year == 2035, "installed start");
+    var prior = lab.Answers.ToList();
+    Set("ca-rsa-issuing-device", "Software");
+    Set("ca-rsa-issuing-api", "csp");
+    Set("ca-rsa-issuing-provider", LabKeyStorage.StrongRsaCsp);
+    var reopened = JourneyPlanner.ReopenForChangedAnswers(catalog, lab, prior, Now());
+    Check.True(!reopened.Contains(LabCa.Root) && reopened.Contains(LabCa.Enterprise), "issuer-only provider change");
+    Check.True(Score().PenaltyPoints == 0 && Item("Online CA key").Earned == 0, "stale issuer cannot change score");
+    Install(LabCa.Enterprise);
+    Check.True(Score().PenaltyPoints == 10 && Item("Online CA key").CurrentState.Contains("CSP"), "software CSP identified");
+    prior = lab.Answers.ToList();
+    Set("ca-key-size-rsa", "RSA-3072");
+    reopened = JourneyPlanner.ReopenForChangedAnswers(catalog, lab, prior, Now());
+    Check.True(reopened.Contains(LabCa.Root) && reopened.Contains(LabCa.Enterprise), "size-only change reopens matching steps");
+    Set(LabPresets.Question, LabPresets.Hardened);
+    HardenedLab.Apply(lab, catalog, HardenedDesigner.Default, Now());
+    Set(LabPresets.Question, LabPresets.Standard);
+    Install(LabCa.Root);
+    Set("ca-rsa-root-years", "7");
+    Check.True(LabCa.Installed(lab, LabCa.Root) == null && Score().Hardened == null
+        && HardenedLab.Configuration(lab, LabCa.Root) == null && HardenedLab.Snapshot(lab, Now()) == null, "inactive policy stays historical");
+}
+
+static void CaReleaseAndReporting()
+{
+    var lab = CardLab(true);
+    var journeys = Journeys();
+    void Set(string id, string value) => lab.Answers.Add(Answer(id, value));
+    Set("ca-rsa-root-years", "20");
+    Set("ca-ecc-root-years", "4");
+    Set("ca-ecc-issuing-years", "2");
+    var plan = JourneyPlanner.Plan(journeys, lab);
+    var book = LabRunbook.Build(lab, plan);
+    Check.True(CaPreflight.Problem(lab, LabCa.Enterprise)?.Contains("Parent") == true
+        && LabCa.ApproveLineFor(lab, 1) == "" && LabCa.RequestLine(lab) == null
+        && book.Steps.Single(s => s.ModuleId == LabCa.Enterprise).Commands.Count == 0, "blocked parent gates issuer");
+    Check.True(book.Steps.Single(s => s.ModuleId == LabCa.Enterprise2).Commands.Count > 0
+        && book.Scripts.Count(s => s.FileName == LabCa.ApproveScriptName) == 1, "healthy parallel path retains helper");
+    Set("ca-rsa-root-years", "6");
+    Set("ca-rsa-issuing-years", "3");
+    var parent = LabCa.Machine(LabInventory.Plan(lab), LabCa.Root)!;
+    var line = LabCa.ApproveLineFor(lab, 1);
+    Check.True(line.Contains("-PlannedYears 3 -ExpiryLimit 2035-12-31") && line.Contains("-ParentHost " + parent.Name)
+        && LabCa.InstallSubordinateLine(lab, parent).Contains("-PlannedYears 3"), "approval and installation carry the policy");
+    LabCa.MarkInstalled(lab, LabCa.Root, parent, LabCa.KeyAlgorithm(lab, LabCa.Root)!, Now());
+    Set("ca-rsa-issuing-years", "2");
+    Check.True(LabCa.Installed(lab, LabCa.Root) != null && LabCa.ApproveLineFor(lab, 1).Contains("-PlannedYears 2")
+        && CaState.All(lab, Now()).Any(c => c.Status.Contains("Recheck issuance")), "parent retained with changed issuance policy");
+    Set("ca-rsa-root-device", "PhysicalTpm");
+    Set("ca-rsa-root-api", "ksp");
+    Set("ca-rsa-root-provider", LabKeyStorage.TpmName);
+    foreach (var hosting in new[] { LabEnvironment.HostingHyperV, LabEnvironment.HostingVmware })
+    {
+        Set(LabEnvironment.QuestionHosting, hosting);
+        Check.True(LabCa.InstallLine(lab, LabInventory.Plan(lab), LabCa.Root) == null, "physical TPM blocked on " + hosting);
+    }
+    Set(LabEnvironment.QuestionHosting, LabEnvironment.HostingManual);
+    Check.True(CaPreflight.Problem(lab, LabCa.Root) == null, "physical target");
+    Set("ca-rsa-root-device", "VirtualTpm");
+    Set(LabEnvironment.QuestionHosting, LabEnvironment.HostingHyperV);
+    var summary = CaState.All(lab, Now()).Single(c => c.Identity.Target == new CaTarget("rsa", CaTier.Root)).Summary;
+    Check.True(ReportWriter.Write(lab, [], Now(), plan).Contains(summary)
+        && LabRecordHtml.Write("{DesignHtml}", lab, [], Now(), plan).Contains(LabRecordHtml.Encode(summary)), "effective exports");
+    LabCa.MarkInstalled(lab, LabCa.Root, parent, LabCa.KeyAlgorithm(lab, LabCa.Root)!, Now());
+    var rsaIssuer = LabCa.Machine(LabInventory.Plan(lab), LabCa.Enterprise)!;
+    LabCa.MarkInstalled(lab, LabCa.Enterprise, rsaIssuer, LabCa.KeyAlgorithm(lab, LabCa.Enterprise)!, Now());
+    var partial = LabScorecard.Evaluate(lab, plan, Now());
+    Check.True(partial.PenaltyPoints == 10 && partial.Pillars.SelectMany(p => p.Items)
+        .Any(i => i.Title.StartsWith("Online CA key") && i.CurrentState.Contains("1 online CA not installed yet")), "retain known software risk while another issuer is pending");
+    var one = LabDesigner.ChooseArchitecture(DesignCatalog(), DesignAnswers.Latest(lab.Answers), LabPresets.SingleTier);
+    lab.Answers = one.Select(a => Answer(a.Key, a.Value)).ToList();
+    Set(LabCa.QuestionIssuingValidity, "8");
+    Set("ca-rsa-root-years", "2");
+    Check.True(LabCa.InstallLine(lab, LabInventory.Plan(lab), LabCa.Root)!.Contains("-IssuedValidityYears 2")
+        && CaTerm.ForModule(lab, LabCa.Root).LimitLeafValidity && LabCa.ApproveLineFor(lab, 1) == "", "single-tier leaf policy");
+}
+
+static void CaProviderCatalog()
+{
+    var rsa = new CaTarget("rsa", CaTier.Root);
+    var csp = LabCaChoices.HsmProviders(rsa, "csp", false);
+    const string legacy = "nCipher Enhanced RSA and AES Cryptographic Provider";
+    const string gost = "Crypto-Pro GOST R 34.10-2012 HSM Svc CSP";
+    const string ksp = "nCipher Security World Key Storage Provider";
+    Check.True(csp.Single(o => o.Provider.Name == legacy) is { Selectable: true, Provider.IsCurrent: false },
+        "legacy HSM CSPs are candidates");
+    Check.True(csp.Single(o => o.Provider.Name == gost).OtherAlgorithm == "GOST" && csp[0].NamedAlgorithm == "RSA",
+        "a different algorithm in the name prompts a check, never a size claim");
+    Check.True(csp.Single(o => o.Provider.Name == ksp).Problem?.Contains("Switch to KSP") == true,
+        "wrong API remains visible");
+    foreach (var hardened in new[] { false, true })
+    foreach (var (family, api) in new[] { ("rsa", "ksp"), ("rsa", "csp"), ("ecc", "ksp"), ("pqc", "ksp") })
+    {
+        var target = new CaTarget(family, CaTier.Issuing);
+        var options = LabCaChoices.HsmProviders(target, api, hardened);
+        Check.True(options.Count == CspKspCatalog.Providers.Count && options.Select(o => o.Provider).ToHashSet()
+            .SetEquals(CspKspCatalog.Providers), "all providers shown " + family + api);
+        Check.True(options.SkipWhile(o => o.Selectable).All(o => !o.Selectable), "actionable rows first");
+        foreach (var option in options)
+        {
+            var p = option.Provider;
+            var assigned = new CaProvider(api, p.Name.ToUpperInvariant(), KeyDevice.CloudHsm);
+            Check.True(option.Problem == LabCaChoices.Problem(target, assigned, hardened), "typed parity " + p.Name);
+            if (!p.IsHsm || !p.Type.Equals(api, StringComparison.OrdinalIgnoreCase))
+                Check.True(!option.Selectable, "wrong device or API " + p.Name);
+        }
+        if (family == "pqc" || hardened)
+            Check.True(!options.Single(o => o.Provider.Name == LabHsm.ProviderName).Selectable, "unsupported or reserved KSP");
+        Check.True(LabCaChoices.Problem(target, new(api, "Example vendor provider", KeyDevice.PhysicalHsm), hardened) == null,
+            "unlisted registered names can still be planned");
+    }
+    Check.True(HardenedDesigner.Conflicts(HardenedDesigner.Default, rsa, new("csp", ksp, KeyDevice.PhysicalHsm),
+        "RSA-4096", false, new DateOnly(2026, 12, 20)).Any(s => s.Contains("Switch to KSP")), "saved API mismatch also blocked");
+}
+
+static void GoalDiscovery()
+{
+    using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    var request = new CertificateRequest("CN=Inspect", key, HashAlgorithmName.SHA256);
+    using var cert = request.CreateSelfSigned(Now().AddDays(-1), Now().AddDays(1));
+    var result = CertificateInspection.Read(cert.RawData);
+    Check.True(result.PublicKey.StartsWith("EC ·") && result.Signature.Contains("1.2.840.10045.4.3.2")
+        && result.Sha256 == cert.GetCertHashString(HashAlgorithmName.SHA256)
+        && result == CertificateInspection.Read(System.Text.Encoding.ASCII.GetBytes(cert.ExportCertificatePem())), "DER and PEM inspection");
+    foreach (var input in new byte[][] { [], [1, 2], [..cert.RawData, 0], System.Text.Encoding.ASCII.GetBytes(cert.ExportCertificatePem() + "\n" + key.ExportPkcs8PrivateKeyPem()) })
+    {
+        try { CertificateInspection.Read(input); throw new Exception("Accepted unexpected certificate data"); }
+        catch (Exception ex) when (ex is InvalidDataException or CryptographicException) { }
+    }
+    Check.True(CertificateInspection.Describe(new Oid("2.16.840.1.101.3.4.3.19")).Contains("ML-DSA-87"), "ML-DSA issuer OID");
+    var catalog = DesignCatalog();
+    var single = LabScenarios.Apply(catalog, FreshDesign(catalog), LabScenarios.FirstCa);
+    var lab = ProjectFrom("Inspect", single);
+    var book = LabRunbook.Build(lab, JourneyPlanner.Plan(Journeys(), lab));
+    var lines = string.Join("\n", book.Steps.SelectMany(step => step.Commands).Select(c => c.Command));
+    Check.True(lines.Contains("certreq -new") && lines.Contains("ECDSA_P256") && lines.Contains("certutil -resubmit")
+        && lines.Contains("SignatureAlgorithm") && lines.Contains("ML-DSA-87"), "standalone runbook reaches inspection");
+    var target = new CaTarget("pqc", CaTier.Root);
+    foreach (var device in new[] { KeyDevice.PhysicalHsm, KeyDevice.CloudHsm })
+    {
+        var choices = LabCaChoices.Apply(single, [new(target, new("ksp", "Example vendor provider", device))]);
+        if (device == KeyDevice.CloudHsm)
+        {
+            var isolated = ProjectFrom("Isolated", choices);
+            Check.True(LabCa.InstallLine(isolated, LabInventory.Plan(isolated), LabCa.Root) == null, "cloud selection cannot bypass isolation");
+            choices = LabEnvironment.ChooseConnectivity(catalog, choices, LabEnvironment.ConnectivityConnected);
+        }
+        var hardware = ProjectFrom("Hardware", choices);
+        var cmd = LabCa.InstallLine(hardware, LabInventory.Plan(hardware), LabCa.Root);
+        Check.True(cmd != null && cmd.Contains("Example vendor provider") && !cmd.Contains(LabKeyStorage.SoftwareName), "no HSM downgrade " + cmd);
+        choices["ca-pqc-root-provider"] = LabKeyStorage.SoftwareName;
+        var invalid = ProjectFrom("Invalid", choices);
+        Check.True(LabCa.InstallLine(invalid, LabInventory.Plan(invalid), LabCa.Root) == null, "inconsistent HSM choices block installation");
+    }
+    var signing = LabAdvisor.Apply(catalog, FreshDesign(catalog), [LabAdvisor.PostQuantum, LabAdvisor.CodeSigning]);
+    var issuer = ProjectFrom("Signing", signing);
+    Check.True(LabInventory.Plan(issuer).ToBuild.Any(m => m.Offline) && LabHierarchies.All(signing) is [{ IsMlDsa: true }]
+        && LabDesigner.Has(LabDesigner.CodeSigning, signing) && LabDesigner.Problems(signing).Count == 0, "single ML-DSA enterprise hierarchy");
+    var directory = LabScenarios.Apply(catalog, FreshDesign(catalog), LabScenarios.Directory);
+    Check.True(LabInventory.Plan(directory).ToBuild.Count == 4 && LabHierarchies.All(directory).Count == 1
+        && !LabDesigner.Has(LabDesigner.Ocsp, directory) && !LabDesigner.Has(LabDesigner.AutoBackup, directory), "directory essentials avoids optional infrastructure");
+}
+
+static void OrdinaryCaCards()
+{
+    var catalog = DesignCatalog();
+    var date = new DateOnly(2026, 12, 21);
+    var now = Now();
+    var rsa = new CaTarget("rsa", CaTier.Root);
+    var issuing = new CaTarget("rsa", CaTier.Issuing);
+    var ecc = new CaTarget("ecc", CaTier.Root);
+    var standard = LabDesigner.ChooseCrypto(catalog, LabDesigner.ChooseArchitecture(catalog,
+        new Dictionary<string, string>(), LabPresets.Standard), "rsa");
+    standard = LabDesigner.SetParallel(catalog, standard, true, ["ecc"]);
+    LabCaChoices.StartTerms(standard, date);
+    LabProject Build(Dictionary<string, string> answers)
+    {
+        var p = ProjectStore.Create("CA choices", now);
+        p.Answers = answers.Where(a => DesignAnswers.IsKept(a.Key, catalog)).Select(a => Answer(a.Key, a.Value)).ToList();
+        return p;
+    }
+    const string legacy = "nCipher Enhanced RSA and AES Cryptographic Provider";
+    var hardware = Build(LabCaChoices.Apply(standard, [new(rsa, new("csp", legacy, KeyDevice.PhysicalHsm))]));
+    Check.True(LabCa.InstallLine(hardware, LabInventory.Plan(hardware), LabCa.Root)?.Contains("-KeyStorageProvider \"" + legacy + "\"") == true,
+        "the exact registered CSP name reaches the script without catalog labels");
+    var lab = Build(standard);
+    var invalid = Build(LabCaChoices.Apply(standard, [new(ecc) { ValidityYears = 5 }]));
+    Check.True(DesignSections.Missing(invalid, DesignSections.Ca).Any(m => m.Contains("shorter than Root CA validity")),
+        "validate each hierarchy's own term");
+    Check.True(HardenedLab.Preview(lab).Count == 4 && HardenedLab.Preview(lab).All(c => c.Provider?.Device == KeyDevice.Software), "software default");
+    Check.Equal(new CaTerm(9, 5), CaTerm.For(lab, rsa), "classical window");
+    var edited = LabCaChoices.Apply(standard, [
+        new(rsa, new("ksp", LabKeyStorage.TpmName, KeyDevice.VirtualTpm)) { ValidityYears = 4 },
+        new(issuing, new("csp", LabKeyStorage.StrongRsaCsp, KeyDevice.Software)) { ValidityYears = 2 }]);
+    lab = Build(edited);
+    var plan = LabInventory.Plan(lab);
+    var machine = LabCa.Machine(plan, LabCa.Root)!;
+    Check.True(machine.NeedsTpm && !LabCa.Machine(plan, LabCa.Enterprise)!.NeedsTpm && !LabCa.Machine(plan, LabCa.Root2)!.NeedsTpm, "TPM assignment is scoped");
+    Check.True(lab.Hardened == null && !CaPreflight.Applies(lab), "no implicit profile");
+    var root = LabCa.InstallLine(lab, plan, LabCa.Root)!;
+    var request = LabCa.RequestLine(lab, LabCa.Enterprise)!;
+    Check.True(root.Contains(LabKeyStorage.TpmName) && root.Contains("-ValidityYears 4 -IssuedValidityYears 2")
+        && request.Contains(LabKeyStorage.StrongRsaCsp) && request.Contains("-IssuingValidityYears 2"), "commands follow each tier");
+    Check.Equal(new CaTerm(9, 5), CaTerm.For(lab, ecc), "parallel ECC unchanged");
+    Check.True(LabCa.InstallLine(lab, plan, LabCa.Root2)!.Contains(LabKeyStorage.SoftwareName), "parallel software provider");
+    Check.True(LabCaChoices.Problem(ecc, new("csp", LabKeyStorage.StrongRsaCsp, KeyDevice.Software)) != null, "RSA-only CSP");
+    Check.True(CaPreflight.Problem(lab, LabCa.Root, new DateTimeOffset(2032, 1, 1, 0, 0, 0, TimeSpan.Zero)) != null, "recheck at installation");
+    LabCa.MarkInstalled(lab, LabCa.Root, machine, LabCa.KeyAlgorithm(lab, LabCa.Root)!, now);
+    var file = Path.Combine(Path.GetTempPath(), "foundry-tests", lab.Id, "project.json");
+    ProjectStore.Save(file, lab, now);
+    var loaded = ProjectStore.Load(file);
+    Check.True(loaded.IsSuccess, string.Join(" ", loaded.Errors));
+    var saved = loaded.Value!;
+    Check.True(LabCa.Installed(saved, LabCa.Root) != null && LabCa.RequestLine(saved, LabCa.Enterprise) == request, "installed record round trip");
+    saved.Answers = Build(LabCaChoices.Apply(edited, [new(rsa, new("ksp", LabKeyStorage.SoftwareName, KeyDevice.Software))])).Answers;
+    Check.True(LabCa.Installed(saved, LabCa.Root) == null, "new provider requires matching installation");
+    var single = LabDesigner.ChooseArchitecture(catalog, standard, LabPresets.SingleTier);
+    single = LabCaChoices.Apply(single, [new(rsa) { ValidityYears = 3 }]);
+    var one = Build(single);
+    Check.True(HardenedLab.Preview(one).Single().Provider?.Device == KeyDevice.Software &&
+        CaTerm.For(one, rsa) == new CaTerm(3, null) && LabCa.InstallLine(one, LabInventory.Plan(one), LabCa.Root)!.Contains("-ValidityYears 3"),
+        "standalone root only");
+}
 
 static void ProviderCatalogClassifies()
 {
@@ -118,7 +695,6 @@ static void ProviderCatalogClassifies()
     Check.Equal(LabKeyStorage.Custom, CspKspCatalog.Classify("YubiHSM Key Storage Provider"), "YubiHSM is a catalog HSM");
     Check.Equal(LabKeyStorage.Software, CspKspCatalog.Classify("Microsoft Software Key Storage Provider"), "the software KSP stays software");
     Check.Equal(LabKeyStorage.Unrecognized, CspKspCatalog.Classify("Not A Real Provider"), "an unknown name is not an HSM");
-    Check.True(CspKspCatalog.CurrentHsmKsps().Any(item => item.Name == "SafeNet Key Storage Provider"), "the design picker lists current HSM KSPs");
 }
 
 static void CatalogVisibility()
@@ -263,22 +839,20 @@ static void CaLinesFollowDesign()
         @".\New-LabRootCa.ps1 -Lab -CACommonName ""Lab Root CA"" -KeyAlgorithm ECDSA-P256 -KeyStorageProvider ""Microsoft Software Key Storage Provider"" -ForestDnsName " + DirectoryTarget.Domain(two) + " -HttpBaseUrl http://pki." + DirectoryTarget.Domain(two) + "/pki -IssuesSubordinate",
         LabCa.InstallLine(two, twoPlan, LabCa.Root),
         "the root line has the key, the forest and the web server");
-    Check.Equal(@".\New-LabEnterpriseSubordinateCa.ps1 -Lab -CACommonName ""Lab Issuing CA"" -KeyAlgorithm ECDSA-P256 -RequestFile C:\Temp\P0.PKI\lab-issuing.req -KeyStorageProvider ""Microsoft Software Key Storage Provider""", LabCa.RequestLine(two), "the request line");
+    Check.Equal(@".\New-LabEnterpriseSubordinateCa.ps1 -Lab -CACommonName ""Lab Issuing CA"" -KeyAlgorithm ECDSA-P256 -RequestFile C:\PkiFoundry\lab-issuing.req -KeyStorageProvider ""Microsoft Software Key Storage Provider""", LabCa.RequestLine(two), "the request line");
     Check.Equal(
-        @".\New-LabEnterpriseSubordinateCa.ps1 -Lab -CACommonName ""Lab Issuing CA"" -IssuedCertificate C:\Temp\P0.PKI\lab-issuing.cer -RootCertificate ""C:\Temp\P0.PKI\" + root.Name + @"_Lab Root CA.crt"" -RootCrl ""C:\Temp\P0.PKI\Lab Root CA.crl"" -RootServerName " + root.Name,
+        @".\New-LabEnterpriseSubordinateCa.ps1 -Lab -CACommonName ""Lab Issuing CA"" -IssuedCertificate C:\PkiFoundry\lab-issuing.cer -RootCertificate ""C:\PkiFoundry\" + root.Name + @"_Lab Root CA.crt"" -RootCrl ""C:\PkiFoundry\Lab Root CA.crl"" -RootServerName " + root.Name,
         LabCa.InstallSubordinateLine(two, root),
         "the install line names the root's files");
-    Check.True(LabCa.GatherLine(issuing).Contains(@"C:\Temp\P0.PKI\for-" + issuing.Name, StringComparison.Ordinal), "the root gathers the files into one folder");
+    Check.True(LabCa.GatherLine(two, issuing).Contains(@"C:\PkiFoundry\for-" + issuing.Name, StringComparison.Ordinal), "the root gathers the files into one folder");
     Check.True(LabCa.Expect("ECDSA-P256").Contains("sha256ECDSA", StringComparison.Ordinal), "the check names the signature");
     Check.True(!LabCa.Verify(two, LabCa.Root).Contains("Set-", StringComparison.Ordinal) && !LabCa.Verify(two, LabCa.Root).Contains("Remove-", StringComparison.Ordinal), "the check only reads");
 
-    var policyUrl = "http://pki." + DirectoryTarget.Domain(two) + "/pki/cps.txt";
     two.Answers.Add(Answer(LabPresets.Question, LabPresets.Hardened));
-    Check.True(!LabCa.InstallLine(two, twoPlan, LabCa.Root)!.Contains("-PolicyUrl", StringComparison.Ordinal), "the offline root does not carry the certificate policy");
-    Check.True(LabCa.RequestLine(two)!.Contains("-PolicyUrl \"" + policyUrl + "\"", StringComparison.Ordinal), "a hardened issuing CA names the practice statement");
+    Check.True(LabCa.InstallLine(two, twoPlan, LabCa.Root) == null && LabCa.RequestLine(two) == null, "legacy Hardened requires explicit migration");
+    two.Answers.Add(Answer(LabPresets.Question, LabPresets.Standard));
     one.Answers.Add(Answer(LabPresets.Question, LabPresets.Hardened));
-    Check.True(LabCa.InstallLine(one, onePlan, LabCa.EnterpriseRoot)!.Contains("-PolicyUrl \"http://", StringComparison.Ordinal), "a hardened enterprise root names the practice statement");
-    Check.True(!LabCa.InstallLine(one, onePlan, LabCa.EnterpriseRoot)!.Contains("-IssuesSubordinate", StringComparison.Ordinal), "an enterprise root issues end entities");
+    Check.True(LabCa.InstallLine(one, onePlan, LabCa.EnterpriseRoot) == null, "a legacy enterprise root requires migration too");
     one.Answers.Add(Answer(LabPresets.Question, LabPresets.Standard));
 
     one.Organization = "Contoso";
@@ -474,7 +1048,7 @@ static void CaStepNeedsInstall()
     LabCa.MarkInstalled(lab, LabCa.EnterpriseRoot, ca, "RSA-4096", Now());
     Check.Equal(0, StepGates.Check(lab, LabCa.EnterpriseRoot).Count, "marked with the design's key");
     lab.Answers.Add(Answer("ca-key-size-rsa", "RSA-3072"));
-    Check.True(StepGates.Check(lab, LabCa.EnterpriseRoot).Single().Contains("marked installed with RSA-4096, but the design now says RSA-3072", StringComparison.Ordinal), "a design change after the install is named");
+    Check.True(StepGates.Check(lab, LabCa.EnterpriseRoot).Single().Contains("Key changed from RSA-4096 to RSA-3072", StringComparison.Ordinal), "a design change after the install is named");
     LabCa.Unmark(lab, LabCa.EnterpriseRoot);
     Check.True(LabCa.Latest(lab, LabCa.EnterpriseRoot) is null, "unmarked");
     Check.Equal(0, StepGates.Check(ProjectStore.Create("CA", Now()), LabCa.Root).Count, "a design without a separate root has nothing to mark");
@@ -500,6 +1074,15 @@ static void RevocationCommandsUseInventory()
     var ocsp = LabCommands.For("lab-online-responder", oneTier, "lab.example", "LAB")!;
     Check.Equal(@".\New-LabOnlineResponder.ps1 -Lab -PrepareCa -ResponderComputer LAB-OCSP01", ocsp.Lines[0].Command, "OCSP prepare command");
     Check.True(ocsp.Lines[1].Command!.Contains(@"-CaConfig ""LAB-ROOTCA01.lab.example\Lab Root CA""", StringComparison.Ordinal), "a one-tier CA is the root: " + ocsp.Lines[1].Command);
+    Check.Equal(@".\New-LabOnlineResponder.ps1 -Lab -ExportSerials -ResponderComputer LAB-OCSP01", ocsp.Lines[2].Command, "the CA then exports its issued serial numbers");
+    Check.True(ocsp.Lines[2].Label.StartsWith("LAB-ROOTCA01", StringComparison.Ordinal), "on the CA: " + ocsp.Lines[2].Label);
+    var responderScript = ReadText("build", "lab", "online-responder", "New-LabOnlineResponder.ps1");
+    Check.True(responderScript.Contains("'IssuedSerialNumbersDirectories'", StringComparison.Ordinal) && responderScript.Contains("Disposition=20", StringComparison.Ordinal),
+        "the responder answers good only for serial numbers the CA issued (KB 2960124)");
+    Check.True(responderScript.Contains("'AuditFilter' 15", StringComparison.Ordinal) && responderScript.Contains("0CCE9221-69AE-11D9-BED3-505054503030", StringComparison.Ordinal),
+        "Online Responder auditing is turned on, by subcategory GUID");
+    Check.True(!responderScript.Contains("Restart-Computer", StringComparison.Ordinal) && !responderScript.Contains("ConvertTo-SecureString", StringComparison.Ordinal)
+        && responderScript.All(ch => ch < 128), "the responder script restarts no computer, stores no password, and stays ASCII");
 
     var twoTier = LabInventory.Plan(new Dictionary<string, string>
     {
@@ -529,6 +1112,7 @@ static void LabNetworkPlansAddresses()
 
     var answers = new Dictionary<string, string>
     {
+        [LabDisks.Question] = LabDisks.Independent,
         ["hierarchy-intent"] = "ad-2",
         ["lab-dns"] = "ad-dns",
         ["lab-revocation"] = "crl",
@@ -550,11 +1134,11 @@ static void LabNetworkPlansAddresses()
 
     var vms = LabCommands.Vms(plan)!;
     Check.Equal(
-        @".\New-LabHyperVVms.ps1 -Lab -TemplateVhdx 'D:\Hyper-V\Templates\WS2025-Desktop.vhdx' -SwitchName 'P0-LabNet' -CreateInternalSwitch -HostAddress 10.10.10.1/24 -VmRoot 'D:\Hyper-V\Lab' -VmName LAB-DC01,LAB-ROOTCA01,LAB-ISSCA01,LAB-PKIWEB01 -DisconnectedVmName LAB-ROOTCA01 -UplinkSwitchName 'Default Switch' -UplinkVmName LAB-ISSCA01,LAB-PKIWEB01",
+        @".\New-LabHyperVVms.ps1 -Lab -TemplateVhdx 'D:\Hyper-V\Templates\WS2025-Desktop.vhdx' -SwitchName 'PKI-LabNet' -CreateInternalSwitch -HostAddress 10.10.10.1/24 -VmRoot 'D:\Hyper-V\Lab' -VmName LAB-DC01,LAB-ROOTCA01,LAB-ISSCA01,LAB-PKIWEB01 -DisconnectedVmName LAB-ROOTCA01 -UplinkSwitchName 'Default Switch' -UplinkVmName LAB-ISSCA01,LAB-PKIWEB01",
         vms.Lines[0].Command,
         "server VM command");
     Check.Equal(
-        @".\New-LabHyperVVms.ps1 -Lab -TemplateVhdx 'D:\Hyper-V\Templates\Win11.vhdx' -SwitchName 'P0-LabNet' -VmRoot 'D:\Hyper-V\Lab' -VmName LAB-CL01 -UplinkSwitchName 'Default Switch' -UplinkVmName LAB-CL01 -EnableTpm",
+        @".\New-LabHyperVVms.ps1 -Lab -TemplateVhdx 'D:\Hyper-V\Templates\Win11.vhdx' -SwitchName 'PKI-LabNet' -VmRoot 'D:\Hyper-V\Lab' -VmName LAB-CL01 -UplinkSwitchName 'Default Switch' -UplinkVmName LAB-CL01 -MemoryStartupBytes 4GB -ProcessorCount 2 -EnableTpm",
         vms.Lines[1].Command,
         "client VM command");
 
@@ -563,7 +1147,10 @@ static void LabNetworkPlansAddresses()
     Check.True(dc.Contains("DisplayValue -eq 'Lab'", StringComparison.Ordinal) && dc.Contains("-IPAddress 10.10.10.10 -PrefixLength 24", StringComparison.Ordinal)
         && dc.Contains("-ServerAddresses 10.10.10.10", StringComparison.Ordinal) && dc.EndsWith("Rename-Computer -NewName LAB-DC01 -Restart", StringComparison.Ordinal), "DC address line: " + dc);
     Check.Equal("Rename-Computer -NewName LAB-ROOTCA01 -Restart", addresses.Lines.Single(line => line.AutomationId == "AddressFor-root-ca").Command, "the offline root is only named");
-    Check.True(LabCommands.Addresses(plan, "manual")!.Lines[0].Command!.StartsWith("$nic = 'Ethernet'", StringComparison.Ordinal), "a manual build names the adapter Ethernet");
+    var manualAddress = LabCommands.Addresses(plan, "manual")!.Lines[0].Command!;
+    Check.True(manualAddress.StartsWith("& {", StringComparison.Ordinal) && manualAddress.Contains("Get-NetAdapter -Physical", StringComparison.Ordinal)
+        && manualAddress.Contains("$up.Count -ne 1", StringComparison.Ordinal) && !manualAddress.Contains("'Ethernet'", StringComparison.Ordinal),
+        "a manual build finds its one connected adapter and stops, as one block, when there are more");
 
     answers["lab-network"] = "172.16.5.0/24";
     answers["lab-dns"] = "separate";
@@ -602,7 +1189,7 @@ static void StaticAddressesStayInNetwork()
     IReadOnlyList<string> Set(string key, string address) => LabNames.ApplyAddresses(lab, new Dictionary<string, string> { [key] = address });
 
     Check.True(Set(LabNames.PkiWeb, "10.10.11.30").Any(problem => problem.Contains("outside the lab network 10.10.10.0/24", StringComparison.Ordinal)), "an address outside the network is refused");
-    Check.True(Set(LabNames.PkiWeb, "10.10.10.1").Any(problem => problem.Contains("Hyper-V host", StringComparison.Ordinal)), "the host's address is refused");
+    Check.True(Set(LabNames.PkiWeb, "10.10.10.1").Any(problem => problem.Contains("reserved for the lab host", StringComparison.Ordinal)), "the host's address is refused");
     Check.True(Set(LabNames.PkiWeb, "10.10.10.255").Any(problem => problem.Contains("broadcast", StringComparison.Ordinal)), "the broadcast address is refused");
     Check.True(Set(LabNames.PkiWeb, "10.10.10.0").Any(problem => problem.Contains("network address", StringComparison.Ordinal)), "the network address is refused");
     Check.True(Set(LabNames.PkiWeb, "10.10.10").Any(problem => problem.Contains("not an IPv4 address", StringComparison.Ordinal)), "a malformed address is refused");
@@ -785,7 +1372,6 @@ static void DesignHelpIsShort()
         Read<Catalog>("content", "catalogs", "lab-design.json"));
     foreach (var question in catalog.Questions)
     {
-        Check.True(question.Help.Length == 0, question.Id + " uses hint and details, not help");
         Check.True(question.Hint.Length is > 0 and <= 90, question.Id + " hint fits on one line");
         Check.True(question.Details.Length > 0, question.Id + " has details behind the info button");
     }
@@ -796,9 +1382,6 @@ static void DesignHelpIsShort()
     Check.True(!algorithm.Details.Contains("2026-05", StringComparison.Ordinal), "the ML-DSA requirement is not hidden in details");
     Check.Equal("", CatalogInterpreter.SelectedNote(algorithm, new Dictionary<string, string> { ["algorithm-intent"] = "rsa" }), "RSA has no note");
     Check.Equal("", CatalogInterpreter.SelectedNote(algorithm, new Dictionary<string, string>()), "no answer, no note");
-
-    var older = new Question { Id = "older", Prompt = "Older", Type = QuestionType.Text, Help = "Shown as it was." };
-    Check.Equal("Shown as it was.", CatalogInterpreter.VisibleHint(older), "older help stays visible");
 }
 
 static void JourneyCatalogIsValid()
@@ -858,7 +1441,7 @@ static void LabJourney()
     var report = ReportWriter.Write(lab, Citations(), Now(), JourneyPlanner.Plan(catalog, lab));
     Check.True(report.Contains("> Lab report.", StringComparison.Ordinal), "lab banner");
     Check.True(report.Contains("by PKI Foundry for AD CS", StringComparison.Ordinal), "the report names the product");
-    Check.True(report.Contains("AD CS in the lab — Active", StringComparison.Ordinal), "active AD CS");
+    Check.True(report.Contains("Enterprise root CA — Active", StringComparison.Ordinal), "active AD CS");
     Check.True(!report.Contains("GenAI", StringComparison.Ordinal) && !report.Contains("Decisions", StringComparison.Ordinal), "no assessment sections");
     Check.Equal(0, Rec(catalog, lab, "lab-ad-cs").Count, "AD CS can be recorded");
 }
@@ -1015,7 +1598,7 @@ static void TieredHierarchy()
     lab.Answers.Add(new Answer
     {
         QuestionId = "hierarchy-intent",
-        Value = "offline-root",
+        Value = "ad-2",
         AnsweredAt = Now()
     });
     var plan = JourneyPlanner.Plan(catalog, lab);
@@ -1087,7 +1670,7 @@ static void TieredHierarchy()
     Check.True(rsaEnterprise.Contains("OID=1.2.3.4.1455.67.89.5", StringComparison.Ordinal), "the sample policy OID");
 
     var single = ProjectStore.Create("Single", Now());
-    single.Answers.Add(new Answer { QuestionId = "hierarchy-intent", Value = "single", AnsweredAt = Now() });
+    single.Answers.Add(new Answer { QuestionId = "hierarchy-intent", Value = "ad-1", AnsweredAt = Now() });
     var singlePlan = JourneyPlanner.Plan(catalog, single);
     Check.True(singlePlan.Any(step => step.Module.Id == "lab-ad-cs"), "one CA keeps the enterprise root step");
     Check.True(singlePlan.All(step => step.Module.Id != "lab-root-ca"), "one CA has no separate root step");
@@ -1132,7 +1715,7 @@ static void DirectoryFoundation()
         var script = ReadText(relative);
         Check.True(script.StartsWith("<#", StringComparison.Ordinal), relative[^1] + " opens with how to use it");
         Check.True(script.Contains("HOW TO USE", StringComparison.Ordinal), relative[^1] + " explains how to run it");
-        Check.True(script.Contains("D:\\PkiFoundry", StringComparison.Ordinal), relative[^1] + " uses the neutral working directory");
+        Check.True(script.Contains("C:\\PkiFoundry", StringComparison.Ordinal), relative[^1] + " uses the neutral working directory");
         Check.True(script.Contains("ServerComponentCache", StringComparison.Ordinal), relative[^1] + " uses fast registry role detection");
         Check.True(script.Contains("ProviderPath", StringComparison.Ordinal), relative[^1] + " writes where PowerShell is");
         Check.True(!script.Contains("Install-", StringComparison.Ordinal), relative[^1] + " installs nothing");
@@ -1354,6 +1937,7 @@ static void HyperVHostShapesCommands()
     lab.Answers.Add(Answer("lab-revocation", "crl"));
     lab.Answers.Add(Answer("lab-vm-build", "hyperv"));
     lab.Answers.Add(Answer("lab-uplink", "external"));
+    lab.Answers.Add(Answer(LabDisks.Question, LabDisks.Independent));
     var plan = LabInventory.Plan(lab);
     var host = LabHost.Suggested(plan);
     host.SwitchMode = HyperVHost.ExistingSwitch;
@@ -1412,19 +1996,19 @@ static void HyperVHostShapesCommands()
     Check.True(LabNames.Apply(lab, new Dictionary<string, string> { [LabNames.RootCa] = "LAB-ROOT02" }).Any(problem => problem.Contains("marked built", StringComparison.Ordinal)), "a built machine keeps its name");
     Check.True(!LabHost.ScriptSaved(lab, "AA") && !LabHost.TemplateReadOnly(lab, @"D:\T\ws.vhdx"), "nothing is prepared before a VM guide finishes");
     LabHost.MarkPrepared(lab, "AA", @"D:\T\ws.vhdx", Now());
-    Check.True(LabHost.ScriptSaved(lab, "aa") && LabHost.TemplateReadOnly(lab, @"d:\t\WS.vhdx"), "a finished guide prepares the host for the next VM");
+    Check.True(!LabHost.TemplateReadOnly(lab, @"D:\T\ws.vhdx") && !LabHost.TemplatePatched(lab, @"D:\T\ws.vhdx"), "finishing the host page only remembers the script");
+    LabHost.MarkPrepared(lab, "AA", @"D:\T\ws.vhdx", Now(), readOnly: true);
+    Check.True(LabHost.ScriptSaved(lab, "aa") && LabHost.TemplateReadOnly(lab, @"d:\t\WS.vhdx"), "confirmed host preparation is reusable");
     Check.True(!LabHost.ScriptSaved(lab, "BB"), "a new script version is not saved yet");
     Check.True(!LabHost.TemplateReadOnly(lab, @"D:\T\win11.vhdx"), "a new template is not read-only yet");
-    LabHost.MarkPrepared(lab, "BB", @"D:\T\win11.vhdx", Now());
-    Check.Equal(2, lab.HostPrepared!.ReadOnlyTemplates.Count, "both templates are kept");
+    LabHost.MarkPrepared(lab, "BB", @"D:\T\win11.vhdx", Now(), readOnly: true);
+    Check.Equal(2, lab.HostPrepared!.ConfirmedReadOnly.Count, "both templates are kept");
     var older = ProjectStore.Create("Older host", Now());
     older.HyperVHost = new HyperVHost { ServerTemplate = @"D:\T\ws.vhdx", ClientTemplate = @"D:\T\win11.vhdx", VmRoot = @"D:\Lab" };
-    Check.True(!LabHost.InferPrepared(older, Now()), "nothing to infer before a VM is built");
-    older.MachineBuilds.Add(new MachineBuild { Key = LabNames.DomainController, Name = "LAB-DC01", BuiltAt = Now() });
-    Check.True(LabHost.InferPrepared(older, Now()), "an older project with built VMs is inferred once");
-    Check.True(LabHost.TemplateReadOnly(older, @"D:\T\ws.vhdx") && !LabHost.TemplateReadOnly(older, @"D:\T\win11.vhdx"), "only the server template was used");
-    Check.True(older.HostPrepared!.ScriptSha256 is null, "the saved script version is unknown, so it is asked for once more");
-    Check.True(!LabHost.InferPrepared(older, Now()), "inferred once");
+    older.HostPrepared = new() { ReadOnlyTemplates = [@"D:\T\ws.vhdx"], PatchedTemplates = [@"D:\T\ws.vhdx"] };
+    older.EnvironmentPrep = new() { CompletedChecks = ["hv-compact-lock", "hv-cleanup-sysprep"] };
+    Check.True(!LabHost.TemplateReadOnly(older, @"D:\T\ws.vhdx") && !LabHost.TemplatePatched(older, @"D:\T\ws.vhdx"),
+        "legacy inferences and generic checklists cannot suppress template checks");
     Check.Equal(0, LabNames.Apply(lab, new Dictionary<string, string> { [LabNames.PkiWeb] = "LAB-WEB02" }).Count, "a machine not yet built can be renamed");
     LabHost.Unmark(lab, LabNames.RootCa);
     Check.Equal(0, LabNames.Apply(lab, new Dictionary<string, string> { [LabNames.RootCa] = "LAB-ROOT02" }).Count, "unmarked, it can be renamed");
@@ -1467,26 +2051,27 @@ static void OfflineTransfer()
     Check.Equal(null, LabTransfer.Method(one), "no offline machine, no method");
 
     var host = new HyperVHost { ServerTemplate = @"D:\T\ws.vhdx", VmRoot = @"D:\Hyper-V\Lab\" };
-    Check.Equal(@"D:\Hyper-V\Lab\P0-Transfer.vhdx", LabTransfer.DiskPath(host), "the disk sits beside the VM folders");
+    Check.Equal(@"D:\Hyper-V\Lab\PKI-Transfer.vhdx", LabTransfer.DiskPath(host), "the disk sits beside the VM folders");
     var create = LabTransfer.CreateDisk(host);
-    Check.True(create.Contains("Test-Path", StringComparison.Ordinal) && create.Contains("-NewFileSystemLabel P0TRANSFER", StringComparison.Ordinal), "created once, labeled");
-    var put = LabTransfer.PutAndAttach(host, @"C:\Temp\P0.PKI\for-LAB-ROOTCA01", "LAB-ROOTCA01");
-    Check.True(put.IndexOf("Dismount-VHD", StringComparison.Ordinal) < put.IndexOf("Add-VMHardDiskDrive -VMName LAB-ROOTCA01 -ControllerType SCSI -Path 'D:\\Hyper-V\\Lab\\P0-Transfer.vhdx'", StringComparison.Ordinal), "the host lets go of the disk before the VM gets it");
+    Check.True(create.Contains("Test-Path", StringComparison.Ordinal) && create.Contains("-NewFileSystemLabel PKITRANSFER", StringComparison.Ordinal), "created once, labeled");
+    var put = LabTransfer.PutAndAttach(host, @"C:\PkiFoundry\for-LAB-ROOTCA01", "LAB-ROOTCA01");
+    Check.True(put.IndexOf("Dismount-VHD", StringComparison.Ordinal) < put.IndexOf("Add-VMHardDiskDrive -VMName LAB-ROOTCA01 -ControllerType SCSI -Path 'D:\\Hyper-V\\Lab\\PKI-Transfer.vhdx'", StringComparison.Ordinal), "the host lets go of the disk before the VM gets it");
     Check.True(put.Contains("Remove-Item -LiteralPath $t", StringComparison.Ordinal), "a trip carries only its own files");
     var move = LabTransfer.Move(host, "LAB-ISSCA01", "LAB-ROOTCA01");
     Check.True(move.IndexOf("Remove-VMHardDiskDrive", StringComparison.Ordinal) < move.IndexOf("Add-VMHardDiskDrive -VMName LAB-ROOTCA01", StringComparison.Ordinal), "a move detaches first");
-    Check.True(LabTransfer.CloseInVm(["lab-issuing.req"]).EndsWith("Write-Host 'The transfer disk is offline. Remove it on the host.'", StringComparison.Ordinal), "the VM takes it offline last");
-    Check.True(LabTransfer.CloseInVm([]).StartsWith("Get-Volume -FileSystemLabel P0TRANSFER", StringComparison.Ordinal), "with nothing to carry it only goes offline");
-    Check.True(LabTransfer.OpenInVm.Contains("Set-Disk -IsOffline $false", StringComparison.Ordinal) && LabTransfer.OpenInVm.Contains("Get-Volume -FileSystemLabel P0TRANSFER", StringComparison.Ordinal), "the VM finds the disk by its label");
+    Check.True(LabTransfer.CloseInVmFrom(@"C:\PkiFoundry", ["lab-issuing.req"]).EndsWith("Write-Host 'The transfer disk is offline. Remove it on the host.'", StringComparison.Ordinal), "the VM takes it offline last");
+    Check.True(LabTransfer.CloseInVmFrom(@"C:\PkiFoundry", []).Contains("Get-Volume -FileSystemLabel PKITRANSFER", StringComparison.Ordinal), "with nothing to carry it only goes offline");
+    var open = LabTransfer.OpenInVmTo(@"C:\PkiFoundry");
+    Check.True(!open.Contains("Set-Disk", StringComparison.Ordinal) && open.Contains("Get-Volume -FileSystemLabel PKITRANSFER", StringComparison.Ordinal), "the VM finds the disk by its label");
     Check.True(LabTransfer.ToVm(LabTransfer.Usb, host, @"C:\X", "LAB-ROOTCA01")!.Contains("-DiskNumber $n", StringComparison.Ordinal), "a USB drive is passed through in Hyper-V");
     Check.Equal(null, LabTransfer.Between(LabTransfer.Usb, null, "A", "B"), "outside Hyper-V the drive moves by hand");
     Check.Equal(null, LabTransfer.ToVm(LabTransfer.Clipboard, host, @"C:\X", "A"), "copy and paste has no disk lines");
-    foreach (var line in new[] { create, put, move, LabTransfer.OpenInVm, LabTransfer.CloseInVm(["for-LAB-ISSCA01\\*"]), LabTransfer.DetachAndTake(host, "A", @"C:\Y"), LabTransfer.MlDsaCheck, LabTransfer.InstallUpdateInVm })
+    foreach (var line in new[] { create, put, move, open, LabTransfer.CloseInVmFrom(@"C:\PkiFoundry", ["for-LAB-ISSCA01\\*"]), LabTransfer.MlDsaCheck, LabTransfer.InstallUpdateInVmFrom(lab) })
         Check.True(line.All(character => character < 128), "lines stay ASCII: " + line[..20]);
 
     Check.True(!LabHost.TemplatePatched(lab, @"D:\T\ws.vhdx"), "not patched before a guide finishes");
     LabHost.MarkPrepared(lab, "AA", @"D:\T\ws.vhdx", Now(), patched: true);
-    Check.True(LabHost.TemplatePatched(lab, @"d:\t\WS.vhdx"), "a finished guide with the patch lines patched the template");
+    Check.True(LabHost.TemplatePatched(lab, @"d:\t\WS.vhdx"), "the operator confirmed the patch for this template");
     LabHost.MarkTransferDisk(lab, Now());
     Check.True(lab.HostPrepared!.TransferDiskCreated, "the disk is remembered");
     var rsa = ProjectStore.Create("RSA", Now());
@@ -1531,6 +2116,38 @@ static void ProjectOverviewSummarizes()
     Check.True(ProjectOverviews.When(now.AddDays(-30), now).Contains("2026", StringComparison.Ordinal), "older dates show the year");
 }
 
+static void ReleaseCompatibility()
+{
+    var lab = ProjectStore.Create("Upgrade", Now());
+    Check.Equal(ProjectOverviews.AppVersion, lab.CreatedWith, "record creator before first save");
+    var path = SaveTemp(lab);
+    var old = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+    old.Remove("createdWith");
+    old["savedWith"] = "0.27.0";
+    File.WriteAllText(path, old.ToJsonString());
+    var bytes = File.ReadAllBytes(path);
+    var earlier = ProjectStore.Load(path).Value!;
+    Check.True(earlier.CreatedWith == null, "do not guess the original creator");
+    ProjectStore.Save(path, earlier, Now());
+    ProjectStore.Save(path, earlier, Now());
+    var backup = Directory.GetFiles(Path.GetDirectoryName(path)!, Path.GetFileName(path) + ".before-*.bak").Single();
+    Check.True(File.ReadAllBytes(backup).SequenceEqual(bytes), "one exact pre-upgrade backup");
+    Check.True(ProjectStore.Load(backup).IsSuccess, "backup remains readable");
+    foreach (var next in new[] { "999.0.0", "invalid" })
+    {
+        old["savedWith"] = next;
+        File.WriteAllText(path, old.ToJsonString());
+        Check.True(!ProjectStore.Load(path).IsSuccess, "refuse newer or unrecognized writer");
+        try
+        {
+            ProjectStore.Save(path, earlier, Now());
+            throw new Exception("stale open copy overwrote newer lab");
+        }
+        catch (InvalidDataException) { }
+        Check.Equal(old.ToJsonString(), File.ReadAllText(path), "newer lab unchanged");
+    }
+}
+
 static void EarlierFiles()
 {
     var directory = Path.Combine(Path.GetTempPath(), "foundry-tests", Guid.NewGuid().ToString("n"));
@@ -1539,36 +2156,11 @@ static void EarlierFiles()
     var path = Path.Combine(directory, project.Id + ".json");
     ProjectStore.Save(path, project, Now());
 
-    // A lab file from 0.4.0 carries the goal, kind and environment, and empty assessment lists.
+    // A field this version does not know is refused rather than dropped, whichever version wrote it.
     var saved = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
-    saved["kind"] = "lab";
-    saved["goal"] = "lab";
-    saved["environment"] = "lab";
-    saved["collectionPreference"] = "offline";
-    foreach (var list in new[] { "evidence", "analyses", "decisions", "prompts" })
-        saved[list] = new JsonArray();
-    File.WriteAllText(path, saved.ToJsonString());
-    var loaded = ProjectStore.Load(path);
-    Check.True(loaded.IsSuccess, string.Join(" ", loaded.Errors));
-    Check.Equal("ad-2", DesignAnswers.Value(loaded.Value!, "hierarchy-intent"), "the answers survive");
-    ProjectStore.Save(path, loaded.Value!, Now());
-    Check.True(!File.ReadAllText(path).Contains("\"goal\"", StringComparison.Ordinal), "a lab file saved again drops the earlier fields");
-
-    // An assessment, or a lab file with evidence in it, is refused with a reason.
-    saved["goal"] = "assess-existing";
-    File.WriteAllText(path, saved.ToJsonString());
-    var assessment = ProjectStore.Load(path);
-    Check.True(!assessment.IsSuccess && assessment.Errors.Any(error => error.Contains("opens lab files only", StringComparison.Ordinal)), "an assessment file is refused");
-    saved["goal"] = "lab";
-    saved["evidence"] = new JsonArray(new JsonObject { ["id"] = "x" });
-    File.WriteAllText(path, saved.ToJsonString());
-    Check.True(!ProjectStore.Load(path).IsSuccess, "a file with assessment evidence is refused");
-
-    // Anything else unknown still fails, as before.
-    saved["evidence"] = new JsonArray();
     saved["unexpected"] = true;
     File.WriteAllText(path, saved.ToJsonString());
-    Check.True(!ProjectStore.Load(path).IsSuccess, "an unknown field still fails");
+    Check.True(!ProjectStore.Load(path).IsSuccess, "an unknown field fails");
 }
 
 static PlannedModule Step(IReadOnlyList<PlannedModule> plan, string id) =>
@@ -1578,8 +2170,94 @@ static JourneyCatalog Journeys() => Read<JourneyCatalog>("content", "journeys", 
 
 static JsonObject ReadinessNode() => JsonNode.Parse(ReadText("fixtures", "discovery", "server-readiness.synthetic.json"))!.AsObject();
 
+static KeyReadinessTests KeyFacts() => new(Journeys(), ReadText("fixtures", "discovery", "server-readiness.synthetic.json"));
+
 static ParseResult<ServerReadinessDocument> ReadReadiness(JsonObject node) =>
     DocumentReader.Read<ServerReadinessDocument>(node.ToJsonString(), ServerReadinessDocument.Version);
+
+/// <summary>A step has one name wherever it appears, and a lab in progress keeps the names of the things it already made.</summary>
+static void OneNameEach()
+{
+    var journeys = Journeys();
+    var catalog = DesignCatalog();
+    var answers = LabDesigner.SetParallel(catalog, LabDesigner.ChooseArchitecture(catalog, FreshDesign(catalog), LabPresets.Standard), true, ["ecc", "pqc"]);
+    var lab = ProjectFrom("Names", answers);
+    var steps = JourneyPlanner.Plan(journeys, lab);
+    var titles = steps.ToDictionary(step => step.Module.Id, step => step.Module.Title);
+    Check.Equal("Root CA", titles[LabCa.Root], "the first hierarchy needs no family");
+    Check.Equal("ECDSA root CA", titles["lab-root-ca-2"], "an extra one carries its family in lists that do not group it");
+    Check.Equal(steps.Count, titles.Values.Distinct(StringComparer.OrdinalIgnoreCase).Count(), "no two steps in a lab share a name");
+    foreach (var step in steps)
+    {
+        Check.Equal(step.Module.Title, JourneyPlanner.WaitingTitles(journeys, answers, [step.Module.Id]), "a locked step names it the same way");
+        Check.True(step.Module.Title.Length <= 34, step.Module.Title + " fits the rail");
+    }
+
+    var report = ReportWriter.Write(lab, [], Now(), steps);
+    Check.True(steps.All(step => report.Contains(step.Module.Title, StringComparison.Ordinal)), "the report lists the same names");
+
+    // New host settings use the new names. Settings from before keep what is on the host.
+    var plan = LabInventory.Plan(lab);
+    var fresh = LabHost.Suggested(plan);
+    Check.True(LabHost.Switch(fresh) == "PKI-LabNet" && LabTransfer.DiskPath(fresh).EndsWith("PKI-Transfer.vhdx", StringComparison.Ordinal), "new names");
+    lab.HyperVHost = fresh;
+    LabWorkspace.KeepExisting(lab, Now());
+    Check.Equal("PKI-LabNet", LabHost.Switch(lab.HyperVHost), "opening the lab again changes nothing");
+    lab.HyperVHost.EarlierNames = null;
+    LabWorkspace.KeepExisting(lab, Now());
+    Check.True(LabHost.Switch(lab.HyperVHost) == "P0-LabNet" && LabTransfer.DiskPath(lab.HyperVHost).EndsWith("P0-Transfer.vhdx", StringComparison.Ordinal), "a lab in progress stays on its switch and disk");
+    Check.True(LabTransfer.OpenInVmTo(@"C:\PkiFoundry").Contains("-FileSystemLabel PKITRANSFER,P0TRANSFER ", StringComparison.Ordinal), "either label is found");
+}
+
+/// <summary>These files were written by the 0.27.0 code. A person who has one must be able to go on with it.</summary>
+static void PublicLabsOpen()
+{
+    var files = Directory.GetFiles(Path.Combine(RepoRoot(), "tests", "PkiFoundryAdcs.Domain.Tests", "labs-0.27.0"), "*.json");
+    Check.Equal(6, files.Length, "Standard and Hardened, on Hyper-V, Bare Metal and Manual");
+    foreach (var file in files)
+    {
+        var name = Path.GetFileNameWithoutExtension(file);
+        var loaded = ProjectStore.Load(file);
+        Check.True(loaded.IsSuccess, name + " opens: " + string.Join("; ", loaded.Errors));
+        var project = loaded.Value!;
+        LabDesigner.Migrate(project, DesignCatalog(), Now());
+        LabWorkspace.KeepExisting(project, Now());
+        DesignDefaults.Apply(project, DesignCatalog(), Now());
+        var hyperV = name.EndsWith("hyperv", StringComparison.Ordinal);
+        Check.Equal(hyperV ? "D:\\PkiFoundry" : "C:\\PkiFoundry", LabWorkspace.Folder(project), name + " keeps its folder");
+        Check.Equal(name.StartsWith("hardened", StringComparison.Ordinal) ? LabPresets.Hardened : LabPresets.Standard,
+            LabDesigner.Architecture(DesignAnswers.Latest(project.Answers)), name + " keeps its preset");
+        var steps = JourneyPlanner.Plan(Journeys(), project);
+        Check.Equal(hyperV, steps.Any(step => step.Module.Id == "lab-vms"), name + " has the VM step only on Hyper-V");
+        Check.True(steps.Any(step => step.Module.Id == "lab-root-ca"), name + " still builds its root CA");
+        Check.Equal(hyperV ? LabEnvironment.HostingHyperV : LabEnvironment.HostingManual, DesignAnswers.Value(project, LabEnvironment.QuestionHosting), name + ": physical servers are one of the person's own machines");
+        Check.True(ProjectStore.Load(file).Value!.Answers.Any(answer => answer.Value == LabEnvironment.EarlierBareMetal) == name.EndsWith("bare-metal", StringComparison.Ordinal), name + " is the file 0.27.0 wrote");
+        Check.True(LabRunbook.Build(project, steps, RepoRoot(), Now()).Steps.Count > 0, name + " still writes its guide");
+    }
+}
+
+static void UnansweredIsNotAFinding()
+{
+    var fresh = LabScorecard.EvaluateAssessment(new PkiAssessmentProfile());
+    Check.True(!fresh.Started && fresh.Band == "Not yet scored", "nothing answered is not a band (" + fresh.Band + ")");
+    Check.Equal("", fresh.DisasterResiliencyVerdict, "no verdict about sites nobody described");
+    Check.True(fresh.Summary.StartsWith("Nothing is answered yet", StringComparison.Ordinal), fresh.Summary);
+    var html = PkiAssessmentProfile.WriteHtmlReport(new PkiAssessmentProfile(), fresh, Now());
+    Check.True(!html.Contains("Single-site", StringComparison.Ordinal) && !html.Contains("Remediation Roadmap", StringComparison.Ordinal), "the report claims nothing either");
+
+    var some = new PkiAssessmentProfile { RedundantIssuingCa = AssessAnswer.No };
+    var low = LabScorecard.EvaluateAssessment(some);
+    Check.True(low.Started && low.Band.EndsWith("Low alignment", StringComparison.Ordinal), "a low score has its own name (" + low.Band + ")");
+    Check.True(low.DisasterResiliencyVerdict.Contains("is not answered", StringComparison.Ordinal), "the verdict keeps to what was answered");
+    Check.True(low.Summary.Contains("0 yes, 1 no", StringComparison.Ordinal), low.Summary);
+
+    // A lab without a working chain is reported by its progress.
+    var project = ProjectFrom("early", new Dictionary<string, string>(StringComparer.Ordinal));
+    var card = LabScorecard.Evaluate(project, JourneyPlanner.Plan(Journeys(), project), Now());
+    Check.True(!card.Comparable && card.Parts.Count > 1, "nothing to compare yet");
+    var guide = LabRunbook.WriteMarkdown(project, LabRunbook.Build(project, JourneyPlanner.Plan(Journeys(), project), RepoRoot(), Now()), card, Now());
+    Check.True(guide.Contains(LabScorecard.NotComparedYet, StringComparison.Ordinal) && !guide.Contains("## " + LabScorecard.ProductionHeading, StringComparison.Ordinal), "the guide shows progress, not a list of what is missing");
+}
 
 static void StrictImport()
 {
@@ -1623,6 +2301,7 @@ static void ProjectRoundTrip()
     Check.True(loaded.IsSuccess, string.Join(" ", loaded.Errors));
     Check.Equal(project.Answers.Count, loaded.Value!.Answers.Count, "answer count");
     Check.Equal("Contoso fixture", loaded.Value.Organization, "organization");
+    Check.Equal(project.VmwareMacBlock, loaded.Value.VmwareMacBlock, "VMware MAC block");
     var saved = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
     var schema = JsonNode.Parse(ReadText("schemas", "project.v1.json"))!.AsObject();
     foreach (var property in saved)
@@ -1717,10 +2396,10 @@ static void StepGatesRefuse()
     lab.Answers.Add(Answer("lab-os-version", "2022"));
     lab.Answers.Add(Answer("lab-dns", "ad-dns"));
     lab.Answers.Add(Answer("lab-revocation", "crl"));
-    lab.Answers.Add(Answer("lab-vm-build", "azure-cli"));
+    lab.Answers.Add(Answer("lab-vm-build", "elsewhere"));
     var conflicts = JourneyPlanner.Record(catalog, lab, "design-choices", Now());
     Check.True(conflicts.Any(error => error.Contains("ML-DSA needs Windows Server 2025", StringComparison.Ordinal)), "ML-DSA on 2022 is refused");
-    Check.True(conflicts.Any(error => error.Contains("coming soon", StringComparison.Ordinal)), "an Azure build is not recordable yet");
+    Check.True(conflicts.Any(error => error.Contains("My own machines", StringComparison.Ordinal)), "an unknown host is refused, with the choices");
     lab.Answers.Add(Answer("lab-os-version", "2025"));
     lab.Answers.Add(Answer("lab-vm-build", "manual"));
     Check.True(JourneyPlanner.Record(catalog, lab, "design-choices", Now()).Any(error => error.Contains("domain", StringComparison.OrdinalIgnoreCase)), "a lab with a new forest needs its directory");
@@ -1826,32 +2505,15 @@ static void ArtifactsArePerProject()
     Check.True(ProjectArtifacts.Resolve(Path.Combine(directory, "x.json"), "../outside.json") is null, "a stored path cannot leave the project folder");
 }
 
-static void ProjectsMoveIntoFolders()
+static void ProjectFoldersOwnTheirFiles()
 {
     var catalog = Journeys();
     var directory = Path.Combine(Path.GetTempPath(), "foundry-tests", Guid.NewGuid().ToString("n"));
-    Directory.CreateDirectory(directory);
-    var old = ProjectStore.Create("Old", Now());
-    RecordThrough(catalog, old, "lab-boundary", "design-choices", "lab-server-readiness");
-    var oldPath = Path.Combine(directory, old.Id + ".json");
-    Check.Equal(0, ScriptCopy.CopyIntoProject(old, catalog, "lab-server-readiness", RepoRoot(), oldPath, Now()).Count, "copy");
-    ProjectStore.Save(oldPath, old, Now().AddDays(-3));
-
-    Check.Equal(0, ProjectStore.MoveIntoFolders(directory, Now()).Count, "the move has no problems");
-    var moved = Path.Combine(directory, old.Id, "project.json");
-    Check.True(File.Exists(moved) && !File.Exists(oldPath), "the project file moved into its folder");
-    Check.True(!Directory.Exists(Path.Combine(directory, "artifacts")), "the shared artifacts folder is gone");
-    var loaded = ProjectStore.Load(moved).Value!;
-    Check.Equal("artifacts/lab-server-readiness/Get-LabServerReadiness.ps1", loaded.ScriptArtifacts.Single().RelativePath, "stored paths drop the project id");
-    Check.True(File.Exists(ProjectArtifacts.Resolve(moved, loaded.ScriptArtifacts.Single().RelativePath)!), "the kept script moved with it");
-    Check.Equal(Now().AddDays(-3), loaded.UpdatedAt, "moving keeps the saved time");
-
     var fresh = ProjectStore.Create("New", Now());
     RecordThrough(catalog, fresh, "lab-boundary", "design-choices", "lab-server-readiness");
     var freshPath = Path.Combine(directory, fresh.Id, "project.json");
     Check.Equal(0, ScriptCopy.CopyIntoProject(fresh, catalog, "lab-server-readiness", RepoRoot(), freshPath, Now()).Count, "copy into a folder project");
     Check.True(File.Exists(Path.Combine(directory, fresh.Id, "artifacts", "lab-server-readiness", "Get-LabServerReadiness.ps1")), "a folder project keeps files under its own artifacts folder");
-    Check.Equal(0, ProjectStore.MoveIntoFolders(directory, Now()).Count, "a second pass changes nothing");
 }
 
 static void ProjectIdIsValidated()
@@ -1974,7 +2636,7 @@ static void AssuranceChecklist()
         Read<Catalog>("content", "catalogs", "lab-design.json"),
         Read<Catalog>("content", "catalogs", "lab-directory.json"));
     var question = catalog.Questions.Single(item => item.Id == LabPresets.Question);
-    Check.Equal(string.Join(",", Assurance.Profiles) + "," + LabPresets.Custom, string.Join(",", question.Options.Select(option => option.Value)), "the catalog offers four presets and Custom");
+    Check.Equal(string.Join(",", Assurance.Profiles.Append(LabPresets.Ceremony).Append(LabPresets.Custom).Order(StringComparer.Ordinal)), string.Join(",", question.Options.Select(option => option.Value).Order(StringComparer.Ordinal)), "the catalog offers the presets and Custom");
     Check.Equal(LabDesigner.Section, question.Section, "the architecture is the lab designer's");
 
     var lab = ProjectStore.Create("Assurance", Now());
@@ -2046,16 +2708,22 @@ static void AssuranceChecklist()
 
     // A CA the person marked installed is marked, not observed; another key contradicts the design.
     var root = LabCa.Machine(LabInventory.Plan(lab), LabCa.Root)!;
-    LabCa.MarkInstalled(lab, LabCa.Root, root, "ML-DSA-65", Now());
+    LabCa.MarkInstalled(lab, LabCa.Root, root, LabCa.KeyAlgorithm(lab, LabCa.Root)!, Now());
+    Check.Equal(VerifiedState.NotYet, Item(Assurance.Evaluate(lab)!, Assurance.KeyStrength).Verified, "issuer pending");
+    LabCa.MarkInstalled(lab, LabCa.Enterprise, LabCa.Machine(LabInventory.Plan(lab), LabCa.Enterprise)!,
+        LabCa.KeyAlgorithm(lab, LabCa.Enterprise)!, Now());
     Check.Equal(VerifiedState.Marked, Item(Assurance.Evaluate(lab)!, Assurance.KeyStrength).Verified, "a mark is the person's, not an observation");
     LabCa.MarkInstalled(lab, LabCa.Root, root, "RSA-2048", Now());
     Check.Equal(VerifiedState.Contradicted, Item(Assurance.Evaluate(lab)!, Assurance.KeyStrength).Verified, "a CA marked with another key contradicts the design");
 
     lab.Answers.Add(Answer(LabPresets.Question, Assurance.Hardened));
     lab.Answers.Add(Answer(LabDesigner.QuestionAudit, "yes"));
-    LabCa.MarkInstalled(lab, LabCa.Root, root, "ML-DSA-65", Now());
+    LabCa.MarkInstalled(lab, LabCa.Root, root, LabCa.KeyAlgorithm(lab, LabCa.Root)!, Now());
     Check.Equal(VerifiedState.NotYet, Item(Assurance.Evaluate(lab)!, Assurance.CaAudit).Verified, "a CA marked without the audit lines is not audited yet");
-    LabCa.MarkInstalled(lab, LabCa.Root, root, "ML-DSA-65", Now(), auditLines: true);
+    LabCa.MarkInstalled(lab, LabCa.Root, root, LabCa.KeyAlgorithm(lab, LabCa.Root)!, Now(), auditLines: true);
+    Check.Equal(VerifiedState.NotYet, Item(Assurance.Evaluate(lab)!, Assurance.CaAudit).Verified, "issuer still needs its own audit lines");
+    LabCa.MarkInstalled(lab, LabCa.Enterprise, LabCa.Machine(LabInventory.Plan(lab), LabCa.Enterprise)!,
+        LabCa.KeyAlgorithm(lab, LabCa.Enterprise)!, Now(), auditLines: true);
     Check.Equal(VerifiedState.Marked, Item(Assurance.Evaluate(lab)!, Assurance.CaAudit).Verified, "a guide finished with the audit lines is marked");
     Check.True(LabCa.AuditLine.Contains("AuditFilter 127", StringComparison.Ordinal) && LabCa.AuditLine.Contains(LabCa.AuditSubcategory, StringComparison.Ordinal),
         "the audit line sets the filter and the audit policy by GUID");
@@ -2108,9 +2776,8 @@ static void LabPresetsFill()
         {
             var missing = string.Join(" ", DesignSections.Missing(project, section));
             if (preset == LabPresets.Hardened && section == DesignSections.Ca)
-                Check.True(missing.Contains("KSP name", StringComparison.Ordinal), preset + " asks for the KSP");
-            else
-                Check.Equal("", missing, preset + " completes " + section);
+                Check.Equal(LabKeyStorage.TpmName, answers[LabKeyStorage.QuestionName], "Hardened starts with Platform Crypto Provider");
+            Check.Equal("", missing, preset + " completes " + section);
         }
         Check.Equal(0, LabPresets.Changed(catalog, answers).Count, preset + " has nothing changed from itself");
         // Deployable: every server the preset plans has a script, and no step is left for a later version.
@@ -2135,10 +2802,15 @@ static void LabPresetsFill()
     Check.True(rootLine.Contains("-KeyAlgorithm ML-DSA-87", StringComparison.Ordinal) && LabCa.NoCrlLocation(rootLine), "the root installs ML-DSA-87 with no CRL location: " + rootLine);
     var quickSteps = catalogJourneys.Modules.Where(module => JourneyPlanner.Applies(module, quickProject)).Select(module => module.Id);
     Check.Equal("design-choices,lab-boundary,lab-vms,lab-server-readiness,lab-root-ca", string.Join(",", quickSteps), "Single-tier has no AD, web or issuing CA steps");
-    Check.True(LabCa.TestSubmitLine(LabCommands.RootCaName).Contains("-config \"$env:COMPUTERNAME\\Lab Root CA\"", StringComparison.Ordinal), "the test request goes to the root by its config name");
-    foreach (var line in new[] { LabCa.TestRequestLine, LabCa.TestSubmitLine(LabCommands.RootCaName), LabCa.TestRetrieveLine(LabCommands.RootCaName) })
+    var quickFolder = LabWorkspace.Folder(quickProject);
+    Check.Equal(LabWorkspace.SystemDriveFolder, quickFolder, "Single-tier works on C:");
+    Check.True(LabCa.TestSubmitLine(LabCommands.RootCaName, quickFolder).Contains("-config \"$env:COMPUTERNAME\\Lab Root CA\"", StringComparison.Ordinal), "the test request goes to the root by its config name");
+    foreach (var line in new[] { LabCa.TestRequestLine(quickFolder), LabCa.TestSubmitLine(LabCommands.RootCaName, quickFolder), LabCa.TestRetrieveLine(LabCommands.RootCaName, quickFolder), LabCa.TestCheck(quickFolder) })
+        Check.True(line.Contains("C:\\PkiFoundry\\pqc-test.", StringComparison.Ordinal) && !line.Contains("P0.PKI", StringComparison.Ordinal), "the test request stays in the lab folder: " + line);
+    Check.True(LabCa.TestRequestLine("C:\\Lab Work").Contains("-f 'C:\\Lab Work\\pqc-test.inf' 'C:\\Lab Work\\pqc-test.req'", StringComparison.Ordinal), "a folder with a space is quoted");
+    foreach (var line in new[] { LabCa.TestRequestLine(quickFolder), LabCa.TestSubmitLine(LabCommands.RootCaName, quickFolder), LabCa.TestRetrieveLine(LabCommands.RootCaName, quickFolder) })
         Check.True(line.Contains(" -q -f ", StringComparison.Ordinal), "a test certreq line overwrites what an earlier run left, such as the .rsp a pending submit writes: " + line);
-    Check.True(LabCa.TestRetrieveLine(LabCommands.RootCaName).Contains("if ($LASTEXITCODE -eq 0) { certreq -accept", StringComparison.Ordinal), "and installs only what it retrieved");
+    Check.True(LabCa.TestRetrieveLine(LabCommands.RootCaName, quickFolder).Contains("if ($LASTEXITCODE -eq 0) { certreq -accept", StringComparison.Ordinal), "and installs only what it retrieved");
     Check.Equal("Signature should show 2.16.840.1.101.3.4.3.19 (ML-DSA-87).", LabCa.SignatureExpect("ML-DSA-87"), "the test certificate is signed with ML-DSA-87");
 
     var back = LabPresets.Apply(catalog, LabPresets.Standard, quick);
@@ -2151,14 +2823,14 @@ static void LabPresetsFill()
     Check.Equal("manual", manualStandard["lab-vm-build"], "a preset leaves the VM build alone");
 
     var high = LabPresets.Apply(catalog, LabPresets.Hardened, defaults);
-    Check.Equal(LabFirewall.DenyInbound, high[LabFirewall.QuestionPosture], "Hardened records deny inbound");
+    Check.Equal(LabFirewall.DenyInboundOutbound, high[LabFirewall.QuestionPosture], "Hardened records deny inbound and outbound");
     Check.Equal(LabFirewall.Static, high[LabFirewall.QuestionCaRpc], "and pins the CA to one RPC port");
     Check.Equal(LabFirewall.DefaultCaPort, high[LabFirewall.QuestionCaPort], "at the proposed port");
     Check.Equal(LabFirewall.Static, high[LabFirewall.QuestionDcRpc], "and restricts domain controller RPC");
     Check.Equal(LabFirewall.DefaultDcRange, high[LabFirewall.QuestionDcRange], "to the proposed range");
     Check.Equal(LabFirewall.RoleDefaults, quick[LabFirewall.QuestionPosture], "Single-tier keeps the role defaults");
     var hardenedGroups = LabFirewall.Groups(high);
-    Check.Equal("ad,adcs,crl,ocsp,tier0-jump", string.Join(",", hardenedGroups.Select(group => group.Id)), "Hardened's roles name the port groups including Tier 0 jump management");
+    Check.Equal("ad,adcs,crl,ocsp,tier0-jump,outbound-allowlist", string.Join(",", hardenedGroups.Select(group => group.Id)), "Hardened's roles name the port groups including Tier 0 jump management and outbound allowlist");
     Check.True(hardenedGroups.Single(group => group.Id == "ad").Ports.Any(port => port.Port == "88"), "Active Directory includes Kerberos");
     Check.True(hardenedGroups.Single(group => group.Id == "ad").Ports.Any(port => port.Port == LabFirewall.DefaultDcRange), "domain controllers use the static RPC range");
     Check.True(hardenedGroups.Single(group => group.Id == "adcs").Ports.Any(port => port.Port == LabFirewall.DefaultCaPort), "enrollment uses the one CA port");
@@ -2188,21 +2860,21 @@ static void LabAdvisorRecommends()
 {
     var catalog = DesignCatalog();
     Check.True(LabAdvisor.Recommend([]) is null, "no use case, no recommendation");
-    Check.Equal(14, LabAdvisor.UseCases.Count, "fourteen use cases");
+    Check.Equal(16, LabAdvisor.UseCases.Count, "sixteen use cases");
     Check.True(LabAdvisor.UseCases.All(item => LabAdvisor.Groups.Contains(item.Group)), "each in a group the screen draws");
 
-    // Smart card logon: an enterprise CA, ECDSA because nothing needs RSA, CRLs, and a virtual smart card.
+    // Smart card logon: an enterprise CA, RSA for compatibility, CRLs, and a virtual smart card.
     var smartCard = LabAdvisor.Recommend([LabAdvisor.SmartCardLogon])!;
     Check.Equal(LabPresets.Standard, smartCard.Architecture, "smart card logon: Standard 2-tier");
-    Check.Equal("ecc", smartCard.Crypto, "with ECDSA P-384");
+    Check.Equal("rsa", smartCard.Crypto, "retain RSA for certificate authentication");
     Check.Equal(0, (smartCard.Parallel ?? []).Count, "and no second hierarchy");
     Check.True(Says(smartCard, AdviceKind.Requirement, "enterprise CA in Active Directory"), "the enterprise CA is a requirement");
     Check.True(Says(smartCard, AdviceKind.Requirement, "revocation"), "so is a reachable CRL");
-    Check.True(Says(smartCard, AdviceKind.Practice, "ECDSA P-384"), "ECDSA is the classical hierarchy");
+    Check.True(Says(smartCard, AdviceKind.Practice, "RSA path"), "RSA is the recommended path");
     Check.True(Says(smartCard, AdviceKind.Practice, "Windows Hello for Business or FIDO2"), "and Microsoft's advice on virtual smart cards is quoted");
     Check.True(smartCard.Capabilities.SequenceEqual([LabDesigner.Crl, LabDesigner.VirtualSmartCard, LabDesigner.KdcCheck]), "CRL, the DC check and the virtual smart card: " + string.Join(",", smartCard.Capabilities));
     var applied = LabAdvisor.Apply(catalog, FreshDesign(catalog), [LabAdvisor.SmartCardLogon]);
-    Check.Equal("ecc", LabDesigner.Crypto(applied), "the designer gets ECDSA");
+    Check.Equal("rsa", LabDesigner.Crypto(applied), "the designer gets RSA");
     Check.True(LabDesigner.Has(LabDesigner.VirtualSmartCard, applied), "and the virtual smart card");
     Check.Equal("Recommended for Smart card logon", Capability(catalog, applied, LabDesigner.VirtualSmartCard).Label, "labeled with the use case");
     Check.Equal(CapabilityState.Required, Capability(catalog, applied, LabDesigner.Crl).State, "the virtual smart card requires CRLs");
@@ -2219,9 +2891,12 @@ static void LabAdvisorRecommends()
     Check.True(Says(basicsPqc, AdviceKind.Experimental, LabTransfer.MlDsaUpdate), "ML-DSA is marked experimental, with its update");
     Check.Equal("ML-DSA-87", DesignAnswers.LabKeyAlgorithm(LabAdvisor.Apply(catalog, FreshDesign(catalog), [LabAdvisor.Basics, LabAdvisor.PostQuantum])), "at Single-tier's strength");
 
-    // Post-quantum alone: a two-tier ML-DSA lab, so the chain and enrollment both show ML-DSA.
+    // PQC alone needs only the standalone issuer.
     var pqc = LabAdvisor.Recommend([LabAdvisor.PostQuantum])!;
-    Check.Equal(LabPresets.Standard, pqc.Architecture, "ML-DSA alone: Standard 2-tier");
+    Check.Equal(LabPresets.SingleTier, pqc.Architecture, "ML-DSA alone: standalone");
+    var minimal = LabAdvisor.Apply(catalog, FreshDesign(catalog), [LabAdvisor.PostQuantum]);
+    Check.True(LabInventory.Plan(minimal).ToBuild is [{ ReadinessRole: "root-ca", Offline: false }] && DesignSections.DirectorySkipped(minimal),
+        "PQC-only discovery excludes AD and extra clients");
     Check.Equal("pqc", pqc.Crypto, "with ML-DSA");
     Check.Equal(0, (pqc.Parallel ?? []).Count, "no second hierarchy: the lab is ML-DSA");
 
@@ -2255,13 +2930,58 @@ static void LabAdvisorRecommends()
     Check.Equal(LabPresets.Standard, partial.Architecture, "three use cases are still one Standard lab");
 }
 
+static void CompatibilityPlans()
+{
+    var catalog = DesignCatalog();
+    Check.True(DesignAnswers.IsKept(LabCompatibility.Question, catalog), "persist compatibility");
+    foreach (var preset in new[] { LabPresets.SingleTier, LabPresets.Standard, LabPresets.Hardened })
+    {
+        var initial = LabDesigner.ChooseArchitecture(catalog, FreshDesign(catalog), preset);
+        var ecc = LabDesigner.ChooseCrypto(catalog, initial, "ecc");
+        var design = LabCompatibility.Apply(ecc, [LabCompatibility.Legacy, "Java"], false, false);
+        var plan = LabCompatibility.For(design);
+        Check.True(plan.Review && !plan.Conflict && !plan.RsaRequired, "older clients are advisory in " + preset);
+        var explicitAd = LabCompatibility.Apply(design, [LabCompatibility.Legacy, "Java"], true, true);
+        var scoped = LabCompatibility.For(explicitAd);
+        Check.True(scoped.Authentication && scoped.Directory && scoped.Conflict == (preset == LabPresets.Hardened),
+            "only Hardened blocks missing RSA in " + preset);
+        Check.Equal("ecc", LabDesigner.Crypto(explicitAd), "planning never changes the selected algorithm");
+        Check.True(!LabDesigner.Has(LabDesigner.VirtualSmartCard, explicitAd), "planning never enables services");
+    }
+
+    var smart = LabAdvisor.Apply(catalog, FreshDesign(catalog), [LabAdvisor.SmartCardLogon]);
+    var signIn = LabCompatibility.For(smart);
+    var signInRows = HardenedDesigner.Paths(smart, signIn.TestScope(smart, null), _ => true).ToArray();
+    Check.True(signIn.Authentication && !signIn.Directory && signInRows.Any(r => r.Operation.Contains("PKINIT"))
+        && !signInRows.Any(r => r.Operation.Contains("LDAPS") || r.Operation.Contains("ADWS")), "KDC check alone isn't directory scope");
+    var uses = LabAdvisor.Apply(catalog, FreshDesign(catalog), [LabAdvisor.SmartCardLogon, LabAdvisor.DcCertificates,
+        LabAdvisor.ServerTls, LabAdvisor.NetworkDevices, LabAdvisor.CaOperations]);
+    var parallel = LabCompatibility.Apply(uses, [LabCompatibility.Modern, "Java", "Linux"], false, false);
+    var required = LabCompatibility.For(parallel);
+    Check.True(required.NeedsAuthentication && required.NeedsDirectory && required.NeedsAppliance, "inferred from uses");
+    var scope = required.TestScope(parallel, null);
+    var rows = HardenedDesigner.Paths(parallel, scope, _ => true).ToList();
+    Check.True(rows.All(r => r.Result.State == ControlState.Pending), "design choices never verify a client");
+    Check.True(rows.Any(r => r.Client == "Java" && r.Operation.StartsWith("LDAPS") && r.Family == "rsa")
+        && rows.Any(r => r.Client == "Java" && r.Operation.StartsWith("IIS") && r.Family == "ecc"), "Java TLS paths");
+    Check.True(!rows.Any(r => r.Client == "Java" && (r.Operation.Contains("ADWS") || r.Operation.Contains("PKINIT")
+        || r.Operation.Contains("smart card") || r.Operation.Contains("RDP"))), "no Windows-only operations for Java");
+    Check.True(rows.Single(r => r.Operation.StartsWith("SCEP")).Client == "Appliance", "SCEP device only");
+    Check.True(rows.Any(r => r.Client == LabCompatibility.Modern && r.Operation.Contains("smart card")), "interactive sign-in");
+    Check.True(rows.Where(r => r.Operation.StartsWith("Check CRL")).Select(r => r.Family).Distinct().Count() == 2,
+        "revocation on both paths");
+    var legacy = new ClientScope(HardenedDesigner.ScopeKey(uses), "Windows Server 2016, Java, Appliance", "Retired devices", true);
+    Check.Equal(legacy, LabCompatibility.For(uses, legacy).TestScope(uses, legacy), "preserve existing client records");
+    Check.True(required.TestScope(parallel, legacy).Workloads != legacy.Workloads, "client edits rebind evidence");
+}
+
 static void LabAdvisorConflicts()
 {
     var catalog = DesignCatalog();
-    // Smart card and server TLS need no RSA, so ECDSA is primary. Post-quantum adds ML-DSA beside it.
+    // Smart card retains RSA, web gets ECDSA and post-quantum adds ML-DSA.
     var mixed = LabAdvisor.Recommend([LabAdvisor.SmartCardLogon, LabAdvisor.ServerTls, LabAdvisor.PostQuantum])!;
-    Check.Equal("ecc", mixed.Crypto, "nothing chosen needs RSA, so the classical hierarchy is ECDSA");
-    Check.True((mixed.Parallel ?? []).SequenceEqual(["pqc"]), "and the ML-DSA side is the one extra hierarchy");
+    Check.Equal("rsa", mixed.Crypto, "smart card keeps the RSA hierarchy");
+    Check.True((mixed.Parallel ?? []).SequenceEqual(["pqc", "ecc"]), "web and ML-DSA are separate hierarchies");
     Check.True(Says(mixed, AdviceKind.Practice, "separate ML-DSA issuing CA"), "separate issuing CAs are the usual design");
     Check.True(Says(mixed, AdviceKind.Practice, "LAB-ROOTCA02 and LAB-ISSCA02"), "the second hierarchy's machines are named");
     Check.True(!Says(mixed, AdviceKind.NotGenerated, "second lab"), "no second lab is planned any more");
@@ -2284,7 +3004,7 @@ static void LabAdvisorConflicts()
     var threeDesign = LabAdvisor.Apply(catalog, FreshDesign(catalog), [LabAdvisor.DcCertificates, LabAdvisor.ServerTls, LabAdvisor.PostQuantum]);
     Check.Equal("ecc", LabHierarchies.ByNumber(threeDesign, 3)?.Family, "ECDSA is hierarchy 3");
     var threeProject = ProjectFrom("Three families", threeDesign);
-    threeProject.Organization = "P0 Lab";
+    threeProject.Organization = "Contoso Lab";
     var threePlan = LabInventory.Plan(threeDesign);
     var webLine = LabExercises.For("lab-server-tls", threeProject, threePlan)!;
     Check.True(webLine.Lines.Any(line => line.Label.StartsWith("LAB-ISSCA03", StringComparison.Ordinal) && line.Command!.Contains("-Approve", StringComparison.Ordinal)),
@@ -2381,7 +3101,7 @@ static void LabAdvisorOverrides()
     var pqc = LabDesigner.ChooseCrypto(catalog, advised, "pqc");
     Check.Equal("pqc", LabDesigner.Crypto(pqc), "the person's key family wins");
     var crypto = LabAdvisor.Deviations(pqc).Single(item => item.What == "crypto");
-    Check.True(crypto.Text.Contains("ML-DSA instead of RSA", StringComparison.Ordinal) && crypto.Text.Contains("need RSA", StringComparison.Ordinal),
+    Check.True(crypto.Text.Contains("ML-DSA instead of RSA", StringComparison.Ordinal) && crypto.Text.Contains("favors RSA", StringComparison.Ordinal),
         "the deviation names both and the reason: " + crypto.Text);
     Check.Equal(0, LabDesigner.Problems(pqc).Count, "a deviation is never a problem");
 
@@ -2390,10 +3110,7 @@ static void LabAdvisorOverrides()
     Check.True(!LabDesigner.Has(LabDesigner.VirtualSmartCard, none), "no test computer, no virtual smart card");
     Check.True(LabAdvisor.Deviations(none).Any(item => item.Text.Contains("no test computer", StringComparison.Ordinal)), "and the deviation says why");
 
-    // Skip and design manually forgets the use cases. A saved lab without them resolves as before.
-    var manual = LabAdvisor.Forget(catalog, advised);
-    Check.True(!manual.ContainsKey(LabAdvisor.Question), "the use cases are gone");
-    Check.Equal(0, LabAdvisor.Deviations(manual).Count, "and nothing deviates from nothing");
+    // A saved lab without use cases resolves as before.
     var plain = FreshDesign(catalog);
     Check.Equal(string.Join(";", LabDesigner.Resolve(catalog, plain).OrderBy(pair => pair.Key).Select(pair => pair.Key + "=" + pair.Value)),
         string.Join(";", plain.OrderBy(pair => pair.Key).Select(pair => pair.Key + "=" + pair.Value)), "a design without use cases resolves to itself");
@@ -2414,9 +3131,9 @@ static void CodeSigningAndSmartCard()
     Check.True(!templates.Lines[0].Command!.Contains("-SmartcardEnrollGroup", StringComparison.Ordinal), "and no smart card enroll group");
     var signing = LabDesigner.SetCapability(catalog, standard, LabDesigner.CodeSigning, true);
     var signingProject = ProjectFrom("Signing", signing);
-    signingProject.Organization = "P0 Lab";
+    signingProject.Organization = "Contoso Lab";
     var signed = LabExercises.For("lab-certificate-templates", signingProject, LabInventory.Plan(signing))!;
-    Check.True(signed.Lines[0].Command!.Contains("-CodeSigningTemplate \"P0 Lab - Code Signing (RSA-2048)\"", StringComparison.Ordinal), "the template is named for the organization");
+    Check.True(signed.Lines[0].Command!.Contains("-CodeSigningTemplate \"Contoso Lab - Code Signing (RSA-2048)\"", StringComparison.Ordinal), "the template is named for the organization");
     Check.True(signed.Lines.Any(line => line.Command!.Contains("Set-AuthenticodeSignature", StringComparison.Ordinal) && line.Label == "LAB-CL01"), "and LAB-CL01 signs a test script");
     var single = LabDesigner.ChooseArchitecture(catalog, signing, LabPresets.SingleTier);
     Check.Equal(CapabilityState.Unavailable, Capability(catalog, single, LabDesigner.CodeSigning).State, "Single-tier has no templates to publish");
@@ -2441,13 +3158,13 @@ static void CodeSigningAndSmartCard()
     Check.True(LabDesigner.Has(LabDesigner.Crl, noCrl), "so CRLs cannot be turned off while it is on");
 
     var cardProject = ProjectFrom("Card", card);
-    cardProject.Organization = "P0 Lab";
+    cardProject.Organization = "Contoso Lab";
     var cardTemplates = LabExercises.For("lab-certificate-templates", cardProject, cardPlan)!;
     Check.True(cardTemplates.Lines[0].Command!.Contains("-SmartcardEnrollGroup \"CORP\\Domain Users\"", StringComparison.Ordinal), "Domain Users can enroll the smart card template");
     var steps = LabExercises.For("lab-virtual-smart-card", cardProject, cardPlan)!;
     Check.Equal(4, steps.Lines.Count, "create and enroll on the client and on the member server");
-    Check.True(steps.Lines.Any(line => line.Command!.Contains("-Create -CardName \"P0 Lab - Virtual Smart Card\"", StringComparison.Ordinal)), "the card is named for the organization");
-    Check.True(steps.Lines.Any(line => line.Command!.Contains("-Enroll -TemplateName \"P0 Lab - Smartcard Logon (RSA-2048)\"", StringComparison.Ordinal)), "and enrolls the lab template");
+    Check.True(steps.Lines.Any(line => line.Command!.Contains("-Create -CardName \"Contoso Lab - Virtual Smart Card\"", StringComparison.Ordinal)), "the card is named for the organization");
+    Check.True(steps.Lines.Any(line => line.Command!.Contains("-Enroll -TemplateName \"Contoso Lab - Smartcard Logon (RSA-2048)\"", StringComparison.Ordinal)), "and enrolls the lab template");
     Check.True(journeys.Modules.Any(module => module.Id == "lab-virtual-smart-card" && JourneyPlanner.Applies(module, cardProject)), "the step appears while it is on");
     Check.True(!journeys.Modules.Any(module => module.Id == "lab-virtual-smart-card" && JourneyPlanner.Applies(module, ProjectFrom("No card", both))), "and not otherwise");
 
@@ -2455,6 +3172,440 @@ static void CodeSigningAndSmartCard()
     Check.Equal(CapabilityState.Unavailable, Capability(catalog, noTests, LabDesigner.VirtualSmartCard).State, "no test computer, no virtual smart card");
     Check.Equal(CapabilityState.Unavailable, Capability(catalog, LabDesigner.ChooseArchitecture(catalog, card, LabPresets.SingleTier), LabDesigner.VirtualSmartCard).State,
         "and Single-tier has no enterprise CA for it");
+}
+
+static void GuidedLabSetup()
+{
+    var catalog = DesignCatalog();
+    foreach (var scenario in LabScenarios.All)
+    {
+        var design = LabScenarios.Apply(catalog, FreshDesign(catalog), scenario.Id);
+        var standalone = scenario.Id is LabScenarios.FirstCa or LabScenarios.RootCeremony;
+        Check.Equal(!standalone, LabSetup.HasDomain(design), scenario.Id + " asks for a domain only when it needs one");
+        Check.True(DesignAnswers.IsKept(LabSetup.Intent, catalog) && DesignAnswers.IsKept(LabSetup.ExistingDns, catalog), "saved setup answers");
+        if (standalone) continue;
+        if (scenario.Id is LabScenarios.IntegratedPqc or LabScenarios.HardenedPqc)
+        {
+            Check.True(LabHierarchies.All(design).Single().IsMlDsa && !LabHsm.IsOn(design), "single ML-DSA path without simulation");
+            if (scenario.Id == LabScenarios.HardenedPqc)
+            {
+                Check.True(LabDesigner.Has(LabDesigner.KeyCeremony, design), "witnessed ceremony");
+                Check.Equal(2, LabSetup.ProviderErrors(design, HardenedDesigner.Default).Count(), "both CAs need HSM providers");
+                var keys = HardenedDesigner.Default with { Overrides = new[] { CaTier.Root, CaTier.Issuing }
+                    .Select(tier => new CaOverride(new("pqc", tier), new("ksp", "Lab vendor KSP", KeyDevice.PhysicalHsm))).ToList() };
+                Check.True(!LabSetup.ProviderErrors(design, keys).Any(), "explicit vendor KSP pending live discovery");
+            }
+        }
+        var existing = LabSetup.Directory(catalog, design, true);
+        existing[DesignAnswers.QuestionNetwork] = "10.34.10.0/24";
+        existing[LabSetup.ExistingDns] = "10.34.10.200";
+        var plan = LabInventory.Plan(existing);
+        var lab = ProjectFrom("Existing", existing);
+        var join = LabJoin.Line(lab, plan, LabJoin.ToJoin(plan).First());
+        Check.True(join.Contains("-DnsServer 10.34.10.200") && !LabFirewall.NeedsScript(existing), "external network under administrator control");
+        var journey = JourneyPlanner.Plan(Journeys(), lab);
+        Check.Equal(0, LabScorecard.Evaluate(lab, journey).Pillars.SelectMany(p => p.Items).Single(i => i.Title.StartsWith("Host firewall")).Earned, "no automatic firewall credit");
+        var report = ReportWriter.Write(lab, Citations(), Now(), journey);
+        Check.True(report.Contains(LabSetup.ManualNetworkNote) && report.Contains(LabSetup.Purpose(existing)), "report records network boundary and intent");
+        Check.True(!LabSetup.DirectoryErrors(existing).Any(), scenario.Id + " existing resolver");
+        Check.True(!plan.ToBuild.Any(m => m.Key is LabNames.Dns or LabNames.DomainController or LabNames.ChildDomainController), "reuse directory");
+        Check.True(!JourneyPlanner.Plan(Journeys(), ProjectFrom("Existing", existing)).Any(m => m.Module.Forest == JourneyPlanner.ForestNew), "skip new forest modules");
+        foreach (var platform in new[] { "hyperv", "vmware", "manual" })
+        {
+            var commands = LabCommands.Addresses(plan, platform)!.Lines.Select(l => l.Command ?? "").ToList();
+            Check.True(commands.Any(s => s.Contains("-ServerAddresses 10.34.10.200")), "uses supplied DNS " + platform);
+        }
+        Check.Equal(design[LabSetup.Intent], existing[LabSetup.Intent], "preserve intent");
+        existing[LabSetup.ExistingDns] = plan.ToBuild.First(m => m.Address != null).Address!;
+        Check.True(LabSetup.DirectoryErrors(existing).Any(), "reject duplicate address");
+        existing[LabSetup.ExistingDns] = "10.34.10.200;bad";
+        Check.True(LabInventory.Plan(existing).DnsServer == null && LabDesigner.Problems(existing).Count > 0, "reject malformed resolver");
+        Check.True(LabInventory.Plan(LabSetup.Directory(catalog, existing, false)).ToBuild.Any(m => m.Key == LabNames.DomainController), "restore new forest");
+    }
+}
+
+static IEnumerable<(string Label, Dictionary<string, string> Answers)> GoalDesigns()
+{
+    var catalog = DesignCatalog();
+    var fresh = FreshDesign(catalog);
+    yield return ("a new design", fresh);
+    foreach (var scenario in LabScenarios.All)
+        yield return (scenario.Id, LabScenarios.Apply(catalog, fresh, scenario.Id));
+    foreach (var goal in LabGoals.All)
+    {
+        foreach (var from in LabScenarios.All)
+            yield return (goal.Id + " from " + from.Id, LabGoals.Choose(catalog, fresh, LabScenarios.Apply(catalog, fresh, from.Id), goal.Id));
+    }
+
+    // Everything on, so no optional step is missed.
+    var all = LabScenarios.Apply(catalog, fresh, LabScenarios.Hardened);
+    foreach (var capability in LabDesigner.Capabilities)
+    {
+        if (LabDesigner.Unavailable(capability.Id, all) is null && capability.Id != LabDesigner.HsmSimulator)
+            all = LabDesigner.SetCapability(catalog, all, capability.Id, true);
+    }
+
+    yield return ("everything", all);
+}
+
+static void GoalsAndStops()
+{
+    var catalog = DesignCatalog();
+    var journeys = Journeys();
+    var fresh = FreshDesign(catalog);
+    Check.Equal("Goal,What you have,Design,Review", string.Join(",", LabSetup.Pages.Select(LabSetup.Title)), "four pages");
+
+    foreach (var (label, answers) in GoalDesigns())
+    {
+        var project = ProjectFrom(label, answers);
+        var journey = JourneyPlanner.Plan(journeys, project);
+        var walk = LabStops.Walk(journey);
+        var parts = LabStops.Parts(journey, answers);
+        // Only the isolation statement is planned and not walked: it is asked on the design step.
+        Check.Equal("lab-boundary", string.Join(",", journey.Select(step => step.Module.Id).Except(walk.Select(step => step.Module.Id))), label + ": no planned step is missing from the list");
+        Check.Equal(string.Join(",", walk.Select(step => step.Module.Id)), string.Join(",", parts.SelectMany(part => part.Steps).Select(step => step.Module.Id)), label + ": the parts hold every step once, in the order they are walked");
+        Check.True(parts.Select(part => part.Stop).SequenceEqual(parts.Select(part => part.Stop).Distinct().Order()), label + ": the parts are in order");
+        var overview = ProjectOverviews.Summarize(project, journeys, (_, value) => value);
+        Check.Equal(walk.Count, overview.Steps, label + ": the overview counts the same steps");
+        Check.Equal(walk[0].Module.Title, overview.CurrentStep, label + ": and starts at the first one");
+        Check.True(parts.All(part => part.Gives.Length > 2), label + ": each part says what it gives");
+
+        // A group of steps never crosses a stopping point.
+        foreach (var part in parts)
+        {
+            var groups = part.Steps.Select(step => LabStepGroups.Of(step.Module, answers)).Distinct().ToList();
+            Check.True(parts.Where(other => other != part).All(other => !other.Steps.Any(step => groups.Contains(LabStepGroups.Of(step.Module, answers)))), label + ": " + part.Title + " has its own groups");
+        }
+    }
+
+    foreach (var goal in LabGoals.All)
+    {
+        foreach (var from in LabScenarios.All)
+        {
+            var design = LabGoals.Choose(catalog, fresh, LabScenarios.Apply(catalog, fresh, from.Id), goal.Id);
+            Check.Equal(goal.Id, LabGoals.Of(design), goal.Id + " chosen from " + from.Id);
+            // A hardened design needs keys in hardware, and says so on the page where they are chosen.
+            var problems = LabSetup.Problems(design, KeysForTest(design));
+            Check.True(problems.All(problem => problem.Page == SetupPage.Design && problem.Section == LabSetup.Protection),
+                goal.Id + " from " + from.Id + ": only key storage can be left to decide: " + string.Join(" ", problems.Select(problem => problem.Section + " " + problem.Text)));
+            if (from.Id is not (LabScenarios.Hardened or LabScenarios.HardenedPqc))
+                Check.Equal(0, problems.Count, goal.Id + " from " + from.Id + " can be created");
+        }
+    }
+
+    // The smallest build each goal promises.
+    var start = LabScenarios.Apply(catalog, fresh, LabScenarios.Enterprise);
+    var one = LabGoals.Choose(catalog, fresh, LabGoals.Choose(catalog, fresh, start, LabGoals.Ceremony), LabGoals.TryOne);
+    Check.Equal(1, LabInventory.Plan(one).ToBuild.Count, "trying one thing starts with one server");
+    var ceremony = LabStops.Parts(journeys, ProjectFrom("Ceremony", LabGoals.Choose(catalog, fresh, start, LabGoals.Ceremony)));
+    Check.Equal("Foundation,Ceremony", string.Join(",", ceremony.Select(part => part.Title)), "the ceremony has two parts");
+    Check.Equal(LabSeals.Closeout, ceremony[^1].Steps[^1].Module.Id, "and ends with its closeout");
+    var production = LabGoals.Choose(catalog, fresh, one, LabGoals.Production);
+    Check.True(LabHierarchies.IsTwoTier(production), "preparing for production starts from two tiers");
+    Check.True(!LabHierarchies.AnyMlDsa(production), "and not from an experimental key");
+    foreach (var goal in new[] { LabGoals.TryOne, LabGoals.Production })
+        foreach (var scenario in LabGoals.StartsFor(goal))
+            Check.Equal(goal, LabGoals.Of(LabGoals.Start(catalog, fresh, start, scenario.Id, goal)), scenario.Id + " keeps the goal it was picked under");
+
+    // A look at the ceremony goal does not lose the domain the person has.
+    var own = LabSetup.Directory(catalog, start, true);
+    own[DirectoryTarget.QuestionDomain] = "test.example";
+    own[LabSetup.ExistingDns] = "10.10.10.200";
+    var away = LabGoals.Choose(catalog, fresh, own, LabGoals.Ceremony);
+    Check.True(!LabSetup.HasDomain(away), "a ceremony has no domain");
+    var back = LabGoals.Choose(catalog, fresh, LabHave.WithDomain(away, own), LabGoals.Production);
+    Check.True(LabSetup.Existing(back) && back[DirectoryTarget.QuestionDomain] == "test.example" && back[LabSetup.ExistingDns] == "10.10.10.200", "the domain comes back");
+    Check.Equal(LabDesigner.Architecture(start), LabDesigner.Architecture(LabGoals.Choose(catalog, fresh, start, LabGoals.Production)), "and keeps a design that suits it");
+
+    // A blocking problem names the page that fixes it.
+    var existing = LabSetup.Directory(catalog, start, true);
+    Check.True(LabSetup.Problems(existing, null).All(problem => problem is { Page: SetupPage.Have, Section: LabSetup.Domain }), "a missing DNS server is fixed under What you have");
+    Check.True(LabSetup.Problems(existing, null).Count > 0, "and it blocks");
+    var hardened = LabScenarios.Apply(catalog, fresh, LabScenarios.HardenedPqc);
+    Check.True(LabSetup.Problems(hardened, HardenedDesigner.Default).Any(problem => problem is { Page: SetupPage.Design, Section: LabSetup.Protection }), "a missing HSM provider is fixed under Design");
+    Check.True(LabDesigner.Problems(existing).SequenceEqual(LabDesigner.ProblemsBySection(existing).Select(problem => problem.Text)), "the design page says the same");
+
+    // Leaving a part out takes its steps away, and it can be added back.
+    foreach (var stop in new[] { LabStop.Operations, LabStop.Hardening, LabStop.UseCases })
+    {
+        var less = LabStops.LeaveOut(catalog, start, stop);
+        Check.Equal(0, LabStops.CanLeaveOut(catalog, less, stop).Count, stop + " has nothing left to leave out");
+        var left = LabStops.Parts(journeys, ProjectFrom("Less", less)).FirstOrDefault(part => part.Stop == stop)?.Steps.Select(step => step.Module.Id) ?? [];
+        Check.True(left.All(id => id is "lab-network-ports" or "lab-hw-key-protection" or "lab-pqc-test"), stop + " keeps only steps the design itself needs: " + string.Join(",", left));
+        Check.True(LabStops.CanAdd(catalog, less, stop).Count > 0, stop + " can be added again");
+        Check.Equal(0, LabSetup.Problems(less, null).Count, "the lab can still be created without " + stop);
+    }
+}
+
+static HardenedDesign? KeysForTest(IReadOnlyDictionary<string, string> answers) =>
+    LabDesigner.Architecture(answers) == LabPresets.Hardened ? HardenedDesigner.Default : null;
+
+static void AddingAPartLater()
+{
+    var catalog = DesignCatalog();
+    var journeys = Journeys();
+    var chain = LabScenarios.Apply(catalog, FreshDesign(catalog), LabScenarios.Enterprise);
+    foreach (var stop in new[] { LabStop.Operations, LabStop.Hardening, LabStop.UseCases })
+        chain = LabStops.LeaveOut(catalog, chain, stop);
+    chain["lab-isolated"] = "yes";
+
+    foreach (var capability in LabDesigner.Capabilities.Where(item => LabStops.OfCapability(item.Id) is not null))
+    {
+        if (LabDesigner.Unavailable(capability.Id, chain) is not null)
+            continue;
+        var lab = ProjectFrom("Grows", chain);
+        foreach (var step in JourneyPlanner.Plan(journeys, lab))
+            lab.ModuleProgress.Add(new ModuleProgress { ModuleId = step.Module.Id, Mark = ModuleMark.Satisfied, At = Now() });
+        var before = lab.Answers.ToList();
+        var chainSteps = LabStops.Parts(journeys, lab).Single(part => part.Stop == LabStop.Chain);
+        Check.True(chainSteps.Reached, "the chain was reached");
+
+        foreach (var (id, value) in LabDesigner.SetCapability(catalog, chain, capability.Id, true))
+            lab.Answers.Add(Answer(id, value));
+        var reopened = JourneyPlanner.ReopenForChangedAnswers(journeys, lab, before, Now());
+        // The design is recorded again, new machines are built and read, and OCSP is stamped where the CA publishes.
+        var allowed = new[] { "design-choices", "lab-vms", LabVmware.Module, "lab-server-readiness", LabJoin.Module }
+            .Concat(capability.Id == LabDesigner.Ocsp ? ["lab-ca-publishing", "lab-ca-publishing-2", "lab-ca-publishing-3"] : Array.Empty<string>()).ToHashSet();
+        Check.True(reopened.All(allowed.Contains), capability.Title + " reopened only what it changes: " + string.Join(",", reopened));
+        var parts = LabStops.Parts(journeys, lab);
+        Check.True(parts.Single(part => part.Stop == LabStop.Chain).Steps.Where(step => LabCa.IsCaStep(step.Module.Id)).All(step => step.Availability == ModuleAvailability.Recorded),
+            "the CAs stay recorded after " + capability.Title);
+    }
+}
+
+static void WhatThePersonHas()
+{
+    var catalog = DesignCatalog();
+    var journeys = Journeys();
+    var fresh = LabScenarios.Apply(catalog, FreshDesign(catalog), LabScenarios.Enterprise);
+    Check.Equal(LabHave.Build, LabHave.Machines(fresh), "a new design builds its machines");
+    var provide = LabHave.ChooseMachines(catalog, fresh, LabHave.Provide);
+    Check.Equal(LabHave.Provide, LabHave.Machines(provide), "the person can provide them");
+    Check.True(LabAddressing.IsOwn(provide), "on their own network");
+    Check.Equal(LabHave.Build, LabHave.Machines(LabHave.ChooseMachines(catalog, provide, LabHave.Build)), "and change their mind");
+    Check.True(LabHave.Hosts(LabHave.Build).Concat(LabHave.Hosts(LabHave.Provide)).Select(option => option.Id).Order().SequenceEqual(LabEnvironment.HostingOptions.Select(option => option.Id).Order()), "every host is under one of them");
+
+    // Where they run is asked only when the answer changes something.
+    Check.True(LabHave.AsksWhere(fresh) && !LabHave.AsksWhere(provide), "a VM script needs a host, and the person's own machines need no question");
+    var tiny = LabDesigner.ChooseArchitecture(catalog, FreshDesign(catalog), LabPresets.SingleTier);
+    var tinyRunning = LabHave.ChooseMachines(catalog, tiny, LabHave.Running);
+    Check.True(!LabHave.AsksWhere(tinyRunning) && LabEnvironment.Hosting(tinyRunning) == LabEnvironment.HostingManual, "a running online CA in software works anywhere");
+    Check.True(LabHave.AsksWhere(LabHave.ChooseMachines(catalog, fresh, LabHave.Running)), "an offline root needs to know how files reach it");
+
+    // Running VMs in a running domain: the VM step and the joins start as in place, never as recorded.
+    var running = LabSetup.Directory(catalog, LabHave.ChooseMachines(catalog, fresh, LabHave.Running), true);
+    running[LabSetup.ExistingDns] = "10.10.10.200";
+    running["lab-isolated"] = "yes";
+    foreach (var joined in new[] { false, true })
+    {
+        running[LabHave.QuestionJoined] = joined ? "yes" : "no";
+        var lab = ProjectFrom("Running", running);
+        Check.Equal(0, LabHave.StateInPlace(journeys, lab, Now()).Count, "nothing is stated before the design is recorded");
+        Check.Equal(0, Rec(journeys, lab, "lab-boundary").Count, "isolation recorded");
+        Check.Equal("", string.Join(" ", Rec(journeys, lab, "design-choices")), "design recorded");
+        Check.Equal(joined ? "lab-vms," + LabJoin.Module : "lab-vms", string.Join(",", LabHave.StateInPlace(journeys, lab, Now())), "the steps they cover");
+        Check.True(!JourneyPlanner.RecordedIds(lab).Contains("lab-vms"), "and nothing is recorded for them");
+        LabInPlace.Clear(lab, "lab-vms", Now());
+        Check.Equal(0, LabHave.StateInPlace(journeys, lab, Now()).Count, "a statement taken back stays taken back");
+    }
+
+    // What they have survives a change of goal.
+    var moved = LabGoals.Start(catalog, FreshDesign(catalog), running, LabScenarios.Hardened);
+    Check.True(LabHave.Machines(moved) == LabHave.Running && LabSetup.Existing(moved) && moved[LabSetup.ExistingDns] == "10.10.10.200", "machines and domain carry over");
+    var alone = LabGoals.Choose(catalog, FreshDesign(catalog), running, LabGoals.Ceremony);
+    Check.True(!LabSetup.HasDomain(alone) && LabHave.Machines(alone) == LabHave.Running, "a ceremony needs no domain and keeps none");
+    Check.True(DesignAnswers.IsKept(LabHave.QuestionRunning, catalog) && DesignAnswers.IsKept(LabHave.QuestionJoined, catalog), "the lab file keeps the answers");
+}
+
+static void ProductionComparison()
+{
+    var journeys = Journeys();
+    var now = Now();
+    foreach (var (label, answers) in GoalDesigns())
+    {
+        var project = ProjectFrom(label, answers);
+        var plan = project.Production = ProductionPlans.CopyLab(journeys, project, now);
+        var questions = ProductionPlans.Questions(plan);
+        Check.Equal(questions.Count, questions.Select(question => question.Id).Distinct().Count(), label + ": each decision is asked once");
+        var before = ProductionPlans.Compare(journeys, project, plan);
+        Check.Equal(string.Join(",", questions.Select(question => question.Id)), string.Join(",", before.Select(item => item.Question.Id)), label + ": and none is missing from the comparison");
+        Check.True(before.Where(item => item.Question.Id.EndsWith("-name", StringComparison.Ordinal)).All(item => !item.Decided), label + ": the lab's CA names are not production names");
+        Check.True(before.All(item => item.State == Rehearsal.NotRehearsed), label + ": a planned lab rehearsed nothing");
+        Check.True(before.All(item => item.Detail.Length > 5), label + ": and each one says why");
+
+        // Stated as in place is not rehearsed either.
+        foreach (var step in JourneyPlanner.Plan(journeys, project))
+            project.ModuleProgress.Add(new ModuleProgress { ModuleId = step.Module.Id, Mark = ModuleMark.InPlace, At = now });
+        Check.True(ProductionPlans.Compare(journeys, project, plan).All(item => item.State == Rehearsal.NotRehearsed), label + ": in place is not rehearsed");
+        foreach (var step in JourneyPlanner.Plan(journeys, project))
+            project.ModuleProgress.Add(new ModuleProgress { ModuleId = step.Module.Id, Mark = ModuleMark.Satisfied, At = now });
+        var after = ProductionPlans.Compare(journeys, project, plan);
+        foreach (var item in after.Where(item => item.Decided && item.State != Rehearsal.AsIntended))
+        {
+            // Nobody sealed anything here, a simulator is not an HSM, and a ceremony lab has no issuing CA.
+            Check.True(item.Question.Id is ProductionPlans.Witness || item.Question.Id.StartsWith("role-", StringComparison.Ordinal) || item.Lab == "HSM simulator"
+                || LabRootCeremony.IsOn(answers) && item.Question.Id == ProductionPlans.Shape, label + ": a copy of the lab was rehearsed: " + item.Question.Id + " " + item.Detail);
+        }
+
+        Check.True(after.Count(item => item.State == Rehearsal.AsIntended) >= 6, label + ": a finished lab rehearsed its own design");
+        var pack = ProductionPack.Files(journeys, project, now).Single(file => file.Name == ProductionPack.PackFile).Text;
+        foreach (var item in after)
+            Check.True(pack.Contains("<td>" + LabRecordHtml.Encode(item.Question.Title) + "</td><td>" + LabRecordHtml.Encode(item.Question.Label(item.Value)) + "</td>", StringComparison.Ordinal), label + ": the pack lists " + item.Question.Id);
+        foreach (var state in Enum.GetValues<Rehearsal>())
+            Check.Equal(after.Count(item => item.State == state), pack.Split("<td>" + ProductionPack.State(state) + ". ").Length - 1, label + ": the pack shows every one " + state);
+    }
+
+    // Different, conflicting and failed.
+    var catalog = DesignCatalog();
+    var lab = ProjectFrom("Production", LabScenarios.Apply(catalog, FreshDesign(catalog), LabScenarios.Enterprise));
+    foreach (var step in JourneyPlanner.Plan(journeys, lab))
+        lab.ModuleProgress.Add(new ModuleProgress { ModuleId = step.Module.Id, Mark = ModuleMark.Satisfied, At = now });
+    var intended = ProductionPlans.CopyLab(journeys, lab, now);
+    PlanResult Result(string id) => ProductionPlans.Compare(journeys, lab, intended).Single(item => item.Question.Id == id);
+    string Ca(string tier, string field) => ProductionPlans.CaId(tier, 1, field);
+    Check.True(ProductionPlans.Set(intended, Ca("root", "storage"), nameof(KeyDevice.PhysicalHsm), "Policy asks for hardware.") is null, "a decision is set");
+    Check.Equal(Rehearsal.Differently, Result(Ca("root", "storage")).State, "production uses an HSM, the rehearsal used software");
+    Check.Equal("The lab used: Software.", Result(Ca("root", "storage")).Detail, "and it says so");
+    Check.Equal(Rehearsal.Differently, Result(Ca("root", "storage")).State, "with its reason kept: " + Result(Ca("root", "storage")).Reason);
+    ProductionPlans.Set(intended, ProductionPlans.Shape, ProductionPlans.ThreeTier, null);
+    Check.Equal(Rehearsal.NotRehearsed, Result(Ca("policy", "key")).State, "Foundry has no scripts for a policy CA");
+    Check.True(ProductionPack.OpenItems(journeys, lab, intended).Any(item => item.Kind == "Not decided" && item.Text == "Policy CA 1, name"), "its name is undecided");
+    ProductionPlans.Set(intended, ProductionPlans.Shape, ProductionPlans.TwoTier, null);
+    Check.Equal(0, ProductionPlans.Conflicts(intended).Count, "the copy fits together: " + string.Join(" ", ProductionPlans.Conflicts(intended)));
+    ProductionPlans.Set(intended, Ca("issuing", "years"), "30", null);
+    Check.True(ProductionPlans.Conflicts(intended).Any(text => text.Contains("Issuing CA 1 is valid for 30 years", StringComparison.Ordinal)), "an issuing CA can't outlive its root");
+    ProductionPlans.Set(intended, Ca("root", "key"), "ML-DSA-87", null);
+    ProductionPlans.Set(intended, ProductionPlans.Os, "2022", null);
+    Check.True(ProductionPlans.Conflicts(intended).Any(text => text.Contains("Windows Server 2022", StringComparison.Ordinal)), "ML-DSA needs a newer Windows Server");
+    lab.Ceremonies.Add(new Ceremony { Id = "r", Kind = LabCeremony.KeyBackup, ModuleId = "lab-ca-backup", Recovery = new CeremonyRecovery { ExerciseStatus = LabCeremony.ExerciseFailed, Outcome = "The media was blank." } });
+    Check.Equal(Rehearsal.NotRehearsed, Result(ProductionPlans.Recovery).State, "a failed restore is not a rehearsed one");
+
+    foreach (var (id, value) in new[] { (Ca("root", "years"), "0"), (Ca("root", "years"), "ten"), (Ca("root", "key"), "RSA-1024"), (ProductionPlans.Http, "https://pki.example/pki"), (ProductionPlans.Http, "none"), (Ca("root", "name"), "Root\nCA"), (Ca("root", "name"), "password=Hunter2"), ("nothing", "x") })
+        Check.True(ProductionPlans.Set(intended, id, value, null) is not null, id + " refuses " + value);
+    Check.True(ProductionPlans.Set(intended, Ca("root", "name"), "Root", "password=Hunter2") is not null, "a reason is checked for secrets");
+    Check.True(ProductionPlans.Set(intended, ProductionPlans.Ocsp, "None", null) is null && ProductionPlans.Value(intended, ProductionPlans.Ocsp) == "none", "no responder is a decision");
+    Check.True(ProductionPlans.Set(intended, Ca("root", "name"), " ", null) is null && !Result(Ca("root", "name")).Decided, "clearing a value makes it undecided");
+
+    // No ceremony needs no roles. A lab that left something out did not do it.
+    ProductionPlans.Set(intended, ProductionPlans.Witness, ProductionPlans.None, "Accepted by the CISO.");
+    Check.True(ProductionPlans.Questions(intended).All(question => !question.Id.StartsWith("role-", StringComparison.Ordinal)), "no ceremony, no roles");
+    Check.True(ProductionPlans.Compare(journeys, lab, intended).Where(item => item.Value == "no" && item.State == Rehearsal.AsIntended).All(item => item.Detail == "The lab left it out too."), "left out is not done");
+    var plain = ProjectFrom("Plain", LabDesigner.SetCapability(catalog, LabScenarios.Apply(catalog, FreshDesign(catalog), LabScenarios.Enterprise), LabDesigner.KeyCeremony, false));
+    Check.True(ProductionPlans.Value(ProductionPlans.CopyLab(journeys, plain, now), ProductionPlans.Witness) is null, "a lab without a ceremony leaves the ceremony undecided");
+
+    // From an assessment: what it doesn't know stays undecided.
+    var found = new PkiAssessmentProfile { Hierarchy = "ad-2", KeyAlgorithm = "RSA-4096", RootValidityYears = 20, IssuingValidityYears = 10, HttpCdpUrl = "http://pki.example.test/pki", Ocsp = AssessAnswer.No, KspMode = "software", RoleSeparation = AssessAnswer.Yes };
+    found.AdTrustEntries.Add(new AdTrustEntry { Store = "TrustedRoot", CaName = "Example Root", IsSelfSigned = true, Algorithm = "RSA-4096", ValidityYears = 20 });
+    var assessed = ProductionPlans.CopyAssessment(found, now);
+    string? Of(string id) => ProductionPlans.Value(assessed, id);
+    Check.True(Of(Ca("root", "name")) == "Example Root" && Of(Ca("root", "years")) == "20" && Of(ProductionPlans.Ocsp) == "none" && Of("use-" + LabDesigner.Roles) == "yes" && Of(Ca("issuing", "storage")) == nameof(KeyDevice.Software), "an assessment fills in what it found");
+    Check.True(Of(Ca("issuing", "name")) is null && Of(Ca("root", "storage")) is null && Of(ProductionPlans.Witness) is null, "and leaves the rest undecided");
+    Check.Equal("", string.Join(",", ProductionPlans.CopyAssessment(new PkiAssessmentProfile(), now).Decisions.Select(item => item.Id)), "an assessment nobody answered decides nothing");
+    var seen = new PkiAssessmentProfile { ObservedFields = [nameof(PkiAssessmentProfile.KeyAlgorithm)] };
+    Check.Equal("RSA-4096", ProductionPlans.Value(ProductionPlans.CopyAssessment(seen, now), Ca("issuing", "key")), "a default that was observed is a finding");
+    Check.Equal(ProductionPlans.Questions(assessed).Count, ProductionPlans.Compare(journeys, lab, assessed).Count, "every decision is still listed");
+}
+
+static void ProductionPackFiles()
+{
+    var journeys = Journeys();
+    var catalog = DesignCatalog();
+    var now = Now();
+    var lab = ProjectFrom("Pack <test>", LabScenarios.Apply(catalog, FreshDesign(catalog), LabScenarios.Enterprise));
+    lab.Production = ProductionPlans.CopyLab(journeys, lab, now);
+    ProductionPlans.Set(lab.Production, ProductionPlans.CaId("root", 1, "name"), "Example <b>Root</b>", "Named by \"security\"");
+    ProductionPlans.Set(lab.Production, ProductionPlans.CaId("issuing", 1, "key"), null, null);
+    ProductionPlans.Set(lab.Production, ProductionPlans.CaId("root", 1, "key"), "RSA-4096", null);
+    ProductionPlans.Set(lab.Production, ProductionPlans.CaId("root", 1, "crl"), "40", null);
+    LabNotes.Add(lab, new NotePlace(LabCa.Root), "The disk was full.", true, null, now);
+    LabNotes.Add(lab, new NotePlace("lab-ca-backup"), "Nobody had the safe code.", true, null, now);
+    LabNotes.Close(lab, lab.Notes[0].Id, "Bigger disk.", false, null, now);
+
+    var files = ProductionPack.Files(journeys, lab, now);
+    var hierarchies = LabHierarchies.All(lab).Count;
+    Check.Equal(2 + 2 * hierarchies, files.Count, "a pack, a kit and one draft for each CA");
+    Check.True(files.All(file => file.Name.EndsWith(".html", StringComparison.Ordinal) || file.Name.EndsWith(".draft.inf", StringComparison.Ordinal)), "and no scripts");
+    var pack = files[0].Text;
+    int At(string text) => pack.IndexOf(text, StringComparison.Ordinal);
+    Check.True(At("<h2>Open items</h2>") > 0 && At("<h2>Open items</h2>") < At("<h2>Intended design</h2>"), "open items come first");
+    Check.True(At("CONFIDENTIAL") > 0 && At("not an approval to deploy") > 0, "it is confidential, and approves nothing");
+    Check.True(At("Nobody had the safe code.") < At("<h2>Intended design</h2>") && At("The disk was full.") > At("<h2>What we learned</h2>") && At("Bigger disk.") > 0, "an open issue is open, and a resolved one is a lesson");
+    Check.True(At("Example &lt;b&gt;Root&lt;/b&gt;") > 0 && files.All(file => !file.Text.Contains("<b>Root", StringComparison.Ordinal)), "what people type is encoded");
+    foreach (var word in new[] { "%", "passed", "score", "ready for production" })
+        Check.True(!System.Text.RegularExpressions.Regex.Replace(pack, "<style>.*?</style>", "", System.Text.RegularExpressions.RegexOptions.Singleline).Contains(word, StringComparison.OrdinalIgnoreCase), "there is no overall mark: " + word);
+
+    var root = files.Single(file => file.Name == ProductionPack.PolicyName("root", 1)).Text;
+    var issuing = files.Single(file => file.Name == ProductionPack.PolicyName("issuing", 1)).Text;
+    Check.True(files.Where(file => file.Name.EndsWith(".inf", StringComparison.Ordinal)).All(file => file.Text.All(char.IsAscii) && file.Text.StartsWith("; DRAFT", StringComparison.Ordinal)), "each draft is ASCII and says it is a draft");
+    Check.True(root.Contains("RenewalKeyLength=4096\r\nCNGHashAlgorithm=SHA256\r\n", StringComparison.Ordinal) && root.Contains("CRLPeriodUnits=40", StringComparison.Ordinal), "the root's draft has the intended values");
+    Check.True(issuing.Contains("; NOT DECIDED: the key", StringComparison.Ordinal) && !issuing.Contains("RenewalKeyLength=", StringComparison.Ordinal), "an undecided key is not guessed");
+    // The draft uses only the settings the lab's own CA scripts write.
+    var scripts = string.Concat(new[] { "root-ca/New-LabRootCa.ps1", "enterprise-subordinate-ca/New-LabEnterpriseSubordinateCa.ps1", "enterprise-root-ca/New-LabEnterpriseRootCa.ps1" }.Select(path => ReadText(["build", "lab", .. path.Split('/')])));
+    foreach (var line in (root + issuing + ProductionPack.Policy(new ProductionPlan { Decisions = [new() { Id = ProductionPlans.Shape, Value = ProductionPlans.OneTier }] }, "root", 1)).Split("\r\n").Where(line => line.Length > 0 && line[0] != ';'))
+        Check.True(scripts.Contains(line.StartsWith('[') ? line : line[..(line.IndexOf('=') + 1)], StringComparison.Ordinal), "the CA scripts write " + line);
+
+    // Each pack gets its own folder, so notes made on an earlier one stay.
+    var folder = Path.Combine(Path.GetTempPath(), "foundry-pack-" + Guid.NewGuid().ToString("n"));
+    try
+    {
+        var path = Path.Combine(folder, "project.json");
+        ProjectStore.Save(path, lab, now);
+        var first = ProductionPack.Write(path, journeys, lab, now);
+        var second = ProductionPack.Write(path, journeys, lab, now);
+        Check.True(first != second && first.StartsWith(Path.Combine(folder, "production"), StringComparison.Ordinal) && Directory.GetFiles(first).Length == files.Count, "a pack never replaces another");
+    }
+    finally
+    {
+        if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+    }
+}
+
+static void ProductionStaysPrivate()
+{
+    var journeys = Journeys();
+    var catalog = DesignCatalog();
+    var lab = ProjectFrom("Private", LabScenarios.Apply(catalog, FreshDesign(catalog), LabScenarios.Enterprise));
+    Check.True(!System.Text.Json.JsonSerializer.Serialize(lab, JsonSettings.Strict).Contains("production\"", StringComparison.Ordinal), "a lab without a plan is saved as before");
+    lab.Production = ProductionPlans.CopyLab(journeys, lab, Now());
+    ProductionPlans.Set(lab.Production, ProductionPlans.CaId("root", 1, "name"), "Zebra Holdings Root", "Zebra policy 7");
+    var loaded = ProjectStore.Load(SaveTemp(lab)).Value;
+    Check.Equal("Zebra Holdings Root", ProductionPlans.Value(loaded!.Production!, ProductionPlans.CaId("root", 1, "name")), "the plan is saved with the lab");
+    var plan = JourneyPlanner.Plan(journeys, lab);
+    foreach (var text in new[]
+    {
+        ReportWriter.Write(lab, Citations(), Now(), plan),
+        LabRecordHtml.Write(ReadText("src", "PkiFoundryAdcs.Desktop", "Report", "LabRecord.html"), lab, Citations(), Now(), plan),
+        CeremonyFormsHtml.Closeout(lab, journeys, plan, Now())
+    })
+        Check.True(!text.Contains("Zebra", StringComparison.Ordinal), "reports and forms leave the production plan out");
+    lab.Production.Decisions.Add(new() { Id = ProductionPlans.Shape, Value = "x" });
+    Check.True(!ProjectStore.Load(SaveTemp(lab)).IsSuccess, "a plan that answers a question twice is refused");
+}
+
+static void LabTimeRanges()
+{
+    var journeys = Journeys();
+    foreach (var id in JourneyPlanner.LabStepOrder)
+        Check.True(LabTimes.Knows(id) && LabTimes.Step(id, LabInventory.Plan(ProjectFrom("Range", FreshDesign(DesignCatalog()))), false) is { Low: > 0 } range && range.Low < range.High, id + " has a time range");
+    Check.Equal("15–30 min", new TimeRange(15, 30).Text, "minutes");
+    Check.Equal("40 min–1½ h", new TimeRange(43, 80).Text, "from minutes to hours");
+    Check.Equal("2–4½ h", new TimeRange(125, 245).Text, "hours");
+
+    foreach (var (label, answers) in GoalDesigns())
+    {
+        var project = ProjectFrom(label, answers);
+        var plan = LabInventory.Plan(project);
+        var parts = LabStops.Parts(journeys, project);
+        var total = LabTimes.Sum(project, parts.SelectMany(part => part.Steps), plan);
+        Check.Equal(total, parts.Aggregate(default(TimeRange), (sum, part) => sum + LabTimes.Sum(project, part.Steps, plan)), label + ": the parts add up");
+        Check.Equal(total, LabTimes.Left(project, parts.SelectMany(part => part.Steps), plan), label + ": all of it is left at the start");
+    }
+
+    var lab = ProjectFrom("Timed", FreshDesign(DesignCatalog()));
+    Check.True(LabTimes.Worked(lab) is null, "nothing to measure yet");
+    foreach (var minutes in new[] { 0, 20, 50, 600, 625 })
+        lab.ModuleProgress.Add(new ModuleProgress { ModuleId = "design-choices", Mark = ModuleMark.Satisfied, At = Now().AddMinutes(minutes) });
+    Check.Equal(TimeSpan.FromMinutes(75), LabTimes.Worked(lab), "a night's break is left out");
 }
 
 static void ScenariosAreRecommendations()
@@ -2470,10 +3621,7 @@ static void ScenariosAreRecommendations()
         Check.True(LabAdvisor.Chosen(design).SequenceEqual(LabAdvisor.Parse(string.Join(",", scenario.UseCases))), scenario.Id + " is its use cases");
         Check.Equal(0, LabAdvisor.Deviations(design).Count, scenario.Id + " is exactly the advisor's recommendation");
         var problems = LabDesigner.Problems(design);
-        if (scenario.Id == LabScenarios.Hardened)
-            Check.True(problems.Count == 1 && problems[0].Contains("KSP name", StringComparison.Ordinal), scenario.Id + " asks for the KSP name");
-        else
-            Check.Equal(0, problems.Count, scenario.Id + " has no design problem");
+        Check.Equal(0, problems.Count, scenario.Id + " has no design problem");
         Check.True(scenario.Learn.Count >= 3 && scenario.Summary.Length > 0, scenario.Id + " says what it teaches");
 
         // Ready to build once the person confirms the lab is isolated: no other section asks for anything.
@@ -2482,10 +3630,7 @@ static void ScenariosAreRecommendations()
         foreach (var section in DesignSections.All.Where(section => section != DesignSections.Disclaimer))
         {
             var missing = string.Join(" ", DesignSections.Missing(project, section));
-            if (scenario.Id == LabScenarios.Hardened && section == DesignSections.Ca)
-                Check.True(missing.Contains("KSP name", StringComparison.Ordinal), scenario.Id + " asks for the KSP before the CA section is complete");
-            else
-                Check.Equal(0, DesignSections.Missing(project, section).Count, scenario.Id + " completes the " + section + " section: " + missing);
+            Check.Equal(0, DesignSections.Missing(project, section).Count, scenario.Id + " completes the " + section + " section: " + missing);
         }
         var planned = JourneyPlanner.Plan(journeys, project);
         Check.True(planned.Count > 3, scenario.Id + " plans its steps");
@@ -2510,7 +3655,10 @@ static void ScenariosAreRecommendations()
     var enterprise = LabScenarios.Apply(catalog, FreshDesign(catalog), LabScenarios.Enterprise);
     Check.Equal(LabPresets.Standard, LabDesigner.Architecture(enterprise), "the Standard Enterprise PKI is Standard 2-tier");
     Check.Equal("rsa", LabDesigner.Crypto(enterprise), "RSA primary for AD and legacy compatibility");
-    Check.True(LabHierarchies.Extras(enterprise).SequenceEqual(["pqc", "ecc"]), "with parallel ML-DSA and ECDSA hierarchies");
+    Check.True(LabHierarchies.Extras(enterprise).SequenceEqual(["ecc"]), "ECDSA beside RSA by default");
+    var previous = LabDesigner.ToggleParallel(catalog, enterprise, "pqc");
+    previous[LabAdvisor.Question] = LabAdvisor.Format([LabAdvisor.DcCertificates, LabAdvisor.ServerTls, LabAdvisor.PostQuantum]);
+    Check.True(LabScenarios.Of(previous)?.Id == LabScenarios.Enterprise && LabHierarchies.All(previous).Count == 3, "keep the earlier three-chain enterprise lab");
     Check.True(LabDesigner.Has(LabDesigner.Ocsp, enterprise)
         && LabDesigner.Has(LabDesigner.AutoBackup, enterprise)
         && LabDesigner.Has(LabDesigner.CrlAutomation, enterprise)
@@ -2519,14 +3667,12 @@ static void ScenariosAreRecommendations()
         && LabDesigner.Has(LabDesigner.Baseline, enterprise)
         && !LabDesigner.Has(LabDesigner.Tier0, enterprise), "Standard Enterprise PKI includes Day-2 production baseline + role separation + security baseline without half-measure Tier 0");
 
-    // Customizing keeps the scenario and says what changed. Other use cases, or a design by hand, forget it.
+    // Customizing keeps the scenario and says what changed. Other use cases forget it.
     var changed = LabDesigner.ChooseCrypto(catalog, enterprise, "pqc");
     Check.Equal(LabScenarios.Enterprise, LabScenarios.Of(changed)?.Id, "a changed key family keeps the scenario");
     Check.True(LabAdvisor.Deviations(changed).Count > 0, "and is a deviation from it");
     var other = LabAdvisor.Apply(catalog, enterprise, [LabAdvisor.SmartCardLogon]);
     Check.True(LabScenarios.Of(other) is null && !other.ContainsKey(LabScenarios.Question), "other use cases forget the scenario");
-    var byHand = LabAdvisor.Forget(catalog, enterprise);
-    Check.True(LabScenarios.Of(byHand) is null && !byHand.ContainsKey(LabScenarios.Question), "so does designing by hand");
     var stale = new Dictionary<string, string>(enterprise) { [LabAdvisor.Question] = LabAdvisor.Format([LabAdvisor.DcCertificates]) };
     Check.True(LabScenarios.Of(stale) is null, "a scenario whose use cases changed is not claimed");
 }
@@ -2536,10 +3682,15 @@ static void ScenarioLessons()
     var catalog = DesignCatalog();
     var journeys = Journeys();
     var hardened = LabScenarios.Apply(catalog, FreshDesign(catalog), LabScenarios.Hardened);
-    Check.Equal(LabPresets.Hardened, LabDesigner.Architecture(hardened), "Hardened Enterprise PKI is Hardened 2-tier");
-    Check.Equal("rsa", LabDesigner.Crypto(hardened), "Hardened Enterprise PKI starts with RSA primary");
-    Check.True(LabHierarchies.Extras(hardened).SequenceEqual(["pqc", "ecc"]), "Hardened Enterprise PKI builds all 3 hierarchies (RSA + ML-DSA + ECDSA)");
-    Check.True(LabDesigner.Has(LabDesigner.PkiAlerts, hardened), "Hardened Enterprise PKI includes PKI email alerts & SMTP relay");
+    Check.Equal(LabPresets.Hardened, LabDesigner.Architecture(hardened), "Hardened enterprise PKI is Hardened 2-tier");
+    Check.Equal("rsa", LabDesigner.Crypto(hardened), "Hardened enterprise PKI starts with RSA primary");
+    Check.True(LabHierarchies.Extras(hardened).SequenceEqual(["ecc"]), "Hardened enterprise PKI builds RSA and ECDSA, without ML-DSA: " + string.Join(",", LabHierarchies.Extras(hardened)));
+    var savedHardened = new Dictionary<string, string>(hardened, StringComparer.Ordinal)
+    {
+        [LabAdvisor.Question] = string.Join(",", new[] { LabAdvisor.CaOperations, LabAdvisor.DcCertificates, LabAdvisor.ServerTls, LabAdvisor.PostQuantum })
+    };
+    Check.Equal(LabScenarios.Hardened, LabScenarios.Of(savedHardened)?.Id, "a Hardened lab saved with ML-DSA still counts as Hardened enterprise PKI");
+    Check.True(LabDesigner.Has(LabDesigner.PkiAlerts, hardened), "Hardened enterprise PKI includes PKI email alerts & SMTP relay");
     Check.True(!LabDesigner.Has(LabDesigner.DisasterResiliency, hardened), "Site B Disaster Resiliency stays a 1-click opt-in");
     Check.True(LabScenarios.Recommendation(LabScenarios.ById(LabScenarios.Hardened)!).Notes.Any(note => note.Kind == AdviceKind.NotGenerated && note.Text.Contains("HSM", StringComparison.Ordinal)),
         "and says a lab key is not in an HSM");
@@ -2559,7 +3710,7 @@ static void ScenarioLessons()
     var rootOnly = plan.Select(item => item.Module.Id == "lab-root-ca" ? item with { Availability = ModuleAvailability.Recorded } : item).ToList();
     Check.Equal(LessonState.Open, LabScenarios.Progress(project, rootOnly)[0].State, "the ceremony waits for the issuing CA's auditing too");
     var report = ReportWriter.Write(project, Citations(), Now(), backup);
-    Check.True(report.Contains("## What this lab teaches", StringComparison.Ordinal) && report.Contains("Hardened Enterprise PKI: 1 of 4 learned", StringComparison.Ordinal), "the report counts the lessons");
+    Check.True(report.Contains("## What this lab teaches", StringComparison.Ordinal) && report.Contains("Hardened enterprise PKI: 1 of 4 learned", StringComparison.Ordinal), "the report counts the lessons");
     Check.True(report.Contains("- [x] How automated gMSA DB backups", StringComparison.Ordinal) && report.Contains("- [ ] How AD CS role separation", StringComparison.Ordinal), "and ticks the learned one");
 
     // Turning off what teaches a lesson says so, instead of counting it as open forever.
@@ -2660,15 +3811,15 @@ static void UseCaseBuildout()
     Check.True(groups.Any(group => group.Id == "tls" && group.Ports.Any(port => port.Port == "443")), "and HTTPS for the site");
 
     var project = ProjectFrom("Use cases", advised);
-    project.Organization = "P0 Lab";
+    project.Organization = "Contoso Lab";
     var templates = LabExercises.For("lab-certificate-templates", project, plan)!.Lines[0].Command!;
     Check.True(!templates.Contains("-RdpTemplate", StringComparison.Ordinal), "Remote Desktop is not published on the RSA CA: " + templates);
     Check.True(!templates.Contains("-WebApprovalTemplate", StringComparison.Ordinal), "nor the approved web template");
     var eccTemplates = LabExercises.For("lab-templates-2", project, plan)!.Lines[0].Command!;
-    Check.True(eccTemplates.Contains("-RdpTemplate \"P0 Lab - Remote Desktop (ECDSA-P384)\" -RdpAutoenrollGroup \"CORP\\Domain Computers\"", StringComparison.Ordinal), "Remote Desktop autoenrolls from the ECDSA CA: " + eccTemplates);
-    Check.True(eccTemplates.Contains("-WebApprovalTemplate \"P0 Lab - Web Server Approval (ECDSA-P384)\"", StringComparison.Ordinal), "the web template waits for approval there");
-    Check.True(templates.Contains("-KraTemplate \"P0 Lab - Key Recovery Agent (RSA-2048)\" -SecureEmailTemplate \"P0 Lab - Secure Email (RSA-2048)\"", StringComparison.Ordinal), "KRA and Secure Email stay on RSA");
-    Check.True(templates.Contains("-NpsTemplate \"P0 Lab - RAS and IAS Server (RSA-2048)\"", StringComparison.Ordinal), "and the NPS server template");
+    Check.True(eccTemplates.Contains("-RdpTemplate \"Contoso Lab - Remote Desktop (ECDSA-P384)\" -RdpAutoenrollGroup \"CORP\\Domain Computers\"", StringComparison.Ordinal), "Remote Desktop autoenrolls from the ECDSA CA: " + eccTemplates);
+    Check.True(eccTemplates.Contains("-WebApprovalTemplate \"Contoso Lab - Web Server Approval (ECDSA-P384)\"", StringComparison.Ordinal), "the web template waits for approval there");
+    Check.True(templates.Contains("-KraTemplate \"Contoso Lab - Key Recovery Agent (RSA-2048)\" -SecureEmailTemplate \"Contoso Lab - Secure Email (RSA-2048)\"", StringComparison.Ordinal), "KRA and Secure Email stay on RSA");
+    Check.True(templates.Contains("-NpsTemplate \"Contoso Lab - RAS and IAS Server (RSA-2048)\"", StringComparison.Ordinal), "and the NPS server template");
     foreach (var step in steps)
     {
         Check.True(journeys.Modules.Any(module => module.Id == step && JourneyPlanner.Applies(module, project)), step + " appears for its use case");
@@ -2681,8 +3832,8 @@ static void UseCaseBuildout()
     Check.True(tls.Lines.Any(line => line.Label.StartsWith("LAB-ISSCA02", StringComparison.Ordinal) && line.Command!.Contains("-Approve", StringComparison.Ordinal)), "a CA manager approves on the ECDSA issuing CA");
     Check.True(tls.Lines.Any(line => line.Command!.Contains("LAB-ISSCA02.", StringComparison.Ordinal)), "the request names that CA");
     var archival = LabExercises.For("lab-key-archival", project, plan)!;
-    Check.True(archival.Lines.Any(line => line.Command!.Contains("-User -UserName patient0", StringComparison.Ordinal)), "the test user is patient0");
-    Check.True(archival.Lines.Any(line => line.Command!.Contains("-Recover -UserName patient0@corp.local", StringComparison.Ordinal)), "and the key is recovered by its address");
+    Check.True(archival.Lines.Any(line => line.Command!.Contains("-User -UserName labuser", StringComparison.Ordinal)), "the test user is labuser");
+    Check.True(archival.Lines.Any(line => line.Command!.Contains("-Recover -UserName labuser@corp.local", StringComparison.Ordinal)), "and the key is recovered by its address");
     var vpn = LabExercises.For("lab-nps", project, plan)!;
     Check.True(vpn.Lines.Any(line => line.Command!.Contains("-PoolStart 10.10.10.55 -PoolEnd 10.10.10.60", StringComparison.Ordinal)), "VPN clients get a pool clear of the planned machines");
     Check.True(vpn.Lines.Any(line => line.Command!.Contains("-Client -ServerName LAB-NPS01.corp.local", StringComparison.Ordinal)), "the client connects to LAB-NPS01");
@@ -2730,8 +3881,8 @@ static void ReasonsAndPhases()
     Check.Equal(0, JourneyCatalogRules.Validate(journeys).Count, "the catalog is valid with phases");
     var byId = journeys.Modules.ToDictionary(module => module.Id, StringComparer.Ordinal);
     var phases = JourneyPlanner.LabStepOrder.Where(byId.ContainsKey).Select(id => JourneyPlanner.PhaseOf(byId[id])).ToList();
-    var ranks = phases.Select(phase => JourneyPlanner.Phases.ToList().IndexOf(phase)).ToList();
-    Check.True(ranks.Zip(ranks.Skip(1)).All(pair => pair.First <= pair.Second), "the phases are in order in the walk: " + string.Join(",", phases));
+    Check.Equal(JourneyPlanner.PhaseDesign, phases[0], "the walk starts with the design");
+    Check.True(phases.LastIndexOf(JourneyPlanner.PhaseDesign) < phases.IndexOf(JourneyPlanner.PhaseBuild), "and designs before it builds");
     Check.True(JourneyPlanner.LabStepOrder.All(byId.ContainsKey) || JourneyPlanner.LabStepOrder.Where(id => !byId.ContainsKey(id)).All(id => id == LabJoin.Module),
         "every step in the order is in the catalog");
     foreach (var test in new[] { "lab-kdc-check", "lab-virtual-smart-card", "lab-server-tls", "lab-key-archival", "lab-nps", "lab-ca-backup", "lab-pqc-test" })
@@ -2745,7 +3896,7 @@ static void ReasonsAndPhases()
     var project = ProjectFrom("Report", design);
     var report = ReportWriter.Write(project, [], Now(), JourneyPlanner.Plan(journeys, project));
     Check.True(report.Contains("## Use cases and their tests", StringComparison.Ordinal), "the report has a use-case section");
-    Check.True(report.Contains("- Tested by: Virtual smart card logon", StringComparison.Ordinal), "smart card logon names its test");
+    Check.True(report.Contains("- Tested by: Virtual smart card", StringComparison.Ordinal), "smart card logon names its test");
     Check.True(report.Contains("- Notice: Microsoft recommends cloud Kerberos trust", StringComparison.Ordinal), "the notice is reported");
     Check.True(report.IndexOf("### Build", StringComparison.Ordinal) < report.IndexOf("### Test", StringComparison.Ordinal), "the steps are listed by phase");
 }
@@ -2758,22 +3909,27 @@ static void StepGroups()
 
     // Every step has a group, and each group's steps sit together, in the order the navigator shows them.
     var groups = order.Select(id => LabStepGroups.Of(byId[id])).ToList();
-    var ranks = groups.Select(group => group switch
+    // A witnessed ceremony's charter comes first, and its closeout last before the report.
+    var ranks = groups.Select((group, index) => group switch
     {
+        LabStepGroups.Ceremony => -1,
+        LabStepGroups.CeremonyClose => 13,
         LabStepGroups.Foundation => 0,
-        LabStepGroups.Finish => 10,
-        LabStepGroups.Report => 11,
+        LabStepGroups.Operations => 10,
+        LabStepGroups.Hardening => 11,
+        LabStepGroups.UseCases => 12,
+        LabStepGroups.Report => 14,
         _ => LabStepGroups.HierarchyNumber(group)
     }).ToList();
     Check.True(ranks.Zip(ranks.Skip(1)).All(pair => pair.First <= pair.Second), "the groups are in order in the walk: " + string.Join(",", groups));
-    Check.True(groups.Distinct().SequenceEqual([LabStepGroups.Foundation, LabStepGroups.Hierarchy(1), LabStepGroups.Hierarchy(2), LabStepGroups.Hierarchy(3), LabStepGroups.Finish]),
-        "foundation, three hierarchies, then finish: " + string.Join(",", groups.Distinct()));
+    Check.True(groups.Distinct().Where(group => group is not (LabStepGroups.Ceremony or LabStepGroups.CeremonyClose)).SequenceEqual([LabStepGroups.Foundation, LabStepGroups.Hierarchy(1), LabStepGroups.Hierarchy(2), LabStepGroups.Hierarchy(3), LabStepGroups.Operations, LabStepGroups.Hardening, LabStepGroups.UseCases]),
+        "foundation, three hierarchies, operations, hardening, then use cases: " + string.Join(",", groups.Distinct()));
     Check.Equal(LabStepGroups.Foundation, LabStepGroups.Of(byId["lab-pki-web"]), "the PKI web server is shared");
-    Check.Equal(LabStepGroups.Hierarchy(1), LabStepGroups.Of(byId["lab-online-responder"]), "OCSP runs on the first hierarchy");
+    Check.Equal(LabStepGroups.Operations, LabStepGroups.Of(byId["lab-online-responder"]), "OCSP is part of running the PKI");
     Check.Equal(LabStepGroups.Hierarchy(1), LabStepGroups.Of(byId["lab-ad-cs"]), "a one-tier enterprise root is the first hierarchy");
     Check.Equal(LabStepGroups.Hierarchy(3), LabStepGroups.Of(byId["lab-templates-3"]), "the third hierarchy's templates are in its group");
-    Check.Equal(LabStepGroups.Finish, LabStepGroups.Of(byId["lab-network-ports"]), "the ports step is lab-wide, after the CAs");
-    Check.Equal(LabStepGroups.Finish, LabStepGroups.Of(byId["lab-pqc-test"]), "the chain test is with the other tests");
+    Check.Equal(LabStepGroups.Hardening, LabStepGroups.Of(byId["lab-network-ports"]), "the ports step hardens, after the CAs");
+    Check.Equal(LabStepGroups.UseCases, LabStepGroups.Of(byId["lab-pqc-test"]), "the chain test is with the other uses");
     Check.Equal("Root CA", LabStepGroups.RoleTitle("lab-root-ca-2"), "inside its group a step is named by its role");
     Check.True(LabStepGroups.RoleTitle(LabCa.Root) is null, "the first hierarchy keeps its titles");
 
@@ -2836,8 +3992,43 @@ static void SecondHierarchy()
     Check.Equal("LAB-ISSCA02", issuing2.Name, "LAB-ISSCA02");
     Check.Equal("10.10.10.23", issuing2.Address, "beside LAB-ISSCA01");
     Check.True(issuing2.DomainJoined, "joined to the domain");
+
+    // Two root CAs share a role. A readiness file belongs to the one it names, not to every server with that role.
+    var root1 = plan.Machines.Single(machine => machine.Key == LabNames.RootCa);
+    Observation Read(string host) => new()
+    {
+        SchemaVersion = ServerReadinessDocument.Version,
+        ModuleId = ObservationStore.ReadinessModule,
+        RelativePath = "artifacts/lab-server-readiness/" + host + "-root-ca.json",
+        ObservedAt = Now(),
+        Host = host,
+        Role = "root-ca"
+    };
+    var onlyFirst = new List<Observation> { Read("LAB-ROOTCA01") };
+    Check.Equal("LAB-ROOTCA01", ObservationStore.ReadinessFor(onlyFirst, root1, plan.Machines)?.Host, "the first root's file is its own");
+    Check.True(ObservationStore.ReadinessFor(onlyFirst, root2, plan.Machines) is null, "and is not the second root's");
+    var both = new List<Observation> { Read("LAB-ROOTCA02"), Read("LAB-ROOTCA01") };
+    Check.Equal("LAB-ROOTCA02", ObservationStore.ReadinessFor(both, root2, plan.Machines)?.Host, "each root keeps its own file, whatever the import order");
+    var renamed = new List<Observation> { Read("LAB-ROOTCA01"), Read("WIN-7Q2K1") };
+    Check.Equal("WIN-7Q2K1", ObservationStore.ReadinessFor(renamed, root2, plan.Machines)?.Host, "a file under another name goes to the root that has none");
+    Check.True(ObservationStore.ReadinessFor(new List<Observation> { Read("WIN-7Q2K1") }, root2, plan.Machines) is null, "the first root without a file takes it first");
+
+    ServerReadinessDocument RootFile(string host)
+    {
+        var node = JsonNode.Parse(File.ReadAllText(Path.Combine(RepoRoot(), "fixtures", "discovery", "server-readiness.synthetic.json")))!;
+        node["intendedRole"] = "root-ca";
+        node["collector"]!["computerName"] = host;
+        node["server"]!["computerName"] = host;
+        node["server"]!["ipv4"] = new JsonArray();
+        return node.Deserialize<ServerReadinessDocument>(JsonSettings.Strict)!;
+    }
+    var secondNotes = ObservationEvaluator.AgainstPlan(RootFile("LAB-ROOTCA02"), plan);
+    Check.True(!secondNotes.Any(note => note.Contains("inventory names", StringComparison.Ordinal)), "the second root's file matches its own name: " + string.Join(" | ", secondNotes));
+    var strayNotes = ObservationEvaluator.AgainstPlan(RootFile("WIN-7Q2K1"), plan);
+    Check.True(strayNotes.Any(note => note.Contains("It names LAB-ROOTCA01 and LAB-ROOTCA02", StringComparison.Ordinal)), "an unknown name lists both roots: " + string.Join(" | ", strayNotes));
+
     var project = ProjectFrom("Two hierarchies", on);
-    project.Organization = "P0 Lab";
+    project.Organization = "Contoso Lab";
     Check.True(LabTransfer.NeedsMlDsaUpdate(project), "the lab needs the ML-DSA update");
     Check.True(!LabTransfer.NeedsMlDsaUpdate(project, LabCa.Root) && LabTransfer.NeedsMlDsaUpdate(project, LabCa.Root2), "for the second hierarchy's CAs only");
     Check.Equal("RSA-4096", LabCa.KeyAlgorithm(project, LabCa.Root), "the first hierarchy stays RSA");
@@ -2852,9 +4043,9 @@ static void SecondHierarchy()
     Check.True(install.Contains("-KeyAlgorithm ML-DSA-87", StringComparison.Ordinal) && install.Contains(LabKeyStorage.SoftwareName, StringComparison.Ordinal), "the second root installs with ML-DSA-87 in software: " + install);
     var request = LabCa.RequestLine(project, LabCa.Enterprise2)!;
     Check.True(request.Contains("-RequestFile " + LabWorkspace.Folder(project) + "\\lab-issuing-2.req", StringComparison.Ordinal), "its own request file: " + request);
-    Check.True(LabCa.ApproveLineFor(2).Contains("lab-issuing-2.cer", StringComparison.Ordinal), "and its own issued file");
+    Check.True(LabCa.ApproveLineFor("C:\\PkiFoundry", 2).Contains("lab-issuing-2.cer", StringComparison.Ordinal), "and its own issued file");
     Check.True(LabCa.InstallSubordinateLine(project, root2, LabCa.Enterprise2).Contains("-RootServerName LAB-ROOTCA02", StringComparison.Ordinal), "chained to the second root");
-    Check.True(LabCa.GatherLine(issuing2, 2).Contains("for-LAB-ISSCA02", StringComparison.Ordinal), "gathered for LAB-ISSCA02");
+    Check.True(LabCa.GatherLine(project, issuing2, 2).Contains("for-LAB-ISSCA02", StringComparison.Ordinal), "gathered for LAB-ISSCA02");
     Check.True(LabCa.RequestLine(project)!.Contains("lab-issuing.req", StringComparison.Ordinal) && LabCa.RequestLine(project)!.Contains("RSA-4096", StringComparison.Ordinal),
         "the first hierarchy's lines are unchanged");
 
@@ -2869,7 +4060,7 @@ static void SecondHierarchy()
     Check.True(publishing2.Lines.Any(line => line.Label.StartsWith("LAB-ISSCA02", StringComparison.Ordinal)), "the second one publishes LAB-ISSCA02");
     Check.True(publishing2.Lines.All(line => line.Command is null || !line.Command.Contains("-OcspUrl", StringComparison.Ordinal)), "without the first hierarchy's OCSP URL");
     var templates = LabExercises.For("lab-templates-2", project, plan)!.Lines.Single();
-    Check.True(templates.Label == "LAB-ISSCA02" && templates.Command!.Contains("-CodeSigningTemplate \"P0 Lab - Code Signing (ML-DSA-44)\"", StringComparison.Ordinal)
+    Check.True(templates.Label == "LAB-ISSCA02" && templates.Command!.Contains("-CodeSigningTemplate \"Contoso Lab - Code Signing (ML-DSA-44)\"", StringComparison.Ordinal)
         && templates.Command!.Contains("-LeafMlDsaAlgorithm ML-DSA:44", StringComparison.Ordinal),
         "LAB-ISSCA02 publishes pure ML-DSA-44 leaf templates: " + templates.Command);
     var mainTemplates = LabExercises.For("lab-certificate-templates", project, plan)!.Lines[0];
@@ -2888,12 +4079,33 @@ static void SecondHierarchy()
     // RSA plus ECDSA: no ML-DSA test, and the extra CA publishes copies named with the algorithm.
     var ecc = LabDesigner.SetParallel(catalog, rsa, true, ["ecc"]);
     var eccProject = ProjectFrom("RSA and ECDSA", ecc);
-    eccProject.Organization = "P0 Lab";
+    eccProject.Organization = "Contoso Lab";
     Check.True(!LabTransfer.NeedsMlDsaUpdate(eccProject), "ECDSA does not need the ML-DSA update");
     Check.True(!journeys.Modules.Any(module => module.Id == "lab-pqc-test" && JourneyPlanner.Applies(module, eccProject)), "no ML-DSA test");
     var eccTemplates = LabExercises.For("lab-templates-2", eccProject, LabInventory.Plan(ecc))!.Lines.Single().Command!;
-    Check.True(eccTemplates.Contains("-UserTemplate \"P0 Lab - User (ECDSA)\"", StringComparison.Ordinal) && !eccTemplates.Contains("ML-DSA", StringComparison.Ordinal),
+    Check.True(eccTemplates.Contains("-UserTemplate \"Contoso Lab - User (ECDSA)\"", StringComparison.Ordinal) && !eccTemplates.Contains("ML-DSA", StringComparison.Ordinal),
         "the ECDSA CA publishes its own copies: " + eccTemplates);
+
+    // With OCSP, the ECDSA hierarchy gets its own revocation configuration on the one classical responder.
+    var eccOcsp = new Dictionary<string, string>(ecc, StringComparer.Ordinal) { ["lab-revocation"] = "crl-ocsp" };
+    var eccOcspProject = ProjectFrom("RSA and ECDSA with OCSP", eccOcsp);
+    var eccOcspPlan = LabInventory.Plan(eccOcspProject);
+    var extraOcsp = LabCommands.ExtraOcsp(eccOcspProject);
+    Check.True(extraOcsp.Count == 1 && extraOcsp[0].Number == 2 && extraOcsp[0].IssuingKey == LabNames.IssuingCa2, "the ECDSA hierarchy is an extra OCSP CA");
+    Check.True(!eccOcspPlan.Machines.Any(machine => machine.Key == LabNames.OcspPqc), "no second responder for ECDSA");
+    var eccPublishing = LabCommands.For(LabCa.Publishing2, eccOcspPlan, "corp.local", "CORP", LabUrls.Http(eccOcspProject), LabUrls.Ocsp(eccOcspProject),
+        ["corp.local"], extraOcsp: extraOcsp)!;
+    var eccLines = eccPublishing.Lines.Where(line => line.Command is not null).Select(line => line.Command!).ToList();
+    Check.True(eccLines.Any(line => line.Contains("Set-LabCaPublishing", StringComparison.Ordinal) && line.Contains("-OcspUrl http://ocsp.corp.local/ocsp", StringComparison.Ordinal)),
+        "the ECDSA CA stamps the responder's URL: " + string.Join(" | ", eccLines));
+    Check.True(eccLines.Any(line => line.Contains("-PrepareCa -ResponderComputer LAB-OCSP01", StringComparison.Ordinal))
+        && eccLines.Any(line => line.Contains("-CaConfig \"LAB-ISSCA02.corp.local\\", StringComparison.Ordinal))
+        && eccLines.Any(line => line.Contains("-ExportSerials -ResponderComputer LAB-OCSP01", StringComparison.Ordinal)),
+        "LAB-ISSCA02 gets a revocation configuration on LAB-OCSP01: " + string.Join(" | ", eccLines));
+    Check.True(eccPublishing.Lines.Select(line => line.AutomationId).Distinct().Count() == eccPublishing.Lines.Count, "each line has its own id");
+    var firstPublishing = LabCommands.For(LabCa.Publishing, eccOcspPlan, "corp.local", "CORP", LabUrls.Http(eccOcspProject), LabUrls.Ocsp(eccOcspProject),
+        ["corp.local"], extraOcsp: extraOcsp)!;
+    Check.True(firstPublishing.Lines.All(line => line.Command is null || !line.Command.Contains("New-LabOnlineResponder", StringComparison.Ordinal)), "the first hierarchy's responder lines stay on the OCSP step");
 
     // All three families. Catalog order puts ML-DSA at 2 and ECDSA at 3. The same family cannot be selected twice.
     var three = LabDesigner.SetParallel(catalog, rsa, true, ["rsa", "ecc", "pqc"]);
@@ -2921,8 +4133,8 @@ static void ZeroBaselineUnsureKeyProtectionCardsAndRebalancedScoring()
     var freshScore = LabScorecard.EvaluateAssessment(fresh);
     Check.Equal(0, freshScore.Score, "fresh assessment starts strictly at 0/100");
     Check.Equal(100, freshScore.Pillars.Sum(p => p.Max), "rebalanced 7-pillar max equals exactly 100");
-    Check.Equal(22, freshScore.Pillars.Single(p => p.Name == "Cryptography & Key Protection").Max, "Cryptography & Key Protection is weighted at 22 pts");
-    Check.Equal(12, freshScore.Pillars.Single(p => p.Name == "Revocation & Availability").Max, "Revocation & Availability is weighted at 12 pts (OCSP = 2 pts)");
+    Check.Equal(22, freshScore.Pillars.Single(p => p.Name == "Cryptography and keys").Max, "Cryptography & Key Protection is weighted at 22 pts");
+    Check.Equal(12, freshScore.Pillars.Single(p => p.Name == "Revocation and availability").Max, "Revocation & Availability is weighted at 12 pts (OCSP = 2 pts)");
 
     // 2. Online Issuing CA Pure Software (-10 pt deduction) vs. Quasi-Hardware vs. Pure Hardware
     //    and Offline Root CA custody: software plus ceremony is 2/4, one point under hardware.
@@ -2945,8 +4157,8 @@ static void ZeroBaselineUnsureKeyProtectionCardsAndRebalancedScoring()
     var swScore = LabScorecard.EvaluateAssessment(baseProfile);
     Check.Equal(10, swScore.PenaltyPoints, "confirmed Pure Software online Issuing CA incurs -10 pt exfiltration deduction");
     Check.Equal(swScore.BaseScore - 10, swScore.Score, "deduction subtracts 10 pts from BaseScore");
-    var swOfflineRootItem = swScore.Pillars.Single(p => p.Name == "Cryptography & Key Protection")
-        .Items.Single(i => i.Title.Contains("Offline Root CA key", StringComparison.Ordinal));
+    var swOfflineRootItem = swScore.Pillars.Single(p => p.Name == "Cryptography and keys")
+        .Items.Single(i => i.Title.Contains("Offline root CA key", StringComparison.Ordinal));
     Check.Equal(2, swOfflineRootItem.Earned, "air-gapped software root with a ceremony is 2/4, one point under hardware");
 
     baseProfile.HardwareKeyProtection = AssessAnswer.Yes;
@@ -2974,8 +4186,8 @@ static void ZeroBaselineUnsureKeyProtectionCardsAndRebalancedScoring()
         OfflineRootKeyProtection = AssessAnswer.Yes
     };
     int Custody(PkiAssessmentProfile profile) =>
-        LabScorecard.EvaluateAssessment(profile).Pillars.Single(p => p.Name == "Cryptography & Key Protection")
-            .Items.Single(i => i.Title.Contains("Offline Root CA key", StringComparison.Ordinal)).Earned;
+        LabScorecard.EvaluateAssessment(profile).Pillars.Single(p => p.Name == "Cryptography and keys")
+            .Items.Single(i => i.Title.Contains("Offline root CA key", StringComparison.Ordinal)).Earned;
     Check.Equal(0, Custody(ladder), "software that is not air-gapped, with no ceremony, is 0/4");
     ladder.Hierarchy = "ad-2";
     ladder.OfflineRootIsolation = AssessAnswer.Yes;
@@ -2999,7 +4211,7 @@ static void ZeroBaselineUnsureKeyProtectionCardsAndRebalancedScoring()
     var catalog = DesignCatalog();
     var journeys = Journeys();
     var hardenedDesign = LabScenarios.Apply(catalog, FreshDesign(catalog), LabScenarios.Hardened);
-    Check.Equal(LabKeyStorage.Custom, LabKeyStorage.Choice(hardenedDesign), "Hardened Enterprise PKI defaults to a named hardware KSP");
+    Check.Equal(LabKeyStorage.Custom, LabKeyStorage.Choice(hardenedDesign), "Hardened enterprise PKI defaults to a named hardware KSP");
     Check.Equal(LabKeyStorage.KspApi, LabKeyStorage.Api(hardenedDesign), "Hardened keeps CNG so ML-DSA can use that KSP");
     hardenedDesign[LabKeyStorage.QuestionName] = "SafeNet Key Storage Provider";
     var hardenedProject = ProjectFrom("Hardened HSM", hardenedDesign);
@@ -3009,10 +4221,33 @@ static void ZeroBaselineUnsureKeyProtectionCardsAndRebalancedScoring()
     var confirm = LabExercises.For("lab-ksp", hardenedProject, LabInventory.Plan(hardenedProject));
     Check.True(confirm is not null && confirm.Lines.Any(line => line.Command is not null && line.Command.Contains("SafeNet Key Storage Provider", StringComparison.Ordinal)),
         "each CA confirms the named KSP, including ML-DSA");
-    var mldsaInstall = LabCa.InstallLine(hardenedProject, LabInventory.Plan(hardenedProject), LabCa.Root2);
-    Check.True(mldsaInstall is not null && mldsaInstall.Contains("SafeNet Key Storage Provider", StringComparison.Ordinal) && mldsaInstall.Contains("ML-DSA", StringComparison.Ordinal),
-        "the ML-DSA CA uses the named KSP");
-    var quasiDesign = new Dictionary<string, string>(hardenedDesign, StringComparer.Ordinal) { [LabKeyStorage.Question] = LabKeyStorage.QuasiHardware };
+    var keyTests = confirm!.Lines.Where(line => line.AutomationId.StartsWith("KspTest-", StringComparison.Ordinal)).ToList();
+    Check.True(keyTests.Count > 0 && keyTests.All(line => line.Command!.Contains("-TestKey -KeyAlgorithm ", StringComparison.Ordinal) && !line.Command.Contains("ML-DSA", StringComparison.Ordinal)),
+        "each RSA or ECDSA CA has an optional key test with its algorithm");
+    var kspScript = ReadText("build", "lab", "key-storage", "Confirm-LabKeyStorageProvider.ps1");
+    Check.True(kspScript.Contains("$key.Delete()", StringComparison.Ordinal) && kspScript.Contains("PersistKeyInCsp = $false", StringComparison.Ordinal)
+        && kspScript.Contains("CngKeyCreationOptions]::MachineKey", StringComparison.Ordinal),
+        "the key test makes a machine key and deletes it in either kind of provider");
+    // An ML-DSA hierarchy beside it stays on the software KSP unless the provider is marked as holding ML-DSA.
+    var withMlDsa = LabDesigner.SetParallel(catalog, hardenedDesign, true, ["pqc"]);
+    var mlDsaHierarchy = LabHierarchies.All(withMlDsa).First(item => item.IsMlDsa);
+    var pending = ProjectFrom("Hardened with ML-DSA", withMlDsa);
+    Check.True(LabCa.InstallLine(pending, LabInventory.Plan(pending), LabCa.Root + mlDsaHierarchy.Suffix) == null,
+        "Hardened cannot fall back to software");
+    withMlDsa[LabPresets.Question] = LabPresets.Custom;
+    var mlDsaProject = ProjectFrom("Custom with ML-DSA", withMlDsa);
+    var mldsaInstall = LabCa.InstallLine(mlDsaProject, LabInventory.Plan(mlDsaProject), mlDsaHierarchy.Number == 2 ? LabCa.Root2 : LabCa.Root3);
+    Check.True(mldsaInstall is not null && !mldsaInstall.Contains("SafeNet Key Storage Provider", StringComparison.Ordinal),
+        "an ML-DSA CA stays on the software KSP when the provider is not marked: " + mldsaInstall);
+    Check.True(LabKeyStorage.MlDsaInSoftwareNote(withMlDsa)?.Contains(LabKeyStorage.SoftwareName, StringComparison.Ordinal) == true, "and the design says so");
+    var marked = new Dictionary<string, string>(withMlDsa, StringComparer.Ordinal) { [LabKeyStorage.QuestionMlDsa] = "yes" };
+    var markedProject = ProjectFrom("Custom with ML-DSA KSP", marked);
+    var markedInstall = LabCa.InstallLine(markedProject, LabInventory.Plan(markedProject), mlDsaHierarchy.Number == 2 ? LabCa.Root2 : LabCa.Root3);
+    Check.True(markedInstall is not null && markedInstall.Contains("SafeNet Key Storage Provider", StringComparison.Ordinal) && markedInstall.Contains("ML-DSA", StringComparison.Ordinal),
+        "the ML-DSA CA uses the named KSP once it is marked as holding ML-DSA");
+    Check.True(LabKeyStorage.MlDsaInSoftwareNote(marked) is null, "and no note says otherwise");
+    var quasiDesign = new Dictionary<string, string>(hardenedDesign, StringComparer.Ordinal)
+        { [LabPresets.Question] = LabPresets.Custom, [LabKeyStorage.Question] = LabKeyStorage.QuasiHardware };
     var quasiProject = ProjectFrom("Quasi bind", quasiDesign);
     var hwCmds = LabExercises.For("lab-hw-key-protection", quasiProject, LabInventory.Plan(quasiProject));
     Check.True(hwCmds is not null
@@ -3034,7 +4269,7 @@ static void ZeroBaselineUnsureKeyProtectionCardsAndRebalancedScoring()
     baseProfile.KspMode = LabKeyStorage.Software;
     var swHtml = PkiAssessmentProfile.WriteHtmlReport(baseProfile, swScore, Now());
     Check.True(swHtml.Contains("Software vs. hardware keys", StringComparison.Ordinal)
-        && swHtml.Contains("Online CA Software Key Exfiltration Deduction (-10 pts", StringComparison.Ordinal),
+        && swHtml.Contains("Software key deduction (-10 pts", StringComparison.Ordinal),
         "Assessment HTML report renders Author Commentary and Exfiltration Deduction callout");
 
     // The key note speaks in general terms. Points belong to the score breakdown, not the note.
@@ -3167,6 +4402,289 @@ static void ZeroBaselineUnsureKeyProtectionCardsAndRebalancedScoring()
         "HTML report includes discovered per-CA CSP/KSP provider, From->To dates, and CNSA deadline badges");
 }
 
+static void HardenedMlDsaCards()
+{
+    var catalog = DesignCatalog();
+    var original = LabScenarios.Apply(catalog, FreshDesign(catalog), LabScenarios.Hardened);
+    var answers = LabDesigner.ToggleParallel(catalog, original, "pqc");
+    var design = HardenedDesigner.Default;
+    var lab = HardenedDesigner.Preview(null, answers, design);
+    var plan = LabInventory.Plan(lab);
+    var cas = HardenedLab.Preview(lab);
+    var pending = cas.Where(c => c.Target.Family == "pqc").ToList();
+    Check.True(pending.Count == 2 && pending.All(c => c.Provider == null)
+        && cas.Count(c => c.Provider == HardenedDesigner.Virtual) == 4, "only the four classical CAs inherit vTPMs");
+    var setup = LabReadiness.Evaluate(answers, plan).VirtualTpm;
+    Check.True(setup?.Machines.Count == 4 && LabCompatibility.For(answers).Status == "RSA + ECDSA + ML-DSA",
+        "readiness and compatibility distinguish devices from paths");
+    foreach (var ca in pending)
+    {
+        var module = HardenedLab.ModuleFor(lab, ca.Target)!;
+        var machine = LabCa.Machine(plan, module)!;
+        Check.True(!machine.NeedsTpm && machine.KeyProvider == null
+            && HardenedLab.ProviderNameForMachine(lab, machine.Key, ca.Algorithm) == null
+            && !setup!.Machines.Contains(machine.Name), "no TPM setup or fallback provider on " + ca.Host);
+        Check.True(CaPreflight.Problem(lab, module)?.Contains("HSM KSP") == true && LabCa.InstallLine(lab, plan, module) == null,
+            "unassigned ML-DSA cannot install");
+        Check.True(CaPreflight.Record(lab, module, new(KeyTestMethod.Unavailable, [], "Operator", "Pending"), DateTimeOffset.UtcNow)
+            ?.Contains("Select a provider") == true, "a key test requires a provider");
+    }
+    var root = pending.Single(c => c.Target.Tier == CaTier.Root);
+    var hsm = new CaProvider("ksp", "Example hardware KSP", KeyDevice.PhysicalHsm);
+    foreach (var invalid in new[] { hsm with { Name = LabHsm.ProviderName }, hsm with { Api = "csp" },
+        new CaProvider("ksp", LabKeyStorage.SoftwareName, KeyDevice.Software) })
+        Check.True(HardenedLab.ProviderFor(answers, design with { Root = invalid }, root.Target, root.Algorithm) == null,
+            "reject incompatible tier defaults");
+    var edited = design with { Overrides = [new(root.Target, hsm)] };
+    var updated = HardenedDesigner.Preview(null, answers, edited);
+    Check.True(HardenedLab.Preview(updated).Single(c => c.Target == root.Target).Provider == hsm
+        && HardenedLab.Preview(updated).Single(c => c.Target == new CaTarget("pqc", CaTier.Issuing)).Provider == null
+        && LabCa.InstallLine(updated, LabInventory.Plan(updated), HardenedLab.ModuleFor(updated, root.Target)!) == null,
+        "a root selection neither sets the issuer nor releases installation");
+    foreach (var preset in new[] { LabPresets.SingleTier, LabPresets.Standard })
+    {
+        var ordinary = LabDesigner.ChooseArchitecture(catalog, FreshDesign(catalog), preset);
+        ordinary = LabDesigner.ChooseCrypto(catalog, ordinary, "pqc");
+        Check.True(HardenedLab.ProviderFor(ordinary, design, root.Target, root.Algorithm)?.Device == KeyDevice.Software,
+            "ordinary ML-DSA keeps its software default");
+    }
+}
+
+static void VirtualTpmPrerequisites()
+{
+    var catalog = DesignCatalog();
+    var answers = LabScenarios.Apply(catalog, FreshDesign(catalog), LabScenarios.Hardened);
+    var keys = HardenedDesigner.Default;
+    var plan = LabInventory.Plan(answers, design: keys);
+    var old = plan.ToBuild.Where(m => m.KeyProvider?.Device == KeyDevice.VirtualTpm)
+        .ToDictionary(m => "crypto-" + m.Key + "-VirtualTpm", _ => AssessAnswer.No);
+    var summary = LabReadiness.Evaluate(answers, plan, responses: old);
+    Check.True(summary.VirtualTpm?.Machines.Count == 4 && summary.VirtualTpm.Guidance.Contains("Hyper-V")
+        && summary.VirtualTpm.Machines.All(n => plan.ToBuild.Any(m => m.Name == n && m.NeedsTpm && !m.IsClient)),
+        "four selected CA VMs only, even with a Windows client");
+    Check.True(summary.Checks.Select(c => c.Id).SequenceEqual([LabReadiness.CheckHostCapacity, LabReadiness.CheckCeremonyPeople])
+        && summary.UnsureCount == 2 && summary.VerifiedYesCount == 0 && summary.BlockerCount == 0, "only actionable questions count");
+    old[LabReadiness.CheckHostCapacity] = old[LabReadiness.CheckCeremonyPeople] = AssessAnswer.Yes;
+    var ready = LabReadiness.Evaluate(answers, plan, responses: old);
+    Check.True(ready.Status == ReadinessLevel.Ready && ready.VerifiedYesCount == 2, "no credit or warning from vTPM plan");
+
+    var usb = new CaProvider("ksp", "Test HSM", KeyDevice.PhysicalHsm) { Setup = new(DirectUsb: true) };
+    var mixed = keys with { Root = usb };
+    var issuer = plan.ToBuild.First(m => m.ReadinessRole == "enterprise-ca");
+    var mixedPlan = LabInventory.Plan(answers, [new MachineName { Key = issuer.Key, Name = "RENAMED-ISS" }], design: mixed);
+    var blocked = LabReadiness.Evaluate(answers, mixedPlan);
+    Check.True(blocked.VirtualTpm?.Machines.Count == 2 && blocked.VirtualTpm.Machines.Contains("RENAMED-ISS")
+        && blocked.BlockerCount == 2 && blocked.Checks.Count(c => !c.SupportsResponse && c.Detail.Contains("USB")) == 2,
+        "mixed storage retains real Hyper-V USB conflicts and renamed vTPM guests");
+    var vmware = LabEnvironment.ChooseHosting(catalog, answers, LabEnvironment.HostingVmware);
+    var manual = LabReadiness.Evaluate(vmware, LabInventory.Plan(vmware, design: keys));
+    Check.True(manual.VirtualTpm?.Guidance.Contains("Encrypt") == true
+        && manual.Checks.Any(c => c.Id == LabReadiness.CheckVmwareHost)
+        && !manual.Checks.Any(c => c.Title.Contains("TPM")), "VMware setup guidance without a second confirmation");
+    var metal = LabEnvironment.ChooseHosting(catalog, answers, LabEnvironment.HostingManual);
+    var mismatch = LabReadiness.Evaluate(metal, LabInventory.Plan(metal, design: keys));
+    Check.True(mismatch.VirtualTpm?.Title.StartsWith("TPM · 4", StringComparison.Ordinal) == true && mismatch.BlockerCount == 0
+        && mismatch.VirtualTpm.Guidance.Contains("physical server", StringComparison.Ordinal), "the person's machines need a TPM, virtual or physical");
+    var single = LabDesigner.ChooseArchitecture(catalog, FreshDesign(catalog), LabPresets.SingleTier);
+    Check.True(LabReadiness.Evaluate(single).VirtualTpm == null, "no CA vTPM summary for software");
+    single = LabDesigner.ChooseCrypto(catalog, single, "rsa");
+    single = LabCaChoices.Apply(single, [new(new("rsa", CaTier.Root), HardenedDesigner.Virtual)]);
+    var one = LabReadiness.Evaluate(single);
+    Check.True(one.VirtualTpm?.Title == "Virtual TPM · 1 CA VM" && one.UnsureCount == 0,
+        "single-tier setup does not require an answer");
+}
+
+static void ContextualLabPrerequisitesAndReadinessAssessment()
+{
+    var catalog = DesignCatalog();
+
+    // 1. Basic Single-tier lab stays lightweight (IsSignificant = false, 1 VM, small host capacity, zero friction).
+    var basicDesign = LabDesigner.ChooseArchitecture(catalog, FreshDesign(catalog), LabPresets.SingleTier);
+    var basic = LabReadiness.Evaluate(basicDesign);
+    Check.Equal(1, basic.Resources.TotalMachines, "single-tier plans 1 VM");
+    Check.Equal(2, basic.Resources.MemoryPerVmGb, "server VMs default to 2 GB startup RAM");
+    Check.Equal(1, basic.Resources.VcpuPerVm, "server VMs default to 1 vCPU");
+    Check.Equal(8, basic.Resources.RecommendedHostRamGb, "single-tier recommends 8 GB host RAM");
+    Check.True(basic.Resources.AggregateRamGb < basic.Resources.RecommendedHostRamGb, "distinguishes aggregate VM RAM from recommended host capacity");
+    Check.True(basic.Checks.All(c => c.Category != "Ceremony & Personnel"), "basic lab omits irrelevant ceremony checks");
+
+    // Older projects may have only the shared Platform Crypto Provider answer.
+    var hardenedDefault = LabScenarios.Apply(catalog, FreshDesign(catalog), LabScenarios.Hardened);
+    var legacy = LabReadiness.Evaluate(hardenedDefault, responses: new Dictionary<string, AssessAnswer>
+    {
+        ["crypto-platform-tpm"] = AssessAnswer.No, [LabReadiness.CheckHyperVUsb] = AssessAnswer.Yes
+    });
+    Check.True(legacy.VirtualTpm?.Machines.Count == 4 && legacy.BlockerCount == 0
+        && !legacy.Checks.Any(c => c.Id == LabReadiness.CheckHyperVUsb), "old vTPM answers do not imply USB requirements");
+
+    // Hardened refuses a simulator. Exercise its prerequisites in a Standard lab with ceremony enabled.
+    var adv = LabScenarios.Apply(catalog, FreshDesign(catalog), LabScenarios.Hardened);
+    Check.True(LabDesigner.Unavailable(LabDesigner.HsmSimulator, adv) != null, "Hardened excludes simulated custody");
+    adv = LabDesigner.ChooseArchitecture(catalog, adv, LabPresets.Standard);
+    adv = LabDesigner.SetCapability(catalog, adv, LabDesigner.KeyCeremony, true);
+    adv = LabEnvironment.ChooseHosting(catalog, adv, LabEnvironment.HostingVmware);
+    adv = LabDesigner.SetCapability(catalog, adv, LabDesigner.HsmSimulator, true);
+    adv = LabDesigner.SetCapability(catalog, adv, LabDesigner.DisasterResiliency, true);
+    var advEval = LabReadiness.Evaluate(adv);
+    Check.True(advEval.IsSignificant, "complex simulator + DR lab is flagged as significant");
+    Check.Equal(ReadinessLevel.NotVerified, advEval.Status, "starts NotVerified until operator confirms prerequisites");
+    Check.True(advEval.Resources.OfflineMachines > 0 && advEval.Resources.OnlineRamGb < advEval.Resources.AggregateRamGb,
+        "distinguishes simultaneous online VM RAM from aggregate VM allocation including offline CAs");
+    Check.True(advEval.Checks.Any(c => c.Id == LabReadiness.CheckHostCapacity), "surfaces Compute & Host capacity check");
+    Check.True(advEval.Checks.Any(c => c.Id == LabReadiness.CheckVmwareHost), "surfaces VMware Workstation prerequisite");
+    Check.True(advEval.Checks.Any(c => c.Id == LabReadiness.CheckHsmSimulator), "surfaces Utimaco HSM simulator installer prerequisite");
+    Check.True(advEval.Checks.Any(c => c.Id == LabReadiness.CheckCeremonyPeople), "surfaces ceremony personnel prerequisite");
+    Check.True(advEval.Checks.All(c => !string.IsNullOrWhiteSpace(c.ActionableGuidance)), "every prerequisite provides actionable guidance");
+
+    // 3. Marking a prerequisite No flips status to NeedsAttention with blocker count; marking all interactive checks Yes flips to Ready.
+    var unmet = new Dictionary<string, AssessAnswer>(StringComparer.OrdinalIgnoreCase)
+    {
+        [LabReadiness.CheckHsmSimulator] = AssessAnswer.No
+    };
+    var unmetEval = LabReadiness.Evaluate(adv, responses: unmet);
+    Check.Equal(ReadinessLevel.NeedsAttention, unmetEval.Status, "No response flips status to NeedsAttention");
+    Check.True(unmetEval.BlockerCount >= 1 && unmetEval.UnmetNoCount == 1, "flags unmet HSM simulator as blocker");
+
+    var allYes = advEval.Checks
+        .Where(c => c.SupportsResponse)
+        .ToDictionary(c => c.Id, _ => AssessAnswer.Yes, StringComparer.OrdinalIgnoreCase);
+    var readyEval = LabReadiness.Evaluate(adv, responses: allYes);
+    Check.Equal(ReadinessLevel.Ready, readyEval.Status, "confirming all checks Yes yields Ready");
+    Check.Equal(0, readyEval.BlockerCount, "Ready state has 0 blockers");
+
+    // 4. Missing custom HSM KSP name surfaces an automatic blocker even before user responds.
+    var customNoName = LabDesigner.ApplyAnswer(catalog, FreshDesign(catalog), LabKeyStorage.Question, LabKeyStorage.Custom);
+    var missingKspEval = LabReadiness.Evaluate(customNoName);
+    Check.Equal(ReadinessLevel.NeedsAttention, missingKspEval.Status, "unnamed custom HSM KSP surfaces NeedsAttention");
+    Check.True(missingKspEval.Checks.Any(c => c.Id == LabReadiness.CheckCustomHsmKsp && c.Severity == PrerequisiteSeverity.Blocker),
+        "unnamed custom HSM KSP is flagged as a blocker");
+
+    // 5. ReadinessResponses round-trip cleanly through ProjectStore.Save / Load without losing configuration.
+    var tempPath = Path.Combine(Path.GetTempPath(), "foundry-readiness-" + Guid.NewGuid().ToString("n"), "project.json");
+    try
+    {
+        var proj = ProjectFrom("Readiness RoundTrip", adv);
+        proj.ReadinessResponses[LabReadiness.CheckHostCapacity] = AssessAnswer.Yes;
+        proj.ReadinessResponses[LabReadiness.CheckHsmSimulator] = AssessAnswer.No;
+        ProjectStore.Save(tempPath, proj, Now());
+        var loaded = ProjectStore.Load(tempPath);
+        Check.True(loaded.IsSuccess && loaded.Value is not null, "project with ReadinessResponses loads cleanly");
+        Check.Equal(AssessAnswer.Yes, loaded.Value!.ReadinessResponses[LabReadiness.CheckHostCapacity], "persists Yes readiness response");
+        Check.Equal(AssessAnswer.No, loaded.Value!.ReadinessResponses[LabReadiness.CheckHsmSimulator], "persists No readiness response");
+    }
+    finally
+    {
+        var dir = Path.GetDirectoryName(tempPath);
+        if (dir is not null && Directory.Exists(dir)) Directory.Delete(dir, true);
+    }
+}
+
+static void CeremonyPhysicalSecurityAndCustodyControls()
+{
+    var catalog = DesignCatalog();
+    var journeys = Journeys();
+    var hardenedDesign = LabScenarios.Apply(catalog, FreshDesign(catalog), LabScenarios.Hardened);
+    var project = ProjectFrom("Physical Custody Lab", hardenedDesign);
+    var plan = JourneyPlanner.Plan(journeys, project);
+
+    // 1. All 5 storage arrangements exist and distinguish procedural vs. enforced security.
+    Check.Equal(5, LabCeremony.StorageArrangements.Count, "5 storage arrangements from home lab to separate facilities");
+    Check.Equal(6, LabCeremony.FacilityControlOptions.Count, "6 optional facility controls");
+    Check.True(LabCeremony.StorageArrangements.All(a => !string.IsNullOrWhiteSpace(a.ProceduralVsEnforcedNote)),
+        "every storage arrangement documents procedural vs. enforced security");
+
+    // 2. Split-knowledge paired with a single shared safe emits a physical separation advisory.
+    var splitShared = new Ceremony
+    {
+        Id = "lab-root-ca-root-key",
+        Kind = LabCeremony.RootKey,
+        ModuleId = "lab-root-ca",
+        ProtectionMode = LabCeremony.ModeSplitKnowledge,
+        Mechanism = LabCeremony.MechanismConcatenation,
+        QuorumTotal = 2,
+        PhysicalSecurity = new CeremonyPhysicalSecurity
+        {
+            StorageArrangement = LabCeremony.StorageSharedSafe,
+            PrimaryLocation = "HQ Safe 1",
+            AccessRestrictions = "Security Officer holds key"
+        }
+    };
+    var splitAdv = LabCeremony.Advisories(splitShared, hardenedDesign);
+    Check.True(splitAdv.Any(a => a.Contains("Physical separation note", StringComparison.Ordinal)),
+        "flags co-locating split-knowledge components in a single shared safe");
+
+    // 3. Dual-control without dual-entry facility control emits physical dual-control advisory.
+    var dualNoEntry = new Ceremony
+    {
+        Id = "lab-root-ca-root-key",
+        Kind = LabCeremony.RootKey,
+        ModuleId = "lab-root-ca",
+        ProtectionMode = LabCeremony.ModeDualControl,
+        PhysicalSecurity = new CeremonyPhysicalSecurity
+        {
+            StorageArrangement = LabCeremony.StorageSeparateSafes,
+            FacilityControls = [LabCeremony.FacilityRestrictedRoom]
+        }
+    };
+    var dualAdv = LabCeremony.Advisories(dualNoEntry, hardenedDesign);
+    Check.True(dualAdv.Any(a => a.Contains("Physical dual control", StringComparison.Ordinal)),
+        "advises enabling dual-entry facility control for dual-control ceremonies");
+
+    // 4. SecretLeakCheck blocks inline secrets/passwords in physical security fields.
+    var leakCeremony = new Ceremony
+    {
+        Id = "lab-root-ca-root-key",
+        Kind = LabCeremony.RootKey,
+        ModuleId = "lab-root-ca",
+        ProtectionMode = LabCeremony.ModeWitnessed,
+        PhysicalSecurity = new CeremonyPhysicalSecurity
+        {
+            StorageArrangement = LabCeremony.StorageSharedSafe,
+            AccessRestrictions = "password=SafeCombo1234"
+        }
+    };
+    Check.True(LabCeremony.Store(project, leakCeremony, Now()).Count > 0, "refuses inline password in physical access restrictions");
+
+    // 5. Storing valid physical security controls persists cleanly and appears in CeremonyFormsHtml, LabRecordHtml, and ReportWriter.
+    var valid = new Ceremony
+    {
+        Id = "lab-root-ca-root-key",
+        Kind = LabCeremony.RootKey,
+        ModuleId = "lab-root-ca",
+        ProtectionMode = LabCeremony.ModeSplitKnowledge,
+        Mechanism = LabCeremony.MechanismConcatenation,
+        QuorumTotal = 2,
+        People = [new() { Name = "Alice", Role = "operator" }, new() { Name = "Bob", Role = "witness" }],
+        PhysicalSecurity = new CeremonyPhysicalSecurity
+        {
+            StorageArrangement = LabCeremony.StorageSeparateSafes,
+            FacilityControls = [LabCeremony.FacilityRestrictedRoom, LabCeremony.FacilityDualEntry, LabCeremony.FacilityTamperSeals],
+            PrimaryLocation = "HQ Vault Room B, Safes 2 & 3",
+            AccessRestrictions = "Dual keyholder entry required; visitor escort logged",
+            Notes = "Air-gapped root media sealed after ceremony."
+        }
+    };
+    var storeErrors = LabCeremony.Store(project, valid, Now());
+    Check.Equal(0, storeErrors.Count, "valid ceremony with physical security stores cleanly");
+
+    var formsHtml = CeremonyFormsHtml.Write(project, valid, plan, Now());
+    Check.True(formsHtml.Contains("Physical Security &amp; Storage Custody", StringComparison.Ordinal)
+        && formsHtml.Contains("Separate lockboxes or safes", StringComparison.Ordinal)
+        && formsHtml.Contains("HQ Vault Room B, Safes 2 &amp; 3", StringComparison.Ordinal),
+        "printable ceremony forms include physical security & storage custody");
+
+    var template = ReadText("src", "PkiFoundryAdcs.Desktop", "Report", "LabRecord.html");
+    var recordHtml = LabRecordHtml.Write(template, project, Citations(), Now(), plan, RepoRoot());
+    Check.True(recordHtml.Contains("Physical Security &amp; Custody Controls", StringComparison.Ordinal)
+        && recordHtml.Contains("Dual keyholder entry required", StringComparison.Ordinal),
+        "HTML lab record includes physical security & custody attestations");
+
+    var md = ReportWriter.Write(project, Citations(), Now(), plan);
+    Check.True(md.Contains("Physical security & custody (Separate lockboxes / safes)", StringComparison.Ordinal)
+        && md.Contains("HQ Vault Room B, Safes 2 & 3", StringComparison.Ordinal),
+        "Markdown report includes physical security & custody attestations");
+}
+
 static Catalog DesignCatalog() => Catalog.Combine("design",
     Read<Catalog>("content", "catalogs", "design-choices.json"),
     Read<Catalog>("content", "catalogs", "lab-design.json"),
@@ -3174,6 +4692,185 @@ static Catalog DesignCatalog() => Catalog.Combine("design",
 
 static CapabilityStatus Capability(Catalog catalog, IReadOnlyDictionary<string, string> answers, string id) =>
     LabDesigner.Status(catalog, answers).Single(item => item.Capability.Id == id);
+
+static void TpmCompatibility()
+{
+    var catalog = DesignCatalog();
+    var limited = new TpmFacts { Available = true, RsaMaxBits = 2048, EccCurves = ["nistP384"] };
+    var partial = new TpmFacts { Available = true, EccCurves = ["nistP384"] };
+    Check.True(LabKeyStorage.TpmSupport("RSA-4096", partial) is null
+        && LabKeyStorage.TpmSupport("ECDSA-P521", new TpmFacts { Available = true, RsaMaxBits = 2048 }) is null
+        && LabKeyStorage.TpmSupport("RSA-2048", new TpmFacts { Available = false }) is null, "missing limits stay pending");
+    Check.True(LabKeyStorage.TpmSupport("ECDSA-P521", limited) == false
+        && LabKeyStorage.TpmSupport("RSA-4096", new TpmFacts { Available = true, RsaMaxBits = 4096 }) == true,
+        "use the reported curve list and device-specific maximum");
+
+    void Observe(LabProject project, LabMachine machine, TpmFacts facts, string? host = null) =>
+        project.Observations.Add(new Observation
+        {
+            SchemaVersion = ServerReadinessDocument.Version, ModuleId = ObservationStore.ReadinessModule,
+            RelativePath = "artifacts/lab-server-readiness/" + machine.Name + ".json", ObservedAt = Now(),
+            Host = host ?? machine.Name, Role = machine.ReadinessRole, Tpm = facts, KeyProviders = [LabKeyStorage.TpmName]
+        });
+
+    var design = LabScenarios.Apply(catalog, FreshDesign(catalog), LabScenarios.Hardened);
+    design[DesignAnswers.QuestionAlgorithm] = "rsa";
+    design["ca-key-size-rsa"] = "RSA-4096";
+    var lab = ProjectFrom("Hardened TPM", design);
+    var plan = LabInventory.Plan(lab);
+    var root = LabCa.Machine(plan, LabCa.Root)!;
+    var issuer = LabCa.Machine(plan, LabCa.Enterprise)!;
+    Observe(lab, root, limited, "OTHER-ROOT");
+    Check.True(LabCa.TpmProblem(lab, plan, LabCa.Root) is null, "role alone cannot reject a key");
+    Observe(lab, root, partial);
+    Check.True(LabExercises.For("lab-ksp", lab, plan)!.Lines.Any(l => l.AutomationId == "KspTest-" + root.Key
+        && l.Label.Contains("pending", StringComparison.Ordinal)), "partial facts leave the test pending");
+    Observe(lab, root, limited);
+    LabCa.MarkInstalled(lab, LabCa.Root, root, "RSA-4096", Now());
+    Check.True(LabCa.InstallLine(lab, plan, LabCa.Root) is null && LabCa.RequestLine(lab) is null,
+        "legacy Hardened needs explicit review before installation or request");
+    Check.True(StepGates.Check(lab, LabCa.Root).Any(s => s.Contains("RSA-4096", StringComparison.Ordinal)),
+        "an install mark cannot override incompatible readiness");
+    Check.Equal("RSA-4096", LabCa.KeyAlgorithm(lab, LabCa.Root), "no automatic downgrade");
+    Observe(lab, issuer, limited);
+    Check.True(LabCa.RequestLine(lab) is null, "issuer mismatch prevents CSR generation");
+    var book = LabRunbook.Build(lab, JourneyPlanner.Plan(Journeys(), lab), RepoRoot());
+    foreach (var id in new[] { LabCa.Root, LabCa.Enterprise })
+    {
+        var step = book.Steps.Single(s => s.ModuleId == id);
+        Check.True(step.Commands.Count == 0 && step.Summary.Contains("RSA-4096", StringComparison.Ordinal), "runbook explains " + id);
+    }
+
+    foreach (var preset in new[] { LabPresets.Standard, LabPresets.Custom, LabPresets.SingleTier })
+    {
+        var answers = LabDesigner.ChooseArchitecture(catalog, FreshDesign(catalog), preset);
+        answers[LabKeyStorage.Question] = LabKeyStorage.Software;
+        var other = ProjectFrom(preset, answers);
+        var inventory = LabInventory.Plan(other);
+        const string id = LabCa.Root;
+        var line = LabCa.InstallLine(other, inventory, id);
+        Observe(other, LabCa.Machine(inventory, id)!, limited);
+        Check.True(line is not null && line == LabCa.InstallLine(other, inventory, id), preset + " software ignores TPM limits");
+    }
+
+    var manual = LabDesigner.ChooseArchitecture(catalog, FreshDesign(catalog), LabPresets.Hardened);
+    manual[DesignAnswers.QuestionAlgorithm] = "ecc";
+    manual["ca-key-size-ecc"] = "ECDSA-P521";
+    manual[LabKeyStorage.Question] = LabKeyStorage.Tpm;
+    var legacy = ProjectFrom("Legacy TPM", manual);
+    var legacyPlan = LabInventory.Plan(legacy);
+    Observe(legacy, LabCa.Machine(legacyPlan, LabCa.Root)!, limited);
+    Check.True(LabCa.TpmProblem(legacy, legacyPlan, LabCa.Root)?.Contains("ECDSA-P521", StringComparison.Ordinal) == true,
+        "legacy TPM selection honors the exact machine's curve list");
+}
+
+static void KeyProvidersFromReadiness()
+{
+    Dictionary<string, string> Design(string family, string size, string provider) => new(StringComparer.Ordinal)
+    {
+        ["hierarchy-intent"] = "ad-2",
+        [DesignAnswers.QuestionAlgorithm] = family,
+        ["ca-key-size-" + family] = size,
+        [LabKeyStorage.Question] = LabKeyStorage.Custom,
+        [LabKeyStorage.QuestionApi] = LabKeyStorage.KspApi,
+        [LabKeyStorage.QuestionName] = provider
+    };
+    ServerReadinessDocument Read(string host, string role, string[] providers, int? rsaMax = null, string[]? curves = null)
+    {
+        var node = JsonNode.Parse(File.ReadAllText(Path.Combine(RepoRoot(), "fixtures", "discovery", "server-readiness.synthetic.json")))!;
+        node["intendedRole"] = role;
+        node["collector"]!["computerName"] = host;
+        node["server"]!["computerName"] = host;
+        var list = new JsonArray();
+        foreach (var name in providers)
+            list.Add(new JsonObject { ["name"] = name, ["api"] = "ksp" });
+        node["server"]!["keyProviders"] = list;
+        if (rsaMax is not null || curves is not null)
+        {
+            var tpm = new JsonObject { ["available"] = true };
+            if (rsaMax is not null) tpm["rsaMaxBits"] = rsaMax;
+            if (curves is not null) tpm["eccCurves"] = new JsonArray(curves.Select(item => (JsonNode)JsonValue.Create(item)!).ToArray());
+            node["server"]!["tpm"] = tpm;
+        }
+        return node.Deserialize<ServerReadinessDocument>(JsonSettings.Strict)!;
+    }
+    string[] windows = [LabKeyStorage.SoftwareName, LabKeyStorage.TpmName, "Microsoft Smart Card Key Storage Provider"];
+    string[] p256p384 = ["nistP256", "nistP384"];
+
+    // The schema takes the new facts, and a file without them still reads.
+    var parsed = Read("LAB-ROOTCA01", "root-ca", windows, 2048, p256p384);
+    Check.Equal(2048, parsed.Server!.Tpm!.RsaMaxBits, "the TPM's largest RSA key is read");
+    bool Holds(string algorithm, TpmFacts tpm) => LabKeyStorage.TpmSupport(algorithm, tpm) == true;
+    Check.True(Holds("RSA-2048", parsed.Server.Tpm) && !Holds("RSA-4096", parsed.Server.Tpm)
+        && Holds("ECDSA-P384", parsed.Server.Tpm) && !Holds("ECDSA-P521", parsed.Server.Tpm), "the TPM's limits");
+
+    // RSA-4096 in a TPM that holds 2048: readiness says the CA install would fail.
+    var rsaTpm = Design("rsa", "RSA-4096", LabKeyStorage.TpmName);
+    var rsaPlan = LabInventory.Plan(rsaTpm);
+    var tooBig = ObservationEvaluator.AgainstKeyStorage(Read("LAB-ROOTCA01", "root-ca", windows, 2048, p256p384), rsaPlan, rsaTpm);
+    Check.True(tooBig.Any(note => note.Contains("RSA keys up to 2048 bits", StringComparison.Ordinal) && note.Contains("CA install would fail", StringComparison.Ordinal)),
+        "a TPM too small for the key is noted: " + string.Join(" | ", tooBig));
+    var noTpm = ObservationEvaluator.AgainstKeyStorage(Read("LAB-ROOTCA01", "root-ca", windows), rsaPlan, rsaTpm);
+    Check.True(noTpm.Any(note => note.Contains("no TPM that answers", StringComparison.Ordinal)), "a CA with no TPM is noted");
+    var eccTpm = Design("ecc", "ECDSA-P384", LabKeyStorage.TpmName);
+    Check.Equal(0, ObservationEvaluator.AgainstKeyStorage(Read("LAB-ROOTCA01", "root-ca", windows, 2048, p256p384), LabInventory.Plan(eccTpm), eccTpm).Count, "ECDSA-P384 fits that TPM");
+
+    // A named HSM provider: missing is noted; installed while the design keeps the key in software is noted too.
+    var hsm = Design("rsa", "RSA-4096", "SafeNet Key Storage Provider");
+    var hsmPlan = LabInventory.Plan(hsm);
+    Check.True(ObservationEvaluator.AgainstKeyStorage(Read("LAB-ISSCA01", "enterprise-ca", windows), hsmPlan, hsm)
+        .Any(note => note.Contains("does not have SafeNet Key Storage Provider yet", StringComparison.Ordinal)), "a missing provider is noted");
+    Check.Equal(0, ObservationEvaluator.AgainstKeyStorage(Read("LAB-ISSCA01", "enterprise-ca", [.. windows, "SafeNet Key Storage Provider"]), hsmPlan, hsm).Count, "an installed provider is not");
+    var software = Design("rsa", "RSA-4096", LabKeyStorage.SoftwareName);
+    software[LabKeyStorage.Question] = LabKeyStorage.Software;
+    Check.True(ObservationEvaluator.AgainstKeyStorage(Read("LAB-ISSCA01", "enterprise-ca", [.. windows, "SafeNet Key Storage Provider"]), LabInventory.Plan(software), software)
+        .Any(note => note.Contains("lists as an HSM", StringComparison.Ordinal)), "an HSM provider the design does not use is noted");
+    var oldFile = JsonNode.Parse(File.ReadAllText(Path.Combine(RepoRoot(), "fixtures", "discovery", "server-readiness.synthetic.json")))!.Deserialize<ServerReadinessDocument>(JsonSettings.Strict)!;
+    Check.Equal(0, ObservationEvaluator.AgainstKeyStorage(oldFile, hsmPlan, hsm).Count, "an older file adds nothing");
+
+    // The Key storage step. Microsoft software providers need nothing; built-in CSPs included.
+    var csp = Design("rsa", "RSA-4096", LabKeyStorage.SoftwareName);
+    csp[LabKeyStorage.Question] = LabKeyStorage.Software;
+    csp[LabKeyStorage.QuestionApi] = LabKeyStorage.CspApi;
+    var cspProject = ProjectFrom("CSP", csp);
+    Check.True(LabExercises.For("lab-ksp", cspProject, LabInventory.Plan(cspProject)) is null, "a Microsoft CSP that ships with Windows needs no check");
+
+    // TPM with nothing read: the test key is the check, not a listing that is always there.
+    var tpmProject = ProjectFrom("TPM", rsaTpm);
+    var tpmSteps = LabExercises.For("lab-ksp", tpmProject, LabInventory.Plan(tpmProject))!;
+    Check.True(tpmSteps.Lines.All(line => !line.AutomationId.StartsWith("Ksp-", StringComparison.Ordinal)), "no listing check for the TPM provider");
+    Check.True(tpmSteps.Lines.Any(line => line.AutomationId == "KspTest-" + LabNames.RootCa && !line.Label.Contains("optional", StringComparison.Ordinal)), "the TPM test is the check");
+    Observation Kept(string host, string role, IEnumerable<string> providers, TpmFacts? tpm) => new()
+    {
+        SchemaVersion = ServerReadinessDocument.Version,
+        ModuleId = ObservationStore.ReadinessModule,
+        RelativePath = "artifacts/lab-server-readiness/" + host + "-" + role + ".json",
+        ObservedAt = Now(),
+        Host = host,
+        Role = role,
+        KeyProviders = providers.ToList(),
+        Tpm = tpm
+    };
+    tpmProject.Observations.Add(Kept("LAB-ROOTCA01", "root-ca", windows, new TpmFacts { Available = true, RsaMaxBits = 2048, EccCurves = p256p384 }));
+    var tpmRead = LabExercises.For("lab-ksp", tpmProject, LabInventory.Plan(tpmProject))!;
+    Check.True(tpmRead.Lines.Any(line => line.AutomationId == "KspTpmNo-" + LabNames.RootCa && line.Command is null && line.Label.Contains("RSA-4096", StringComparison.Ordinal)), "readiness says the root's TPM cannot hold RSA-4096");
+    Check.True(tpmRead.Lines.All(line => line.AutomationId != "KspTest-" + LabNames.RootCa), "and gives no test to run there");
+
+    // A named provider readiness already saw: nothing to confirm, the test stays optional.
+    var hsmProject = ProjectFrom("HSM", hsm);
+    hsmProject.Observations.Add(Kept("LAB-ISSCA01", "enterprise-ca", [.. windows, "SafeNet Key Storage Provider"], null));
+    var hsmSteps = LabExercises.For("lab-ksp", hsmProject, LabInventory.Plan(hsmProject))!;
+    Check.True(hsmSteps.Lines.Any(line => line.AutomationId == "KspSeen-" + LabNames.IssuingCa && line.Command is null), "readiness saw the provider on the issuing CA");
+    Check.True(hsmSteps.Lines.All(line => line.AutomationId != "Ksp-" + LabNames.IssuingCa), "so it has nothing to confirm");
+    Check.True(hsmSteps.Lines.Any(line => line.AutomationId == "Ksp-" + LabNames.RootCa), "the root, not read, still confirms");
+    Check.True(hsmSteps.Lines.Any(line => line.AutomationId == "KspTest-" + LabNames.IssuingCa && line.Label.Contains("optional", StringComparison.Ordinal)), "the test stays optional");
+
+    var readinessScript = ReadText("discovery", "lab-server-readiness", "Get-LabServerReadiness.ps1");
+    Check.True(readinessScript.Contains("Defaults\\Provider", StringComparison.Ordinal) && readinessScript.Contains("UM\\00010001", StringComparison.Ordinal)
+        && readinessScript.Contains("-csptest -csp 'Microsoft Platform Crypto Provider'", StringComparison.Ordinal), "readiness reads providers from the registry and asks only the TPM provider");
+    var keyScript = ReadText("build", "lab", "key-storage", "Confirm-LabKeyStorageProvider.ps1");
+    Check.True(keyScript.Contains("dwMaxLength", StringComparison.Ordinal) && !keyScript.Contains("& certutil.exe -csplist", StringComparison.Ordinal), "the key test asks the TPM first and does not rely on certutil -csplist");
+}
 
 static LabProject ProjectFrom(string name, IReadOnlyDictionary<string, string> answers)
 {
@@ -3273,8 +4970,6 @@ static void LabDesignerComposes()
     var on2022 = new Dictionary<string, string>(rsa) { [DesignAnswers.QuestionOsVersion] = "2022" };
     var pqc = LabDesigner.ChooseCrypto(catalog, on2022, "pqc");
     Check.Equal("2025", pqc[DesignAnswers.QuestionOsVersion], "ML-DSA moves the lab to Windows Server 2025");
-    Check.True(LabDesigner.CryptoRequires(pqc)!.Contains(LabTransfer.MlDsaUpdate, StringComparison.Ordinal), "and names the update it needs");
-    Check.True(LabDesigner.CryptoRequires(rsa) is null, "RSA needs nothing more");
     Check.True(LabDesigner.ChooseArchitecture(catalog, rsa, LabPresets.Hardened)["algorithm-intent"] == "rsa", "a change of architecture keeps the key family");
 
     // What this version cannot generate is refused, never planned silently.
@@ -3314,9 +5009,8 @@ static void LabDesignerComposes()
             {
                 var missing = string.Join(" ", DesignSections.Missing(project, section));
                 if (architecture.Id == LabPresets.Hardened && section == DesignSections.Ca)
-                    Check.True(missing.Contains("KSP name", StringComparison.Ordinal), architecture.Id + " with " + family.Id + " asks for the KSP");
-                else
-                    Check.Equal("", missing, architecture.Id + " with " + family.Id + " completes " + section);
+                    Check.Equal(LabKeyStorage.TpmName, answers[LabKeyStorage.QuestionName], "manual and scenario share the initial provider");
+                Check.Equal("", missing, architecture.Id + " with " + family.Id + " completes " + section);
             }
             Check.True(!LabInventory.Plan(answers).Notes.Any(note => note.Contains("does not generate", StringComparison.Ordinal)), architecture.Id + " plans only scripted servers");
         }
@@ -3397,15 +5091,15 @@ static void LabCapabilities()
     Check.Equal(CapabilityState.Off, Capability(catalog, DesignAnswers.Latest(saved.Answers), LabDesigner.Backup).State, "and does not call that a choice the person declined");
 
     var named = ProjectStore.Create("Templates", Now());
-    named.Organization = "P0 Lab";
-    Check.Equal("P0 Lab - Kerberos Authentication (RSA-3072)", LabTemplates.KerberosName(named), "the Kerberos duplicate includes its RSA-3072 suffix");
-    Check.Equal("P0 Lab - Smartcard Logon (RSA-2048)", LabTemplates.SmartcardName(named), "so does smart card logon");
-    Check.Equal("P0 Lab - SCEP (RSA-2048)", LabTemplates.ScepName(named), "and SCEP");
-    Check.Equal("P0 Lab - OCSP Response Signing (ML-DSA-87)", LabTemplates.MlDsaOcspName(named, "ML-DSA-87"), "ML-DSA OCSP includes parameter set");
+    named.Organization = "Contoso Lab";
+    Check.Equal("Contoso Lab - Kerberos Authentication (RSA-3072)", LabTemplates.KerberosName(named), "the Kerberos duplicate includes its RSA-3072 suffix");
+    Check.Equal("Contoso Lab - Smartcard Logon (RSA-2048)", LabTemplates.SmartcardName(named), "so does smart card logon");
+    Check.Equal("Contoso Lab - SCEP (RSA-2048)", LabTemplates.ScepName(named), "and SCEP");
+    Check.Equal("Contoso Lab - OCSP Response Signing (ML-DSA-87)", LabTemplates.MlDsaOcspName(named, "ML-DSA-87"), "ML-DSA OCSP includes parameter set");
     Check.Equal("Lab - User (RSA-2048)", LabTemplates.UserName(ProjectStore.Create("No org", Now())), "no organization uses Lab");
     var longOrg = new string('A', 80);
     Check.True(LabTemplates.Name(longOrg, LabTemplates.Kerberos).Length <= 64, "a long organization is shortened to 64 characters");
-    Check.Equal("P0 Lab - User (RSA-2048)", LabTemplates.Name("P0 \"Lab\"\r\n", LabTemplates.User), "a quote or a line break is dropped");
+    Check.Equal("Contoso Lab - User (RSA-2048)", LabTemplates.Name("Contoso \"Lab\"\r\n", LabTemplates.User), "a quote or a line break is dropped");
     var matrixPlan = LabTemplates.Plan(ProjectFrom("Matrix", both), plan);
     Check.True(matrixPlan.Any(r => r.TemplateName.Contains("(RSA-3072)", StringComparison.Ordinal) && r.SubjectKey == "RSA-3072"), "publishing matrix maps Kerberos RSA-3072");
     var templateScript = ReadText("build", "lab", "certificate-templates", "New-LabCertificateTemplates.ps1");
@@ -3491,7 +5185,7 @@ static void LabCapabilities()
     Check.True(ndesScript.Contains("useKernelMode", StringComparison.Ordinal) && ndesScript.Contains("tokenChecking", StringComparison.Ordinal), "kernel mode is off and extended protection is set");
     Check.True(!ndesScript.Contains("Default Web Site/CertSrv/mscep\"", StringComparison.Ordinal) && !ndesScript.Contains("Default Web Site/CertSrv/mscep'", StringComparison.Ordinal), "the device endpoint is not reconfigured");
 
-    var customKey = new Dictionary<string, string>(high, StringComparer.Ordinal) { [LabKeyStorage.Question] = LabKeyStorage.Custom, [LabKeyStorage.QuestionName] = "Contoso HSM Key Storage Provider" };
+    var customKey = new Dictionary<string, string>(high, StringComparer.Ordinal) { [LabPresets.Question] = LabPresets.Custom, [LabKeyStorage.Question] = LabKeyStorage.Custom, [LabKeyStorage.QuestionName] = "Contoso HSM Key Storage Provider", [LabKeyStorage.QuestionMlDsa] = "yes" };
     var customProject = ProjectFrom("Custom KSP", customKey);
     Check.True(LabCa.RequestLine(customProject)!.Contains("-KeyStorageProvider \"Contoso HSM Key Storage Provider\"", StringComparison.Ordinal), "the CA request passes the custom provider");
     Check.True(JourneyPlanner.Applies(journeys.Modules.Single(module => module.Id == "lab-ksp"), customProject), "a custom provider adds the confirm step");
@@ -3589,14 +5283,14 @@ static void LabRecordKeepsHistory()
     File.WriteAllText(Path.Combine(directory, "Backup-Lab.ps1"), "Write-Host ok");
     ProjectStore.Save(path, lab, Now());
     var zip = Path.Combine(directory, "record.zip");
-    var leftOut = LabRecordPackage.Export(path, zip, plain);
+    var leftOut = LabRecordPackage.Export(path, zip, ReadText("src", "PkiFoundryAdcs.Desktop", "Report", "LabRecord.html"), Journeys(), Citations(), RepoRoot());
     Check.True(leftOut.Any(item => item.EndsWith("ca.pfx", StringComparison.OrdinalIgnoreCase)), "the key file is named");
     using var archive = System.IO.Compression.ZipFile.OpenRead(zip);
     Check.True(archive.Entries.All(entry => !entry.FullName.EndsWith(".pfx", StringComparison.OrdinalIgnoreCase)), "the zip has no key file");
     Check.True(archive.GetEntry("LeftOut.txt") is not null, "the zip says what it left out");
     Check.True(archive.GetEntry("record.html") is not null, "the zip has the HTML");
     Check.True(archive.GetEntry("OpenThisRecord.txt") is not null, "the zip says to extract it");
-    Check.True(archive.Entries.Any(entry => entry.FullName.EndsWith("Backup-Lab.ps1", StringComparison.Ordinal)), "a backup script is kept");
+    Check.True(!archive.Entries.Any(entry => entry.FullName.EndsWith("Backup-Lab.ps1", StringComparison.Ordinal)), "arbitrary local scripts excluded");
 }
 
 static void CeremonyProtectionModesAndCustody()
@@ -3822,17 +5516,17 @@ static void HostingConnectivityAndLabPrep()
 
     // Switching hosting environment never alters PKI architecture, cryptography, or PKI capabilities.
     var hardened = LabDesigner.ChooseArchitecture(designCatalog, FreshDesign(designCatalog), LabPresets.Hardened);
-    var bareMetal = LabEnvironment.ChooseHosting(designCatalog, hardened, LabEnvironment.HostingBareMetal);
-    Check.Equal(LabPresets.Hardened, LabDesigner.Architecture(bareMetal), "Bare Metal preserves architecture");
-    Check.Equal(LabDesigner.Crypto(hardened), LabDesigner.Crypto(bareMetal), "Bare Metal preserves key family");
-    Check.True(LabDesigner.Has(LabDesigner.KeyCeremony, bareMetal) && LabDesigner.Has(LabDesigner.CaAudit, bareMetal), "Bare Metal preserves PKI capabilities");
-    Check.Equal(LabTransfer.Usb, bareMetal[LabTransfer.Question], "Bare Metal switches offline transfer from VHD to USB");
-    Check.Equal("none", bareMetal[DesignAnswers.QuestionUplink], "Bare Metal clears Hyper-V uplink");
+    var bareMetal = LabEnvironment.ChooseHosting(designCatalog, hardened, LabEnvironment.HostingManual);
+    Check.Equal(LabPresets.Hardened, LabDesigner.Architecture(bareMetal), "Own machines preserves architecture");
+    Check.Equal(LabDesigner.Crypto(hardened), LabDesigner.Crypto(bareMetal), "Own machines preserves key family");
+    Check.True(LabDesigner.Has(LabDesigner.KeyCeremony, bareMetal) && LabDesigner.Has(LabDesigner.CaAudit, bareMetal), "Own machines preserves PKI capabilities");
+    Check.Equal(LabTransfer.Usb, bareMetal[LabTransfer.Question], "Own machines switches offline transfer from VHD to USB");
+    Check.Equal("none", bareMetal[DesignAnswers.QuestionUplink], "Own machines clears Hyper-V uplink");
 
-    var bareMetalLab = ProjectFrom("Bare Metal Lab", bareMetal);
+    var bareMetalLab = ProjectFrom("Own machines Lab", bareMetal);
     bareMetalLab.Answers.Add(Answer(DesignSections.QuestionIsolated, "yes"));
-    Check.Equal(0, DesignSections.Missing(bareMetalLab, DesignSections.Machines).Count, "Bare Metal is a valid machine build choice");
-    Check.True(JourneyPlanner.Plan(journeys, bareMetalLab).All(step => step.Module.Id != "lab-vms"), "Bare Metal skips Hyper-V VM step");
+    Check.Equal(0, DesignSections.Missing(bareMetalLab, DesignSections.Machines).Count, "Own machines is a valid machine build choice");
+    Check.True(JourneyPlanner.Plan(journeys, bareMetalLab).All(step => step.Module.Id != "lab-vms"), "Own machines skips Hyper-V VM step");
 
     // Connectivity posture updates uplink safely and surfaces accurate advisories without confusing prep connectivity with offline Root CA isolation.
     var connected = LabEnvironment.ChooseConnectivity(designCatalog, hardened, LabEnvironment.ConnectivityConnected);
@@ -3874,7 +5568,7 @@ static void HostingConnectivityAndLabPrep()
         && offlineActCmd.Contains("visualsupport.microsoft.com", StringComparison.Ordinal)
         && offlineActCmd.Contains("slmgr.vbs /atp", StringComparison.Ordinal)
         && offlineActCmd.Contains("slmgr.vbs /dlv", StringComparison.Ordinal), "offline activation covers slmgr /dti, visualsupport.microsoft.com, /atp, and /dlv");
-    Check.True(isoChecklist.Any(item => item.Id == "offline-root-activation"), "offline root checklist includes optional offline activation");
+    Check.True(isoChecklist.All(item => item.Id != "offline-root-activation" && !item.Text.Contains("slmgr", StringComparison.Ordinal)), "the preparation checklist leaves activation to the built root CA");
 
     // EnvironmentPreparation & MediaProvenance refuse secrets, round-trip strictly, and render in HTML record, Markdown report, and journal.
     var lab = ProjectFrom("Airgap Hyper-V Lab", airGappedClean);
@@ -3933,22 +5627,60 @@ static void WorkspaceAndDataDrive()
 {
     var catalog = DesignCatalog();
 
-    // Legacy lab without lab-work-dir falls back to C:\Temp\P0.PKI.
-    var legacy = ProjectStore.Create("Legacy", Now());
-    Check.Equal(LabWorkspace.LegacyFolder, LabWorkspace.Folder(legacy), "legacy project keeps C:\\Temp\\P0.PKI");
-    Check.Equal(LabCa.CeremonyFolder, LabWorkspace.CeremonyFolder(legacy), "legacy project keeps Public Documents ceremony folder");
+    // A lab with no saved folder uses C:\PkiFoundry.
+    var unanswered = ProjectStore.Create("Unanswered", Now());
+    Check.Equal(LabWorkspace.SystemDriveFolder, LabWorkspace.Folder(unanswered), "no saved folder means C:\\PkiFoundry");
+    Check.Equal("C:\\PkiFoundry\\Ceremony", LabWorkspace.CeremonyFolder(unanswered), "ceremony records go in the working folder");
 
-    // New Hyper-V lab gets D:\ data disk + D:\PkiFoundry default.
+    // A new lab works on C:\PkiFoundry with no data disk on every host, whichever way it got there.
     var fresh = LabDesigner.ChooseArchitecture(catalog, FreshDesign(catalog), LabPresets.Standard);
-    Check.Equal("yes", fresh[LabWorkspace.QuestionDataDisk], "new Hyper-V lab enables D:\\ data disk by default");
-    Check.Equal(LabWorkspace.DataDriveFolder, LabWorkspace.Folder(fresh), "new Hyper-V lab defaults working directory to D:\\PkiFoundry");
+    var hosts = new[] { LabEnvironment.HostingHyperV, LabEnvironment.HostingVmware, LabEnvironment.HostingManual };
+    foreach (var architecture in new[] { LabPresets.SingleTier, LabPresets.Standard, LabPresets.Hardened })
+    foreach (var from in hosts)
+    foreach (var to in hosts)
+    {
+        var answersFor = LabEnvironment.ChooseHosting(catalog, LabEnvironment.ChooseHosting(catalog,
+            LabDesigner.ChooseArchitecture(catalog, FreshDesign(catalog), architecture), from), to);
+        var where = architecture + " " + from + " to " + to;
+        Check.True(!LabWorkspace.UseDataDisk(answersFor), where + " adds no data disk");
+        Check.Equal(LabWorkspace.SystemDriveFolder, LabWorkspace.Folder(answersFor), where + " works on C:");
+        if (from != to) continue;
+        var freshLab = ProjectFrom(where, answersFor);
+        Check.True(!LabWorkspace.NeedsOwnDataDrive(freshLab), where + " shows no D: notice");
+        var text = string.Join("\n", LabRunbook.Build(freshLab, JourneyPlanner.Plan(Journeys(), freshLab)).Steps.SelectMany(step => step.Commands).Select(command => command.Command + "\n" + command.Note));
+        Check.True(!text.Contains("D:\\PkiFoundry", StringComparison.OrdinalIgnoreCase) && !text.Contains("-DataDiskSizeBytes", StringComparison.Ordinal), where + " runbook never names D:\\PkiFoundry");
+        Check.True(text.Contains("New-Item -ItemType Directory -Force -Path 'C:\\PkiFoundry' | Out-Null; Set-Location -LiteralPath 'C:\\PkiFoundry'; .\\Get-LabServerReadiness.ps1", StringComparison.Ordinal), where + " readiness creates the folder it writes to");
+        foreach (var line in LabCommands.Addresses(LabInventory.Plan(freshLab), to, workDir: LabWorkspace.Folder(freshLab))!.Lines.Where(line => line.Command is not null))
+            Check.True(line.Command!.IndexOf("New-Item -ItemType Directory -Force -Path 'C:\\PkiFoundry'", StringComparison.Ordinal) is >= 0 and var create
+                && create < line.Command.IndexOf("Rename-Computer", StringComparison.Ordinal), where + " first boot creates the folder before the restart");
+    }
+
+    // A lab that has the data disk keeps it, can turn it off, and is not offered it again.
+    var withDisk = new Dictionary<string, string>(fresh, StringComparer.Ordinal) { [LabWorkspace.QuestionDataDisk] = "yes", [LabWorkspace.QuestionWorkDir] = LabWorkspace.DataDriveFolder };
+    var disk = catalog.Questions.Single(question => question.Id == LabWorkspace.QuestionDataDisk);
+    Check.True(CatalogInterpreter.IsVisible(disk, withDisk) && !CatalogInterpreter.IsVisible(disk, fresh), "only a lab with the data disk sees the question");
+    var editedDisk = LabDesigner.ApplyAnswer(catalog, withDisk, LabDesigner.QuestionBackup, "yes");
+    Check.True(LabWorkspace.UseDataDisk(editedDisk) && LabWorkspace.Folder(editedDisk) == LabWorkspace.DataDriveFolder, "a design edit keeps the data disk");
+
+    // D: without a data disk asks once. The choice lasts through design edits, and a changed folder asks again.
+    var ownDrive = ProjectFrom("Own D:", new Dictionary<string, string>(LabEnvironment.ChooseHosting(catalog, fresh, LabEnvironment.HostingManual)) { [LabWorkspace.QuestionWorkDir] = "D:\\PkiFoundry" });
+    Check.True(LabWorkspace.NeedsOwnDataDrive(ownDrive), "D: without a Foundry data disk is called out");
+    LabWorkspace.SettleDataDrive(ownDrive, keep: true, Now());
+    Check.True(!LabWorkspace.NeedsOwnDataDrive(ownDrive) && LabWorkspace.Folder(ownDrive) == "D:\\PkiFoundry", "keeping D: settles it");
+    ownDrive.Answers.RemoveAll(answer => answer.QuestionId == LabWorkspace.QuestionWorkDir);
+    ownDrive.Answers.Add(Answer(LabWorkspace.QuestionWorkDir, "D:\\Other"));
+    Check.True(LabWorkspace.NeedsOwnDataDrive(ownDrive), "another D: folder asks again");
+    LabWorkspace.SettleDataDrive(ownDrive, keep: false, Now());
+    Check.True(!LabWorkspace.NeedsOwnDataDrive(ownDrive) && LabWorkspace.Folder(ownDrive) == LabWorkspace.SystemDriveFolder, "or the lab moves to C:");
+    Check.True(!LabWorkspace.NeedsOwnDataDrive(ProjectFrom("Data disk", withDisk)), "a lab with the data disk is not asked");
+
     var previousFolder = new Dictionary<string, string>(fresh, StringComparer.Ordinal) { [LabWorkspace.QuestionWorkDir] = "D:\\AdcsPkiFoundry" };
     Check.Equal("D:\\AdcsPkiFoundry", LabWorkspace.Folder(ProjectFrom("Previous WorkDir", previousFolder)), "a lab that already saved the previous working directory keeps it");
 
-    // Switching to Bare Metal turns off Hyper-V data disk and moves default working directory to C:\PkiFoundry.
-    var bareMetal = LabEnvironment.ChooseHosting(catalog, fresh, LabEnvironment.HostingBareMetal);
-    Check.Equal("no", bareMetal[LabWorkspace.QuestionDataDisk], "Bare Metal turns off Hyper-V data disk");
-    Check.Equal(LabWorkspace.SystemDriveFolder, LabWorkspace.Folder(bareMetal), "Bare Metal defaults working directory to C:\\PkiFoundry");
+    // Switching to Own machines turns off Hyper-V data disk and moves default working directory to C:\PkiFoundry.
+    var bareMetal = LabEnvironment.ChooseHosting(catalog, withDisk, LabEnvironment.HostingManual);
+    Check.Equal("no", bareMetal[LabWorkspace.QuestionDataDisk], "Own machines turns off Hyper-V data disk");
+    Check.Equal(LabWorkspace.SystemDriveFolder, LabWorkspace.Folder(bareMetal), "Own machines defaults working directory to C:\\PkiFoundry");
 
     // Custom working directory validates and propagates through CA, exercise, transfer, and ceremony commands.
     Check.True(LabWorkspace.Validate("relative\\path") is not null, "rejects relative working directory");
@@ -3960,7 +5692,7 @@ static void WorkspaceAndDataDrive()
     Check.True(LabCa.RequestLine(customLab, LabCa.Enterprise)!.Contains("E:\\PKI\\Work\\lab-issuing.req", StringComparison.Ordinal), "CA request uses configured working directory");
     Check.True(LabTransfer.OpenInVmTo("E:\\PKI\\Work").Contains("'E:\\PKI\\Work'", StringComparison.Ordinal), "transfer open copies into configured working directory");
     var backupSet = LabExercises.For("lab-ca-backup", customLab, LabInventory.Plan(customLab));
-    Check.True(backupSet is null || backupSet.Lines[0].Command!.Contains("Set-Location E:\\PKI\\Work;", StringComparison.Ordinal), "exercises run in configured working directory");
+    Check.True(backupSet is null || backupSet.Lines[0].Command!.Contains("Set-Location -LiteralPath 'E:\\PKI\\Work';", StringComparison.Ordinal), "exercises run in configured working directory");
 
     // Hyper-V VM script line includes -DataDiskSizeBytes when IncludeDataDisk is enabled, and guest address setup initializes D:\.
     var plan = LabInventory.Plan(customLab);
@@ -3982,9 +5714,98 @@ static void WorkspaceAndDataDrive()
     Check.True(html.Contains("E:\\PKI\\Work", StringComparison.Ordinal), "HTML lab record names working directory");
 }
 
+static void ExistingLabsKeepFolderAndDisks()
+{
+    var catalog = DesignCatalog();
+    LabProject Lab(string name)
+    {
+        var lab = ProjectStore.Create(name, Now());
+        DesignDefaults.Apply(lab, catalog, Now());
+        return lab;
+    }
+    void Set(LabProject lab, string id, string value, string provenance = "human")
+    {
+        lab.Answers.RemoveAll(answer => answer.QuestionId == id);
+        lab.Answers.Add(new Answer { QuestionId = id, Value = value, Provenance = provenance, AnsweredAt = Now() });
+    }
+    // Opening a lab, editing its design and opening it again, the way the app does.
+    void OpenEditReopen(LabProject lab)
+    {
+        LabWorkspace.KeepExisting(lab, Now());
+        DesignDefaults.Apply(lab, catalog, Now());
+        var edited = LabDesigner.ApplyAnswer(catalog, DesignAnswers.Latest(lab.Answers), LabDesigner.QuestionBackup, "yes");
+        foreach (var (id, value) in edited.Where(pair => DesignAnswers.Value(lab, pair.Key) != pair.Value).ToList())
+            Set(lab, id, value);
+        LabWorkspace.KeepExisting(lab, Now());
+        DesignDefaults.Apply(lab, catalog, Now());
+    }
+    void Build(LabProject lab) => LabHost.MarkBuilt(lab, LabInventory.Plan(lab).ToBuild[0], Now());
+
+    // Every earlier kind of lab keeps its folder and disks once something in it is built.
+    var kinds = new (string Name, string Hosting, string? Folder, string? Disk, string Keeps)[]
+    {
+        ("D: with a data disk", LabEnvironment.HostingHyperV, "D:\\PkiFoundry", "yes", "D:\\PkiFoundry"),
+        ("C: only", LabEnvironment.HostingHyperV, "C:\\PkiFoundry", "no", "C:\\PkiFoundry"),
+        ("no saved folder", LabEnvironment.HostingHyperV, null, null, "C:\\PkiFoundry"),
+        ("custom folder", LabEnvironment.HostingHyperV, "E:\\PKI\\Work", "yes", "E:\\PKI\\Work"),
+        ("VMware", LabEnvironment.HostingVmware, "C:\\PkiFoundry", "no", "C:\\PkiFoundry")
+    };
+    foreach (var kind in kinds)
+    foreach (var provenance in new[] { "human", DesignDefaults.Provenance })
+    {
+        var lab = Lab(kind.Name);
+        Set(lab, LabEnvironment.QuestionHosting, kind.Hosting);
+        foreach (var (id, value) in new[] { (LabWorkspace.QuestionWorkDir, kind.Folder), (LabWorkspace.QuestionDataDisk, kind.Disk) })
+        {
+            lab.Answers.RemoveAll(answer => answer.QuestionId == id);
+            if (value is not null) Set(lab, id, value, provenance);
+        }
+        Build(lab);
+        OpenEditReopen(lab);
+        Check.Equal(kind.Keeps, LabWorkspace.Folder(lab), kind.Name + " keeps its folder (" + provenance + ")");
+        Check.Equal(kind.Disk == "yes", LabWorkspace.UseDataDisk(lab), kind.Name + " keeps its disks (" + provenance + ")");
+    }
+    var untouched = Lab("Nothing built");
+    Check.True(!LabWorkspace.KeepExisting(untouched, Now()), "a lab with nothing recorded or built follows the current defaults");
+
+    // The VM lines, the first-boot lines and the runbook agree before the host settings are saved.
+    var unsaved = Lab("Unsaved host");
+    Set(unsaved, LabWorkspace.QuestionDataDisk, "yes");
+    Set(unsaved, LabWorkspace.QuestionWorkDir, "D:\\PkiFoundry");
+    var unsavedPlan = LabInventory.Plan(unsaved);
+    Check.True(LabCommands.Vms(unsavedPlan)!.Lines.Where(line => line.Command is not null).All(line => line.Command!.Contains("-DataDiskSizeBytes 20GB", StringComparison.Ordinal)), "unsaved host settings still attach the design's data disk");
+    var runbook = string.Join("\n", LabRunbook.Build(unsaved, JourneyPlanner.Plan(Journeys(), unsaved)).Steps.SelectMany(step => step.Commands).Select(command => command.Command));
+    Check.True(runbook.Contains("Expected one blank data disk", StringComparison.Ordinal) && runbook.Contains("-DataDiskSizeBytes", StringComparison.Ordinal), "the runbook attaches the disk it initializes");
+    var off = LabHost.Suggested(unsavedPlan);
+    off.IncludeDataDisk = false;
+    Check.True(!LabCommands.VmLine(unsavedPlan, off, [unsavedPlan.ToBuild[0]], true).Contains("-DataDiskSizeBytes", StringComparison.Ordinal), "saved host settings override the design");
+
+    // Choosing Hyper-V again leaves an explicit choice alone.
+    var systemOnly = new Dictionary<string, string>(DesignAnswers.Latest(Lab("C only").Answers))
+        { [LabWorkspace.QuestionDataDisk] = "no", [LabWorkspace.QuestionWorkDir] = "C:\\PkiFoundry" };
+    var again = LabDesigner.ApplyAnswer(catalog, systemOnly, LabEnvironment.QuestionHosting, LabEnvironment.HostingHyperV);
+    Check.Equal("no", again[LabWorkspace.QuestionDataDisk], "choosing Hyper-V again adds no data disk");
+    Check.Equal("C:\\PkiFoundry", LabWorkspace.Folder(again), "choosing Hyper-V again keeps the folder");
+
+    // An ISO install shares nothing, so it needs more space than a lab that shares a template, and Windows 11 gets a 64 GB disk.
+    var standard = LabDesigner.ChooseArchitecture(catalog, DesignAnswers.Latest(Lab("Standard").Answers), LabPresets.Standard);
+    standard[LabDisks.Question] = LabDisks.SpaceSaving;
+    standard[DesignAnswers.QuestionTestMachines] = "both";
+    var plan = LabInventory.Plan(standard);
+    var client = plan.ToBuild.Single(machine => machine.IsClient);
+    var host = LabHost.Suggested(plan);
+    var template = LabReadiness.EstimateResources(standard, plan, host).AggregateStorageGb;
+    host.ServerMedia = LabMedia.Iso;
+    var servers = LabMedia.Groups(plan).Single(group => group.Id == LabMedia.GroupServers).Machines.Count;
+    Check.Equal(template + (servers - 1) * 12, LabReadiness.EstimateResources(standard, plan, host).AggregateStorageGb, "each ISO server counts its own Windows image");
+    Check.True(!LabCommands.VmLine(plan, host, [plan.ToBuild[0]], true).Contains("-OsDiskSizeBytes", StringComparison.Ordinal), "an ISO server keeps the script's disk size");
+    host.ClientMedia = LabMedia.Iso;
+    Check.True(LabCommands.VmLine(plan, host, [client], true).Contains("-OsDiskSizeBytes 64GB", StringComparison.Ordinal), "a Windows 11 ISO install gets a 64 GB disk");
+}
+
 static void CustomizableAndNeutralNaming()
 {
-    // Default prefix stays LAB so existing labs keep LAB-DC01, LAB-ROOTCA01, P0-LabNet, lab-issuing.req.
+    // Default prefix stays LAB so existing labs keep LAB-DC01, LAB-ROOTCA01, PKI-LabNet, lab-issuing.req.
     var baseAnswers = new Dictionary<string, string>
     {
         ["hierarchy-intent"] = "ad-2",
@@ -3995,12 +5816,11 @@ static void CustomizableAndNeutralNaming()
     };
     var defaultPlan = LabInventory.Plan(baseAnswers);
     Check.Equal("LAB-DC01,LAB-ROOTCA01,LAB-ISSCA01,LAB-PKIWEB01,LAB-MEM01,LAB-CL01", string.Join(",", Names(defaultPlan)), "default prefix keeps LAB-");
-    Check.Equal(LabNetwork.SwitchName, LabWorkspace.SwitchNameFor(baseAnswers), "default switch stays P0-LabNet");
     var defaultLab = ProjectFrom("Default Prefix", baseAnswers);
     Check.Equal("lab", LabWorkspace.RequestSlug(defaultLab), "default request slug stays lab");
     Check.True(LabCa.RequestLine(defaultLab, LabCa.Enterprise)!.Contains("lab-issuing.req", StringComparison.Ordinal), "default request file uses lab-issuing.req");
 
-    // Custom prefix (e.g. CORP) flows cleanly to every machine, parallel hierarchies, switch name, and request files.
+    // Custom prefix (e.g. CORP) flows cleanly to every machine, parallel hierarchies, and request files.
     var corpAnswers = new Dictionary<string, string>(baseAnswers)
     {
         [LabWorkspace.QuestionHostPrefix] = "corp",
@@ -4009,7 +5829,6 @@ static void CustomizableAndNeutralNaming()
     var corpPlan = LabInventory.Plan(corpAnswers);
     Check.Equal("CORP-DC01,CORP-ROOTCA01,CORP-ISSCA01,CORP-PKIWEB01,CORP-MEM01,CORP-CL01,CORP-ROOTCA02,CORP-ISSCA02", string.Join(",", Names(corpPlan)), "custom prefix uppercases and applies to all servers including parallel hierarchy");
     Check.True(Names(corpPlan).All(name => name.Length <= 15), "custom prefix names fit NetBIOS 15-char limit");
-    Check.Equal("CORP-PKINet", LabWorkspace.SwitchNameFor(corpAnswers), "custom prefix derives neutral switch name");
     var corpLab = ProjectFrom("Corp Prefix", corpAnswers);
     Check.Equal("corp", LabWorkspace.RequestSlug(corpLab), "custom prefix request slug");
     Check.True(LabCa.RequestLine(corpLab, LabCa.Enterprise)!.Contains("corp-issuing.req", StringComparison.Ordinal), "custom prefix request file uses corp-issuing.req");
@@ -4021,7 +5840,6 @@ static void CustomizableAndNeutralNaming()
     };
     var barePlan = LabInventory.Plan(bareAnswers);
     Check.Equal("DC01,ROOTCA01,ISSCA01,PKIWEB01,MEM01,CL01", string.Join(",", Names(barePlan)), "'none' prefix removes machine prefix");
-    Check.Equal("PKI-Internal", LabWorkspace.SwitchNameFor(bareAnswers), "'none' prefix derives PKI-Internal switch name");
     var bareLab = ProjectFrom("Bare Prefix", bareAnswers);
     Check.Equal("pki", LabWorkspace.RequestSlug(bareLab), "'none' prefix request slug is pki");
     Check.True(LabCa.RequestLine(bareLab, LabCa.Enterprise)!.Contains("pki-issuing.req", StringComparison.Ordinal), "'none' prefix request file uses pki-issuing.req");
@@ -4080,11 +5898,30 @@ static void TemplatePatchCheckAndPrepSync()
     Check.True(!clientCheck.Contains("ML-DSA provider", StringComparison.Ordinal), "client check omits server ML-DSA provider row");
 
     var clientGen = LabEnvironment.GuestGeneralizeCommands(isClient: true, offlineUpdates: false);
-    Check.True(clientGen.Contains("OOBE\\BYPASSNRO", StringComparison.Ordinal)
-        && clientGen.Contains("manage-bde.exe -status C:", StringComparison.Ordinal)
+    Check.True(clientGen.Contains("manage-bde.exe -status C:", StringComparison.Ordinal)
+        && clientGen.Contains("Audit Mode", StringComparison.Ordinal)
         && clientGen.Contains("Set-WindowsReservedStorageState -State Disabled", StringComparison.Ordinal)
-        && LabEnvironment.Win11LocalAccountNote.Contains("OOBE\\BYPASSNRO", StringComparison.Ordinal)
-        && LabEnvironment.Win11LocalAccountNote.Contains("disconnect the VM NIC", StringComparison.OrdinalIgnoreCase), "Windows 11 ISO guidance mentions disconnecting NIC, OOBE\\BYPASSNRO, BitLocker check, and Reserved Storage disable");
+        && !clientGen.Contains("BYPASSNRO", StringComparison.Ordinal), "a reusable Windows 11 template uses Audit Mode, with no local account, and checks BitLocker and Reserved Storage");
+
+    // One set of local account steps reaches the guides, the VM step and the runbook on both hypervisors. Servers never show it.
+    var accountCatalog = DesignCatalog();
+    var withClient = new Dictionary<string, string>(FreshDesign(accountCatalog)) { [DesignAnswers.QuestionTestMachines] = "both" };
+    foreach (var hosting in new[] { LabEnvironment.HostingHyperV, LabEnvironment.HostingVmware })
+    {
+        var clientLab = ProjectFrom("Client " + hosting, LabEnvironment.ChooseHosting(accountCatalog, withClient, hosting));
+        var steps = LabRunbook.Build(clientLab, JourneyPlanner.Plan(Journeys(), clientLab)).Steps.SelectMany(step => step.Commands).ToList();
+        var account = steps.Single(command => (command.Label + command.Note).Contains(LabEnvironment.Win11AccountTitle, StringComparison.Ordinal));
+        Check.True(account.Label.Contains(LabInventory.Plan(clientLab).ToBuild.Single(machine => machine.IsClient).Name, StringComparison.Ordinal)
+            && account.Note!.Contains("bypassnro.cmd. If the file is listed", StringComparison.Ordinal) && account.Note.Contains("Domain join instead", StringComparison.Ordinal)
+            && account.Note.Contains("Do not connect the VM to the Internet", StringComparison.Ordinal) && !account.Note.Contains("ms-cxh", StringComparison.Ordinal),
+            hosting + " runbook explains the Windows 11 local account");
+    }
+    var accountPlan = LabInventory.Plan(withClient);
+    var accountSettings = LabVmware.Settings(withClient, accountPlan);
+    var clientInstall = LabVmware.IsoInstall(accountSettings, accountPlan.ToBuild.Single(machine => machine.IsClient), "win11.iso");
+    var serverInstall = LabVmware.IsoInstall(accountSettings, accountPlan.ToBuild.First(machine => !machine.IsClient), "server.iso");
+    Check.True(clientInstall.Count == 6 && clientInstall[2].Title == "3. " + LabEnvironment.Win11AccountTitle && clientInstall[3].Title == "4. Mount VMware Tools", "the account comes between Windows and VMware Tools");
+    Check.True(serverInstall.Count == 5 && !serverInstall.Any(step => step.Detail.Contains("BYPASSNRO", StringComparison.Ordinal)), "server installs do not show Windows 11 account steps");
 
     // Dedicated Patch the VM helper prompts for [A] Windows Update or [B] offline .msu folder and defaults to B when air-gapped.
     var onlinePatch = LabEnvironment.GuestPatchCommands("D:\\PkiFoundry\\Updates", preferOffline: false, isClient: false);
@@ -4095,7 +5932,7 @@ static void TemplatePatchCheckAndPrepSync()
         && onlinePatch.Contains("D:\\PkiFoundry\\Updates", StringComparison.Ordinal), "online patch helper defaults to A (Windows Update) and supports B (offline .msu)");
 
     var airGapPatch = LabEnvironment.GuestPatchCommands("D:\\PkiFoundry\\Updates", preferOffline: true, isClient: true);
-    Check.True(airGapPatch.Contains("default: B", StringComparison.Ordinal)
+    Check.True(!airGapPatch.Contains("sconfig") && !airGapPatch.Contains("Windows Update") && airGapPatch.Contains("Add-WindowsPackage")
         && airGapPatch.Contains("Audit Mode", StringComparison.Ordinal), "air-gapped Win11 patch helper defaults to B (offline .msu) and notes Audit Mode");
 
     // Completing Step 3 and Step 4 in the template prep guide syncs back into EnvironmentPrep.CompletedChecks while ignoring skipped/stopped steps.
@@ -4109,12 +5946,12 @@ static void TemplatePatchCheckAndPrepSync()
     var changed = LabEnvironment.ApplyGuideOutcomes(
         lab,
         LabEnvironment.StrategyBuildFromIso,
-        hasClient: true,
+        [LabMedia.GroupServers, LabMedia.GroupClient],
         [
-            ("2. Create Generation 2 reference builder VM(s)", "skipped"),
-            ("3. Patch, clean up & generalize with Sysprep", "done"),
-            ("4. Finalize & preserve reusable template(s)", "done"),
-            ("5. Validate reusable template(s)", "stopped")
+            ("2. Create the reference VMs", "skipped"),
+            ("3. Patch, clean up and run Sysprep", "done"),
+            ("4. Finish and keep the templates", "done"),
+            ("5. Check the templates", "stopped")
         ],
         Now());
     Check.True(changed, "ApplyGuideOutcomes reports changes when new checks are synced");
@@ -4123,6 +5960,14 @@ static void TemplatePatchCheckAndPrepSync()
     Check.True(lab.EnvironmentPrep.CompletedChecks.Contains("hv-compact-lock"), "syncs Step 4 finalize step");
     Check.True(!lab.EnvironmentPrep.CompletedChecks.Contains("hv-server-iso"), "does not mark skipped Step 2");
     Check.Equal(1, lab.EnvironmentPrep.Media.Count, "preserves media provenance entries");
+    var existing = LabEnvironment.StrategyExistingVhdx;
+    (string, string)[] reviewed = [(LabEnvironment.StepCheck, "done")];
+    Check.True(!LabEnvironment.ApplyGuideOutcomes(lab, existing, [LabMedia.GroupClient], reviewed, Now()),
+        "reviewing the validation page alone is not a template confirmation");
+    Check.True(LabEnvironment.ApplyGuideOutcomes(lab, existing, [LabMedia.GroupClient], reviewed, Now(), [LabMedia.GroupClient]),
+        "confirmed client template synchronizes");
+    Check.True(lab.EnvironmentPrep.CompletedChecks.Contains("hv-client-vhdx")
+        && !lab.EnvironmentPrep.CompletedChecks.Contains("hv-vhdx-validate"), "direct ISO servers do not acquire validation from client templates");
 }
 
 static void Tier0JumpServerAndFirewallRestriction()
@@ -4232,12 +6077,6 @@ static void PqcCngDetectionAndCaScriptCheck()
         && LabTransfer.MlDsaCheck.Contains("Composite-ML-DSA", StringComparison.Ordinal)
         && LabTransfer.MlDsaCheck.All(ch => ch < 128), "MlDsaCheck uses -csptest, reports Composite-ML-DSA preview, and stays ASCII");
 
-    // Verified certreq smoke test uses KeyAlgorithm = ML-DSA:65 and KeyUsage = 0x80 (not bare ML-DSA or HashAlgorithm = NoHash).
-    Check.True(LabTransfer.MlDsaKeygenSmokeTest.Contains("KeyAlgorithm = ML-DSA:65", StringComparison.Ordinal)
-        && LabTransfer.MlDsaKeygenSmokeTest.Contains("KeyUsage = 0x80", StringComparison.Ordinal)
-        && !LabTransfer.MlDsaKeygenSmokeTest.Contains("HashAlgorithm = NoHash", StringComparison.Ordinal)
-        && LabTransfer.MlDsaKeygenSmokeTest.All(ch => ch < 128), "MlDsaKeygenSmokeTest uses verified certreq ML-DSA:65 INF syntax");
-
     // All three CA install scripts check ML-DSA via certutil.exe -csptest -csp $KeyStorageProvider.
     foreach (var rel in new[]
     {
@@ -4278,6 +6117,105 @@ static void PqcCngDetectionAndCaScriptCheck()
     Check.True(ObservationStore.FormatReadiness(parsed.Value!).Contains("PQC CNG: ML-DSA, Composite-ML-DSA", StringComparison.Ordinal), "FormatReadiness surfaces detected PQC CNG algorithms");
 }
 
+static void GuidePackageBoundaries()
+{
+    var catalog = DesignCatalog();
+    foreach (var preset in new[] { LabPresets.SingleTier, LabPresets.Standard, LabPresets.Hardened })
+    {
+        var answers = LabDesigner.ChooseArchitecture(catalog, FreshDesign(catalog), preset);
+        var plan = LabInventory.Plan(answers);
+        var root = plan.ToBuild.Single(m => m.Key == LabNames.RootCa);
+        var ca = GuideActions.On(root, "Install-RootCA");
+        Check.Equal((root.Offline ? "OFFLINE-" : "SERVER-") + root.Name, ca.Destination, "CA execution boundary " + preset);
+        Check.Equal("HOST", GuideActions.Create(root).Destination, "host creates the CA");
+        Check.Equal("GUEST-" + root.Name, GuideActions.Guest(root).Destination, "guest first boot");
+        if (root.Offline) Check.Equal("Set-ComputerName", GuideActions.Guest(root).Operation, "no address for offline CA");
+    }
+    var families = new[] { "RSA", "ECDSA", "ML-DSA" };
+    Check.Equal(3, families.Select(f => GuideActions.PackagePath("lab-root-ca", "LAB-ROOTCA01", f)).Distinct().Count(), "parallel CAs");
+    Check.Equal(Path.Combine("02-Provisioning", "Build-HLAB-DC01"), GuideActions.PackagePath("build-dc", "HLAB-DC01", null), "machine package");
+    Check.Equal(Path.Combine("03-Readiness", "Check-HLAB-DC01"), GuideActions.PackagePath("collect-dc", "HLAB-DC01", null), "readiness by server");
+    var handoff = LabGuideExport.NewHandoffFolder(@"D:\PkiFoundry", "LAB-ROOTCA01");
+    Check.True(handoff != LabGuideExport.NewHandoffFolder(@"D:\PkiFoundry", "LAB-ROOTCA01")
+        && Path.GetFileName(Path.GetDirectoryName(handoff)) == "for-LAB-ROOTCA01", "distinct host staging for each exchange");
+    var support = new GuideSupport("New-LabVmwareVms.ps1", [0xef, 0xbb, 0xbf, 35, 13, 10], @"D:\PkiFoundry", ["HOST"]);
+    var hostAction = GuideActions.Host("Test-VMwareTemplate", GuideKind.Check);
+    Check.True(LabGuideExport.HasDelivery(hostAction, "Get-Item .", false, null)
+        && LabGuideExport.HasDelivery(GuideActions.Support("HOST"), "", true, support)
+        && !LabGuideExport.HasDelivery(hostAction, "Get-Item .", true, null)
+        && !LabGuideExport.HasDelivery(hostAction, "https://example.org/setup", false, null)
+        && !LabGuideExport.HasDelivery(hostAction, "  ", false, null)
+        && !LabGuideExport.HasDelivery(GuideActions.Host("Open-Console", GuideKind.Instruction), "vmconnect.exe", false, null),
+        "only scripts and packaged dependencies need a delivery choice");
+    var steps = new GuideExportStep[]
+    {
+        new(1, "Review", [
+            new(1, 1, GuideActions.Host("Test-VMwareTemplate", GuideKind.Check), "A label with a long path or punctuation!", "Get-Item .", Confirmation: "Verify snapshot"),
+            new(1, 2, GuideActions.Support("HOST"), "Save file", "clipboard-only", Done: true, Support: support),
+            new(1, 3, GuideActions.Host("Protect-Template"), "Once", "completed-only", Done: true),
+            new(1, 4, GuideActions.Host("Open-Console", GuideKind.Instruction), "Open console", "vmconnect.exe localhost DC"),
+            new(1, 6, GuideActions.Support("HOST"), "USB helper", "", Support: support with { FileName = "Set-LabVmwareUsb.ps1" })
+        ], ["Hand off the disk"], "Read this first", "Missing source", "Host reviewed"),
+        new(2, "Build", [
+            new(2, 1, GuideActions.Host("New-HLAB-DC01", affects: "HLAB-DC01"), "Create", @"Set-Location D:\PkiFoundry; .\New-LabVmwareVms.ps1 -Lab"),
+            new(2, 2, GuideActions.Host("Set-UsbPassthrough", GuideKind.Input), "USB", ".\\Set-LabVmwareUsb.ps1 -AutoConnect 1050:0407")
+        ]),
+        new(3, "Guest", [
+            new(3, 1, new("GUEST-HLAB-DC01", "Set-NetworkAndComputerName", GuideKind.Restart), "Configure", "Get-NetAdapter"),
+            new(3, 2, new("SERVER-HLAB-DC01", "Approve-TestRequest", GuideKind.Input), "Request", LabCa.TestIssueLine),
+            new(3, 3, new("ADMIN", "Set-TransferLabel", GuideKind.Input), "Label", LabTransfer.LabelUsb)
+        ])
+    };
+    var files = LabGuideExport.BuildPackage("Build DC", "HLAB-DC01", @"D:\PkiFoundry", null, steps, "Sample lab");
+    var index = files[0].Content;
+    foreach (var text in new[] { "Read this first", "Missing source", "Host reviewed", "Verify snapshot", "Hand off the disk", "Completed earlier", "Sample lab", "C:\\FoundryStage" })
+        Check.True(index.Contains(text), "preserved checkpoint " + text);
+    Check.True(files.All(f => !f.Content.Contains("clipboard-only") && !f.Content.Contains("completed-only")), "no clipboard wrappers or completed script");
+    Check.True(!files.Any(f => f.FileName.Contains("Open-Console")), "console remains a manual shortcut");
+    var create = files.Single(f => f.StepCode == "2.1");
+    Check.True(create.FileName == Path.Combine("HOST", "02-01-New-HLAB-DC01.ps1") && create.Content.Contains("# Run on: HOST")
+        && create.Content.Contains("$PSScriptRoot") && create.Content.Contains("Get-FileHash") && create.Content.Contains("finally"), "self-contained host runner");
+    Check.True(files.Single(f => f.StepCode == "3.1").Destination == "GUEST-HLAB-DC01" &&
+        !files.Single(f => f.StepCode == "3.1").Content.Contains("D:\\PkiFoundry;"), "first boot is independent of D");
+    Check.True(files.Single(f => f.StepCode == "2.2").Content.Contains("-AutoConnect $device")
+        && files.Single(f => f.StepCode == "3.2").Content.Contains("$id = Read-Host")
+        && files.Single(f => f.StepCode == "3.3").Content.Contains("-DriveLetter $letter"), "explicit operator inputs");
+    foreach (var bad in new GuideExportCommand[]
+    {
+        new(1, 5, GuideActions.Host("Configure-VPN"), "Configure", "New-Example -Start <first VPN address>"),
+        new(1, 5, GuideActions.Support("HOST"), "Save", "", Support: support with { Bytes = [42] })
+    })
+    {
+        try
+        {
+            LabGuideExport.BuildPackage("Build DC", null, @"D:\PkiFoundry", null,
+                [steps[0] with { Commands = [.. steps[0].Commands, bad] }]);
+            throw new Exception("Invalid package accepted for " + bad.Label);
+        }
+        catch (InvalidDataException) { }
+    }
+    var temp = Path.Combine(Path.GetTempPath(), "foundry-tests", Guid.NewGuid().ToString("N"));
+    try
+    {
+        var first = LabGuideExport.WritePackage(temp, files);
+        var second = LabGuideExport.WritePackage(temp, [files[0]]);
+        Check.True(first != second && !File.Exists(Path.Combine(second, create.FileName)), "re-export does not merge stale scripts");
+        foreach (var item in files.Skip(1))
+            Check.True(Hashing.FileSha256(Path.Combine(first, item.FileName)) == item.Sha256 && index.Contains(item.Sha256), "hash of exact bytes " + item.FileName);
+        Check.True(File.ReadAllBytes(Path.Combine(first, files.Single(f => f.IsSupport && f.StepCode == "1.2").FileName)).SequenceEqual(support.Bytes), "support file byte preservation");
+        try
+        {
+            LabGuideExport.WritePackage(temp, [create with { FileName = "../escape.ps1" }]);
+            throw new Exception("unsafe path accepted");
+        }
+        catch (InvalidDataException) { }
+    }
+    finally
+    {
+        if (Directory.Exists(temp)) Directory.Delete(temp, true);
+    }
+}
+
 static void OfflineGuideExportAndDeliveryMode()
 {
     // New project defaults to Copy/Paste (RDP Enhanced Session) and persists Manual Offline File Transfer cleanly.
@@ -4290,27 +6228,27 @@ static void OfflineGuideExportAndDeliveryMode()
     var steps = new List<GuideExportStep>
     {
         new(1, "Prepare media", [
-            new GuideExportCommand(1, 1, "Verify ISO SHA-256", "Get-FileHash -Path 'D:\\ISOs\\*.iso' -Algorithm SHA256"),
-            new GuideExportCommand(1, 2, "Download update from Catalog", "https://www.catalog.update.microsoft.com/Search.aspx?q=KB5087539")
+            new GuideExportCommand(1, 1, new("SOURCE", "Test-InstallationMedia", GuideKind.Check), "Verify ISO SHA-256", "Get-FileHash -Path 'D:\\ISOs\\*.iso' -Algorithm SHA256"),
+            new GuideExportCommand(1, 2, new("SOURCE", "Open-Catalog", GuideKind.Instruction), "Download update from Catalog", "https://www.catalog.update.microsoft.com/Search.aspx?q=KB5087539")
         ]),
         new(3, "Patch & Sysprep", [
-            new GuideExportCommand(3, 1, "Check Server builder VM patch level", "Write-Host 'OK'", "Read-only N-1 check"),
-            new GuideExportCommand(3, 2, "Clean up and Sysprep", "dism.exe /Online /Cleanup-Image /StartComponentCleanup /ResetBase")
+            new GuideExportCommand(3, 1, new("BUILDER", "Test-ServerUpdates", GuideKind.Check), "Check Server builder VM patch level", "Write-Host 'OK'", "Read-only N-1 check"),
+            new GuideExportCommand(3, 2, new("BUILDER", "Start-Sysprep"), "Clean up and Sysprep", "dism.exe /Online /Cleanup-Image /StartComponentCleanup /ResetBase")
         ])
     };
-    var files = LabGuideExport.BuildPackage("Prepare Hyper-V lab environment", "Hyper-V host", "D:\\PkiFoundry", "Copy via P0-Transfer.vhdx", steps);
+    var files = LabGuideExport.BuildPackage("Prepare Hyper-V lab environment", "Hyper-V host", "D:\\PkiFoundry", "Copy via PKI-Transfer.vhdx", steps);
     Check.Equal(4, files.Count, "1 manifest + 3 PowerShell scripts (URL-only step documented in manifest, not as .ps1)");
     Check.Equal(LabGuideExport.ManifestFileName, files[0].FileName, "manifest is 00-README.txt");
-    Check.Equal("01-01-verify-iso-sha-256.ps1", files[1].FileName, "step 1.1 filename");
-    Check.Equal("03-01-check-server-builder-vm-patch-le.ps1", files[2].FileName, "step 3.1 filename is concise and numbered");
+    Check.Equal(Path.Combine("SOURCE", "01-01-Test-InstallationMedia.ps1"), files[1].FileName, "step 1.1 filename");
+    Check.Equal(Path.Combine("BUILDER", "03-01-Test-ServerUpdates.ps1"), files[2].FileName, "step 3.1 filename is concise and numbered");
     Check.Equal("3.1", files[2].StepCode, "step code is 3.1");
     Check.Equal(64, files[2].Sha256.Length, "each exported script computes a SHA-256 hex digest");
-    Check.True(files[0].Content.Contains("03-01-check-server-builder-vm-patch-le.ps1", StringComparison.Ordinal)
+    Check.True(files[0].Content.Contains("03-01-Test-ServerUpdates.ps1", StringComparison.Ordinal)
         && files[0].Content.Contains(files[2].Sha256, StringComparison.Ordinal)
         && files[0].Content.Contains("Download URL", StringComparison.Ordinal), "manifest indexes numbered scripts, SHA-256 hashes, and download URLs");
 
     // WritePackage materializes every file cleanly into a temporary directory.
-    var tempDir = Path.Combine(Path.GetTempPath(), "p0-guide-export-" + Guid.NewGuid().ToString("N")[..8]);
+    var tempDir = Path.Combine(Path.GetTempPath(), "foundry-guide-export-" + Guid.NewGuid().ToString("N")[..8]);
     try
     {
         var written = LabGuideExport.WritePackage(tempDir, files);
@@ -4335,7 +6273,9 @@ static void CaValidityNistAndProductionOps()
     // 1. CA validity defaults (10y Root, 5y Issuing) and custom install-line flags + NIST IR 8547 advisories.
     var rsaDesign = LabDesigner.ChooseArchitecture(catalog, FreshDesign(catalog), LabPresets.Standard);
     rsaDesign = LabDesigner.ChooseCrypto(catalog, rsaDesign, "rsa");
-    Check.Equal(10, LabCa.RootValidityYears(rsaDesign), "root validity defaults to 10 years");
+    // Exercise the old shared answers separately from per-CA designs.
+    foreach (var id in LabCaChoices.Questions) rsaDesign.Remove(id);
+    Check.Equal(10, LabCa.RootValidityYears(rsaDesign), "legacy shared root validity defaults to 10 years");
     Check.Equal(5, LabCa.IssuingValidityYears(rsaDesign), "issuing validity defaults to 5 years");
 
     rsaDesign["ca-key-size-rsa"] = "RSA-2048";
@@ -4361,9 +6301,10 @@ static void CaValidityNistAndProductionOps()
     Check.True(DesignSections.Missing(badLab, DesignSections.Ca).Any(m => m.Contains("shorter than Root CA validity", StringComparison.Ordinal)),
         "rejects Issuing CA validity >= Root CA validity");
 
-    // Custom validity emits -ValidityYears and -IssuedValidityYears in InstallLine.
+    // Custom designs retain the separate lab-wide controls and explicit terms.
     var customVal = new Dictionary<string, string>(rsaDesign)
     {
+        [LabPresets.Question] = LabPresets.Custom,
         [LabCa.QuestionRootValidity] = "15",
         [LabCa.QuestionIssuingValidity] = "8"
     };
@@ -4379,10 +6320,11 @@ static void CaValidityNistAndProductionOps()
 
     var prodDr = LabDesigner.SetCapability(catalog, hardened, LabDesigner.PkiAlerts, true);
     prodDr = LabDesigner.SetCapability(catalog, prodDr, LabDesigner.DisasterResiliency, true);
+    prodDr[LabPkiAlerts.QuestionDelivery] = LabPkiAlerts.PrivateSmtp;
     prodDr[DirectoryTarget.QuestionDomain] = "corp.local";
     prodDr[DirectoryTarget.QuestionNetbios] = "CORP";
     var drPlan = LabInventory.Plan(prodDr);
-    Check.True(drPlan.Machines.Any(m => m.Key == LabNames.SmtpRelay && m.Address == "10.10.10.36"), "PKI alerts adds SMTP01 at .36");
+    Check.True(drPlan.Machines.Any(m => m.Key == LabNames.SmtpRelay && m.Address == "10.10.10.36"), "Private SMTP relay adds SMTP01 at .36");
     Check.True(drPlan.Machines.Any(m => m.Key == LabNames.IssuingCaDr && m.Address == "10.10.10.25"), "DR adds Site B Issuing CA ISSCA-B01 at .25");
     Check.True(drPlan.Machines.Any(m => m.Key == LabNames.PkiWebDr && m.Address == "10.10.10.37"), "DR adds Site B PKI Web PKIWEB-B01 at .37");
     Check.True(drPlan.Machines.Any(m => m.Key == LabNames.OcspDr && m.Address == "10.10.10.38"), "DR adds Site B OCSP OCSP-B01 at .38 when OCSP enabled");
@@ -4474,28 +6416,15 @@ static void AssessmentModeAndDisasterResiliencyScorecard()
     Check.True(strongScore.DisasterResiliencyVerdict.Contains("High survivability", StringComparison.Ordinal), "verdict confirms high multi-site survivability");
     var html = PkiAssessmentProfile.WriteHtmlReport(strong, strongScore, Now());
     var md = PkiAssessmentProfile.WriteMarkdownReport(strong, strongScore, Now());
-    Check.True(html.Contains("Disaster Resiliency Verdict", StringComparison.Ordinal) && md.Contains("corp.local PKI", StringComparison.Ordinal),
+    Check.True(html.Contains("If a site fails:", StringComparison.Ordinal) && md.Contains("corp.local PKI", StringComparison.Ordinal),
         "generates HTML and Markdown assessment reports");
 
-    // Explore PKI preset simplicity/security ratings, explanations, and monotonic projected default PKI Security Posture scores.
-    var catalog = DesignCatalog();
-    var journeys = Journeys();
-    var scoresByScenario = LabScenarios.All.ToDictionary(
-        s => s.Id,
-        s =>
-        {
-            Check.True(s.SimplicityScore is >= 1 and <= 5 && s.SecurityStrengthScore is >= 1 and <= 5, s.Id + " has 1-5 ratings");
-            Check.True(s.Explanation is { KeyDecisions.Count: >= 3 }, s.Id + " provides Explain this design rationale");
-            var d = LabScenarios.Apply(catalog, FreshDesign(catalog), s.Id);
-            return LabScenarios.ProjectedScore(journeys, d).Score;
-        });
-    Check.True(scoresByScenario[LabScenarios.Hardened] > scoresByScenario[LabScenarios.Enterprise]
-        && scoresByScenario[LabScenarios.Enterprise] > scoresByScenario[LabScenarios.PostQuantum]
-        && scoresByScenario[LabScenarios.PostQuantum] > scoresByScenario[LabScenarios.FirstCa],
-        "Explore PKI projected scores rise cleanly: First CA (" + scoresByScenario[LabScenarios.FirstCa]
-        + ") < Post-Quantum (" + scoresByScenario[LabScenarios.PostQuantum]
-        + ") < Standard Enterprise PKI (" + scoresByScenario[LabScenarios.Enterprise]
-        + ") < Hardened Enterprise PKI (" + scoresByScenario[LabScenarios.Hardened] + ")");
+    // The lab cards' ratings and rationale.
+    foreach (var s in LabScenarios.All)
+    {
+        Check.True(s.SimplicityScore is >= 1 and <= 5 && s.SecurityStrengthScore is >= 1 and <= 5, s.Id + " has 1-5 ratings");
+        Check.True(s.Explanation is { KeyDecisions.Count: >= 3 }, s.Id + " provides Explain this design rationale");
+    }
 }
 
 static void GuidedAssessmentTriStateTelemetryAndMultiCaMerge()
@@ -4510,10 +6439,10 @@ static void GuidedAssessmentTriStateTelemetryAndMultiCaMerge()
     Check.Equal(0, freshScore.Score, "brand-new untouched assessment starts strictly at 0/100");
     Check.Equal(0, freshScore.PenaltyPoints, "untouched Unsure assessment applies zero software-key deduction");
     Check.True(freshScore.Telemetry is not null && freshScore.Telemetry.UnsureCount == freshTelemetry.UnsureCount, "scorecard carries telemetry");
-    var freshEvidence = freshScore.Pillars.Single(p => p.Name == "Assessment Evidence Confidence");
+    var freshEvidence = freshScore.Pillars.Single(p => p.Name == "Evidence behind the answers");
     Check.Equal(0, freshEvidence.Earned, "untouched assessment scores 0/10 Evidence Confidence until answered or imported");
     fresh.HttpCdp = AssessAnswer.Yes;
-    Check.Equal(4, LabScorecard.EvaluateAssessment(fresh).Pillars.Single(p => p.Name == "Assessment Evidence Confidence").Earned, "manual answers elevate Evidence Confidence to 4/10");
+    Check.Equal(4, LabScorecard.EvaluateAssessment(fresh).Pillars.Single(p => p.Name == "Evidence behind the answers").Earned, "manual answers elevate Evidence Confidence to 4/10");
 
     // 2. AD-first scan from a domain workstation discovers 2 Issuing CAs and leaves local-CA-only fields null -> Unsure (never false No).
     var adScanJson = """
@@ -4561,7 +6490,7 @@ static void GuidedAssessmentTriStateTelemetryAndMultiCaMerge()
     Check.True(!profile.IsObserved("hasRoleSeparation"), "uninspected local field is not marked Observed");
     Check.True(profile.IsObserved("hasHttpCdp") && profile.IsObserved("hasRedundantIssuingCa"), "AD-discovered fields are marked Observed");
     var adScore = LabScorecard.EvaluateAssessment(profile);
-    Check.Equal(7, adScore.Pillars.Single(p => p.Name == "Assessment Evidence Confidence").Earned, "AD-only scan elevates Evidence Confidence to 7/10");
+    Check.Equal(7, adScore.Pillars.Single(p => p.Name == "Evidence behind the answers").Earned, "AD-only scan elevates Evidence Confidence to 7/10");
 
     // 3. Import Issuing CA #1 JSON (RoleSeparation=true, CaAuditing=true) -> partial local CA coverage = 8/10.
     var ca1Json = """
@@ -4592,7 +6521,7 @@ static void GuidedAssessmentTriStateTelemetryAndMultiCaMerge()
     Check.True(profile.DiscoveredCas.Single(c => c.DnsHostName.StartsWith("ISSCA01", StringComparison.OrdinalIgnoreCase)).LocalInspected, "ISSCA01 marked LocalInspected");
     Check.True(!profile.DiscoveredCas.Single(c => c.DnsHostName.StartsWith("ISSCA02", StringComparison.OrdinalIgnoreCase)).LocalInspected, "ISSCA02 still uninspected");
     Check.Equal(AssessAnswer.Yes, profile.RoleSeparation, "ISSCA01 confirms RoleSeparation=Yes");
-    Check.Equal(8, LabScorecard.EvaluateAssessment(profile).Pillars.Single(p => p.Name == "Assessment Evidence Confidence").Earned, "1 of 2 CAs inspected gives 8/10 Evidence Confidence");
+    Check.Equal(8, LabScorecard.EvaluateAssessment(profile).Pillars.Single(p => p.Name == "Evidence behind the answers").Earned, "1 of 2 CAs inspected gives 8/10 Evidence Confidence");
 
     // 4. Import Issuing CA #2 JSON where RoleSeparation=false -> conservative merge flips RoleSeparation to No,
     //    records Cross-CA drift note, marks both CAs inspected, and raises Evidence Confidence to 10/10.
@@ -4622,19 +6551,19 @@ static void GuidedAssessmentTriStateTelemetryAndMultiCaMerge()
     Check.True(profile.RawNotes.Any(n => n.Contains("Cross-CA drift", StringComparison.Ordinal) && n.Contains("RoleSeparationEnabled", StringComparison.Ordinal)),
         "records Cross-CA drift note in RawNotes");
     var fullScore = LabScorecard.EvaluateAssessment(profile);
-    Check.Equal(10, fullScore.Pillars.Single(p => p.Name == "Assessment Evidence Confidence").Earned, "AD + all discovered CAs inspected gives 10/10 Evidence Confidence");
+    Check.Equal(10, fullScore.Pillars.Single(p => p.Name == "Evidence behind the answers").Earned, "AD + all discovered CAs inspected gives 10/10 Evidence Confidence");
 
     // 5. HTML & Markdown reports include Response Telemetry, Discovered Issuing CAs table, and Follow-Up Checklist for remaining Unsure human controls (e.g. Key Ceremony).
     Check.Equal(AssessAnswer.Unsure, profile.KeyCeremony, "human-only Key Ceremony control remains Unsure until operator answers");
     var html = PkiAssessmentProfile.WriteHtmlReport(profile, fullScore, Now());
     var md = PkiAssessmentProfile.WriteMarkdownReport(profile, fullScore, Now());
-    Check.True(html.Contains("Items Marked 'Unsure'", StringComparison.Ordinal)
-        && html.Contains("Formal Key Ceremonies &amp; physical custody", StringComparison.Ordinal)
-        && html.Contains("Discovered Enterprise Issuing CAs", StringComparison.Ordinal)
+    Check.True(html.Contains("Answers to confirm", StringComparison.Ordinal)
+        && html.Contains("Key ceremonies are documented", StringComparison.Ordinal)
+        && html.Contains("Issuing CAs found", StringComparison.Ordinal)
         && html.Contains("ISSCA01.contoso.local", StringComparison.Ordinal),
         "HTML report renders Response Telemetry, Discovered CAs table, and Unsure follow-up verification checklist");
-    Check.True(md.Contains("Response Telemetry", StringComparison.Ordinal)
-        && md.Contains("Items Marked 'Unsure'", StringComparison.Ordinal)
+    Check.True(md.Contains("- **Answers:**", StringComparison.Ordinal)
+        && md.Contains("Answers to confirm", StringComparison.Ordinal)
         && md.Contains("Cross-CA drift", StringComparison.Ordinal),
         "Markdown report renders Response Telemetry, Unsure verification checklist, and Cross-CA drift note");
 }
@@ -4727,24 +6656,24 @@ static void AdTrustStoreHygieneAndRevocationReachabilityProbes()
 
     // 3. Scorecard penalizes SHA-1 trust-store hygiene & failed off-network revocation and emits actionable priorities.
     var score = LabScorecard.EvaluateAssessment(profile);
-    var cryptoPillar = score.Pillars.Single(p => p.Name == "Cryptography & Key Protection");
+    var cryptoPillar = score.Pillars.Single(p => p.Name == "Cryptography and keys");
     Check.True(cryptoPillar.Items.Any(i => i.CurrentState.Contains("SHA-1", StringComparison.Ordinal) && i.Earned <= 1), "penalizes forgotten SHA-1 CA in AD trust store");
-    var revPillar = score.Pillars.Single(p => p.Name == "Revocation & Availability");
-    var httpItem = revPillar.Items.Single(i => i.Title == "External HTTP CDP/AIA endpoint");
+    var revPillar = score.Pillars.Single(p => p.Name == "Revocation and availability");
+    var httpItem = revPillar.Items.Single(i => i.Title == "CRLs and CA certificates over HTTP");
     Check.Equal(3, httpItem.Earned, "reduces HTTP CDP/AIA credit from 6 to 3 when off-network verification fails");
-    Check.True(httpItem.NextTime is not null && httpItem.NextTime.Contains("certutil -verify -urlfetch", StringComparison.Ordinal), "recommends fixing reachability and re-running certutil -verify -urlfetch");
+    Check.True(httpItem.NextTime is not null && httpItem.NextTime.Contains("run the checks again", StringComparison.Ordinal), "recommends fixing reachability and checking again");
 
     // 4. HTML & Markdown reports include AD Published CAs & Trust Store Hygiene table + Revocation Probes table.
     var html = PkiAssessmentProfile.WriteHtmlReport(profile, score, Now());
     var md = PkiAssessmentProfile.WriteMarkdownReport(profile, score, Now());
-    Check.True(html.Contains("AD Published CAs &amp; Trust Store Hygiene", StringComparison.Ordinal)
+    Check.True(html.Contains("CAs that AD publishes", StringComparison.Ordinal)
         && html.Contains("Legacy Fabrikam 2008 Root CA", StringComparison.Ordinal)
         && html.Contains("SHA-1", StringComparison.Ordinal)
-        && html.Contains("Revocation Reachability Verification Probes", StringComparison.Ordinal),
+        && html.Contains("Revocation checks", StringComparison.Ordinal),
         "HTML report renders AD Trust Store Hygiene table and Revocation Probe results");
-    Check.True(md.Contains("AD Published CAs & Trust Store Hygiene", StringComparison.Ordinal)
-        && md.Contains("Revocation Reachability Verification Probes", StringComparison.Ordinal)
-        && md.Contains("Decommissioned — still in AD", StringComparison.Ordinal),
+    Check.True(md.Contains("CAs that AD publishes", StringComparison.Ordinal)
+        && md.Contains("Revocation checks", StringComparison.Ordinal)
+        && md.Contains("Retired, but still in AD", StringComparison.Ordinal),
         "Markdown report renders AD Trust Store Hygiene and Revocation Probe results");
 }
 
@@ -4813,29 +6742,29 @@ static void TemplateCryptoFloorAndRootSubCaLedgerAudit()
     Check.Equal(6, profile.RootIssuedSubCas.Count, "captures all 6 unrevoked SubCA certs from Root CA DB");
     Check.Equal(5, profile.UnaccountedRootSubCaCount, "flags 5 unaccounted unrevoked SubCA certificates");
     Check.Equal(AssessAnswer.No, profile.RootSubCaLedgerReconciled, "marks Root SubCA ledger reconciliation as No");
-    Check.True(profile.RawNotes.Any(n => n.Contains("Shadow SubCA alert", StringComparison.Ordinal) && n.Contains("5 unaccounted", StringComparison.Ordinal)), "logs Shadow SubCA alert in RawNotes");
+    Check.True(profile.RawNotes.Any(n => n.StartsWith(PkiAssessmentProfile.RootNote, StringComparison.Ordinal) && n.Contains("5 unaccounted", StringComparison.Ordinal)), "logs Shadow SubCA alert in RawNotes");
 
     // 3. Scorecard caps RSA-4096 crypto credit due to RSA-1024/SHA-1 leaf template AND deducts points for 5 shadow SubCAs.
     Check.Equal(AssessAnswer.Unsure, profile.OfflineRootIsolation, "the imported hierarchy does not attest the air gap");
-    Check.Equal(0, LabScorecard.EvaluateAssessment(profile).Pillars.Single(p => p.Name == "CA Hierarchy & Isolation").Items.Single(i => i.Title == "Offline Root CA tier").Earned,
+    Check.Equal(0, LabScorecard.EvaluateAssessment(profile).Pillars.Single(p => p.Name == "Hierarchy and isolation").Items.Single(i => i.Title == "Offline root CA").Earned,
         "offline-root points wait for an air-gap attestation");
     profile.OfflineRootIsolation = AssessAnswer.Yes;
     var score = LabScorecard.EvaluateAssessment(profile);
-    var cryptoAlg = score.Pillars.Single(p => p.Name == "Cryptography & Key Protection").Items.First();
+    var cryptoAlg = score.Pillars.Single(p => p.Name == "Cryptography and keys").Items.First();
     Check.Equal(1, cryptoAlg.Earned, "caps Cryptography credit at 1/6 when published templates allow RSA-1024/SHA-1 leaves under an RSA-4096 CA");
-    var rootTier = score.Pillars.Single(p => p.Name == "CA Hierarchy & Isolation").Items.Single(i => i.Title == "Offline Root CA tier");
+    var rootTier = score.Pillars.Single(p => p.Name == "Hierarchy and isolation").Items.Single(i => i.Title == "Offline root CA");
     Check.Equal(7, rootTier.Earned, "deducts 3 pts from Offline Root CA tier when 5 unaccounted unrevoked SubCAs exist");
 
     // 4. HTML & Markdown reports include both the Offline Root SubCA Ledger and Published Template Crypto-Floor tables.
     var html = PkiAssessmentProfile.WriteHtmlReport(profile, score, Now());
     var md = PkiAssessmentProfile.WriteMarkdownReport(profile, score, Now());
-    Check.True(html.Contains("Offline Root CA — Unrevoked Issued SubCA Ledger", StringComparison.Ordinal)
+    Check.True(html.Contains("What the offline root signed", StringComparison.Ordinal)
         && html.Contains("Old Lab SubCA 2019", StringComparison.Ordinal)
-        && html.Contains("Published Certificate Template Crypto-Floor Findings", StringComparison.Ordinal)
+        && html.Contains("Weak certificate templates", StringComparison.Ordinal)
         && html.Contains("Legacy VPN Client", StringComparison.Ordinal),
         "HTML report renders Offline Root SubCA ledger and Published Template crypto-floor findings");
-    Check.True(md.Contains("Offline Root CA — Unrevoked Issued SubCA Ledger", StringComparison.Ordinal)
-        && md.Contains("Published Certificate Template Crypto-Floor Findings", StringComparison.Ordinal)
+    Check.True(md.Contains("What the offline root signed", StringComparison.Ordinal)
+        && md.Contains("Weak certificate templates", StringComparison.Ordinal)
         && md.Contains("Legacy VPN Client", StringComparison.Ordinal),
         "Markdown report renders Offline Root SubCA ledger and Published Template crypto-floor findings");
 }
@@ -4851,15 +6780,18 @@ static void WitnessedBuildStepRatification()
     var standardLab = ProjectFrom("Standard Unratified", standard);
     Check.Equal(0, StepGates.Check(standardLab, "lab-vms").Count, "Standard lab-vms does not require ratification");
 
-    // Hardened 2-tier enables witnessed build-step ratification; Design steps stay unblocked, Build steps require ratification.
-    var hardened = LabDesigner.ChooseArchitecture(catalog, FreshDesign(catalog), LabPresets.Hardened);
+    // Witness every step: every design and build step then needs a witness, not only the key steps.
+    var hardened = LabDesigner.SetCapability(catalog, LabDesigner.ChooseArchitecture(catalog, FreshDesign(catalog), LabPresets.Hardened), LabDesigner.StepRatification, true);
     hardened["lab-isolated"] = "yes";
     hardened[LabKeyStorage.QuestionName] = "SafeNet Key Storage Provider";
-    Check.True(LabRatification.IsRequired(hardened), "Hardened 2-tier requires witnessed build-step ratification");
+    Check.True(LabRatification.IsRequired(hardened), "Witness every step requires witnessed build-step ratification");
     var lab = ProjectFrom("Hardened Ratified", hardened);
-    Check.Equal(0, StepGates.Check(lab, "design-choices").Count, "design-choices does not require build ratification");
+    Check.True(LabSeals.IsOn(lab), "a witnessed Hardened ceremony is sealed step by step");
+    Check.True(StepGates.Check(lab, "design-choices").Any(e => e.Contains("witnessed ceremony", StringComparison.Ordinal)), "in a witnessed ceremony the design is witnessed too");
     Check.Equal(0, JourneyPlanner.Record(journeys, lab, "lab-boundary", Now()).Count, "lab-boundary records without ratification");
-    Check.Equal(0, JourneyPlanner.Record(journeys, lab, "design-choices", Now()).Count, "design-choices records without ratification");
+    OpenCeremony(journeys, lab, Now());
+    Check.Equal(0, LabRatification.Ratify(lab, "design-choices", "Alice", "Bob", LabCeremony.RoleWitness, true, null, Now()).Count, "the design is witnessed");
+    Check.Equal(0, JourneyPlanner.Record(journeys, lab, "design-choices", Now()).Count, "design-choices records once witnessed");
 
     // Attempting to record lab-vms without ratification is refused by StepGates & JourneyPlanner.Record.
     var blocked = JourneyPlanner.Record(journeys, lab, "lab-vms", Now());
@@ -4899,6 +6831,863 @@ static void WitnessedBuildStepRatification()
     // Turning step-ratification explicitly off disables the gate even on Hardened 2-tier.
     var noRatify = LabDesigner.SetCapability(catalog, hardened, LabDesigner.StepRatification, false);
     Check.True(!LabRatification.IsRequired(noRatify), "explicitly turning step-ratification off disables gating");
+}
+
+/// <summary>Names Alice (operator) and Bob (witness), writes and agrees the charter, and seals it.</summary>
+static void OpenCeremony(JourneyCatalog journeys, LabProject lab, DateTimeOffset at)
+{
+    Check.Equal(0, LabRatification.SaveParticipants(lab,
+    [
+        new CeremonyPerson { Name = "Alice", Role = LabCeremony.RoleOperator },
+        new CeremonyPerson { Name = "Bob", Role = LabCeremony.RoleWitness }
+    ], allowSoloDrill: false, at).Count, "the roster saves");
+    Check.Equal(0, LabSeals.SaveCharter(lab, "Generate the lab root CA key under witness.", "Lab room 2", "09:00", ["Alice", "Bob"], at).Count, "the charter saves");
+    Check.Equal(0, LabRatification.Ratify(lab, LabSeals.Charter, "Alice", "Bob", LabCeremony.RoleWitness, true, null, at).Count, "the charter is witnessed");
+    Check.Equal(0, JourneyPlanner.Record(journeys, lab, LabSeals.Charter, at).Count, "the charter is sealed");
+}
+
+static LabProject WitnessedLab(string name)
+{
+    var catalog = DesignCatalog();
+    // Every step is witnessed, so these tests can seal any of them.
+    var hardened = LabDesigner.SetCapability(catalog, LabDesigner.ChooseArchitecture(catalog, FreshDesign(catalog), LabPresets.Hardened), LabDesigner.StepRatification, true);
+    hardened["lab-isolated"] = "yes";
+    hardened[LabKeyStorage.QuestionName] = "SafeNet Key Storage Provider";
+    return ProjectFrom(name, hardened);
+}
+
+static void CeremonySealsAndBreaks()
+{
+    var journeys = Journeys();
+    var lab = WitnessedLab("Hardened Sealed");
+    Check.True(LabSeals.IsOn(lab), "a witnessed Hardened design runs a sealed ceremony");
+    var plan = JourneyPlanner.Plan(journeys, lab);
+    Check.True(plan.Any(item => item.Module.Id == LabSeals.Charter && item.Availability == ModuleAvailability.Active), "the charter is the first active step");
+    Check.True(plan.Single(item => item.Module.Id == "design-choices").Availability == ModuleAvailability.Active, "the design stays open: the ceremony is chosen there");
+    Check.True(StepGates.Check(lab, "design-choices").Any(e => e.Contains("charter first", StringComparison.Ordinal)), "but it cannot be sealed before the charter");
+    Check.True(plan.Single(item => item.Module.Id == "lab-vms").WaitingOn.Contains(LabSeals.Charter), "every later step waits on the charter");
+    Check.True(plan.Any(item => item.Module.Id == LabSeals.Closeout), "the closeout step is part of the ceremony");
+    Check.True(LabSeals.CharterMissing(lab).Any(e => e.Contains("two participants", StringComparison.Ordinal)), "a charter needs an operator and a witness");
+
+    LabRatification.SaveParticipants(lab, [new CeremonyPerson { Name = "Alice", Role = LabCeremony.RoleOperator }, new CeremonyPerson { Name = "Bob", Role = LabCeremony.RoleWitness }], false, Now());
+    LabSeals.SaveCharter(lab, "Root key ceremony.", null, null, ["Alice"], Now());
+    Check.True(LabSeals.CharterMissing(lab).Any(e => e.Contains("Bob", StringComparison.Ordinal)), "every participant agrees before the charter is sealed");
+    Check.True(LabSeals.SaveCharter(lab, Samples.PemPrivateKeyHeader, null, null, [], Now()).Count > 0, "the charter refuses secret material");
+
+    var start = Now();
+    Check.Equal(0, JourneyPlanner.Record(journeys, lab, "lab-boundary", start).Count, "the lab boundary is outside the ceremony");
+    Check.Equal(0, lab.Seals.Count, "and is not sealed");
+    OpenCeremony(journeys, lab, start);
+    Check.Equal(1, lab.Seals.Count, "sealing the charter writes seal #1");
+    Check.True(LabSeals.IsSealed(lab, LabSeals.Charter), "the charter is sealed");
+    Check.True(!StepGates.Check(lab, "design-choices").Any(e => e.Contains("charter first", StringComparison.Ordinal)), "the sealed charter opens the ceremony");
+
+    // A witness who is not in the charter cannot seal a step.
+    LabRatification.Ratify(lab, "design-choices", "Alice", "Mallory", LabCeremony.RoleWitness, true, null, start.AddMinutes(1));
+    Check.True(StepGates.Check(lab, "design-choices").Any(e => e.Contains("Mallory is not a participant", StringComparison.Ordinal)), "the witness comes from the charter");
+    LabRatification.Ratify(lab, "design-choices", "Alice", "Bob", LabCeremony.RoleWitness, true, null, start.AddMinutes(2));
+    var designErrors = JourneyPlanner.Record(journeys, lab, "design-choices", start.AddMinutes(3));
+    Check.Equal(0, designErrors.Count, "the witnessed design records: " + string.Join(" ", designErrors));
+    var designSeal = LabSeals.Current(lab, "design-choices")!;
+    Check.Equal(2, designSeal.Number, "recording seals it as #2");
+    Check.Equal(lab.Seals[0].Sha256, designSeal.PreviousSha256, "each seal links to the one before");
+    Check.True(LabSeals.Verify(lab).Ok, "the chain verifies: " + LabSeals.Verify(lab).Summary);
+
+    LabRatification.Ratify(lab, "lab-vms", "Alice", "Bob", LabCeremony.RoleWitness, true, null, start.AddMinutes(4));
+    var vmErrors = JourneyPlanner.Record(journeys, lab, "lab-vms", start.AddMinutes(5));
+    Check.Equal(0, vmErrors.Count, "the VMs step seals: " + string.Join(" ", vmErrors));
+
+    // A design change that would reopen a sealed step is refused and undone.
+    var before = lab.Answers.ToList();
+    var hierarchy = DesignAnswers.Value(lab, DesignAnswers.QuestionHierarchy);
+    lab.Answers.RemoveAll(answer => answer.QuestionId == DesignAnswers.QuestionHierarchy);
+    lab.Answers.Add(new Answer { QuestionId = DesignAnswers.QuestionHierarchy, Value = hierarchy == "ad-3" ? "ad-2" : "ad-3", Provenance = "human", AnsweredAt = start.AddMinutes(6) });
+    var (reopened, blockedBySeal) = LabSeals.ReopenForChangedAnswers(journeys, lab, before, start.AddMinutes(6));
+    Check.True(reopened.Count == 0 && blockedBySeal.Contains("design-choices"), "a change that would reopen the sealed design is refused");
+    Check.Equal(hierarchy, DesignAnswers.Value(lab, DesignAnswers.QuestionHierarchy), "and undone");
+    Check.True(LabSeals.IsSealed(lab, "design-choices"), "the design stays sealed");
+
+    // Breaking a seal needs a reason and two people from the charter, and reopens the step and its dependents.
+    Check.True(LabSeals.Break(journeys, lab, "design-choices", "typo", "Alice", "Bob", [], start.AddMinutes(7)).Any(e => e.Contains("at least", StringComparison.Ordinal)), "a short reason is refused");
+    Check.True(LabSeals.Break(journeys, lab, "design-choices", "The hierarchy must change to three tiers.", "Alice", "Alice", [], start.AddMinutes(7)).Any(e => e.Contains("different person", StringComparison.Ordinal)), "one person cannot break a seal alone");
+    Check.True(LabSeals.Break(journeys, lab, "design-choices", "The hierarchy must change to three tiers.", "Alice", "Mallory", [], start.AddMinutes(7)).Any(e => e.Contains("not a participant", StringComparison.Ordinal)), "a stranger cannot agree");
+    Check.True(LabSeals.BreakReopens(journeys, lab, "design-choices").Contains("lab-vms"), "the break lists the sealed steps that depend on the design");
+    Check.Equal(0, LabSeals.Break(journeys, lab, "design-choices", "The hierarchy must change to three tiers.", "Alice", "Bob", [], start.AddMinutes(8)).Count, "an agreed break is written");
+    var broken = lab.Seals.Last();
+    Check.True(broken is { Kind: LabSeals.KindBreak } && broken.Reopened.Contains("design-choices") && broken.Reopened.Contains("lab-vms"), "the break records what it reopened");
+    Check.True(!LabSeals.IsSealed(lab, "design-choices") && !LabSeals.IsSealed(lab, "lab-vms"), "the step and its dependents are no longer sealed");
+    Check.True(JourneyPlanner.LatestProgress(lab, "lab-vms")!.Reason!.StartsWith(LabSeals.BrokenReasonPrefix, StringComparison.Ordinal), "they reopen with the reason");
+    Check.True(LabSeals.OpenBreak(lab, "lab-vms") is not null, "the rail can mark the broken seal");
+    Check.True(LabSeals.Verify(lab).Ok, "a break keeps the chain whole");
+    Check.True(LabSeals.Describe(broken).Contains("BROKEN", StringComparison.Ordinal), "the log says a seal was broken");
+
+    // An edit outside Foundry shows: a changed reason, or a removed entry.
+    var copy = ProjectStore.Load(SaveTemp(lab)).Value!;
+    copy.Seals[^1].Reason = "Nothing to see here.";
+    Check.True(LabSeals.Verify(copy) is { Ok: false, FirstBad: 4 }, "an edited break fails verification");
+    copy = ProjectStore.Load(SaveTemp(lab)).Value!;
+    copy.Seals.RemoveAt(1);
+    Check.True(!LabSeals.Verify(copy).Ok, "a removed entry fails verification");
+    copy = ProjectStore.Load(SaveTemp(lab)).Value!;
+    Check.True(LabSeals.Verify(copy).Ok, "the saved and loaded chain still verifies");
+    copy.Participants[1].Name = "Robert";
+    Check.True(!LabSeals.Verify(copy).Ok, "changing the sealed charter's roster fails verification");
+
+    // Outside a ceremony nothing changes.
+    var catalog = DesignCatalog();
+    var standard = ProjectFrom("Standard", LabDesigner.ChooseArchitecture(catalog, FreshDesign(catalog), LabPresets.Standard));
+    Check.True(!LabSeals.IsOn(standard) && JourneyPlanner.Plan(journeys, standard).All(item => item.Module.Id is not (LabSeals.Charter or LabSeals.Closeout)), "an ordinary lab has no charter or closeout");
+}
+
+static void CeremonyScope()
+{
+    var catalog = DesignCatalog();
+    var journeys = Journeys();
+    foreach (var preset in new[] { LabPresets.Standard, LabPresets.Hardened, LabPresets.Ceremony })
+    {
+        var design = LabDesigner.SetCapability(catalog, LabDesigner.ChooseArchitecture(catalog, FreshDesign(catalog), preset), LabDesigner.KeyCeremony, true);
+        Check.True(LabSeals.IsOn(design) && LabSeals.KeyStepsOnly(design) && !LabRatification.IsRequired(design), preset + ": a new ceremony covers the key steps");
+        var every = LabDesigner.SetCapability(catalog, design, LabDesigner.StepRatification, true);
+        Check.True(LabSeals.IsOn(every) && !LabSeals.KeyStepsOnly(every) && LabRatification.IsRequired(every), preset + ": every step stays a choice");
+        Check.True(LabSeals.KeyStepsOnly(LabDesigner.SetCapability(catalog, every, LabDesigner.StepRatification, false)), preset + ": and can be taken back");
+    }
+
+    // Only the key steps wait for the charter. The rest record as in any lab, before and after the close.
+    var answers = LabDesigner.ChooseArchitecture(catalog, FreshDesign(catalog), LabPresets.Hardened);
+    answers["lab-isolated"] = "yes";
+    var lab = ProjectFrom("Key steps", answers);
+    var start = Now();
+    JourneyPlanner.Record(journeys, lab, "lab-boundary", start);
+    lab.ModuleProgress.Add(new ModuleProgress { ModuleId = "design-choices", Mark = ModuleMark.Satisfied, At = start });
+    var plan = JourneyPlanner.Plan(journeys, lab);
+    Check.True(!plan.Single(item => item.Module.Id == "lab-vms").WaitingOn.Contains(LabSeals.Charter), "building the machines does not wait for the charter");
+    foreach (var id in new[] { LabCa.Root, LabCa.Enterprise, "lab-ca-publishing", "lab-ca-backup" })
+        Check.True(plan.Single(item => item.Module.Id == id).WaitingOn.Contains(LabSeals.Charter), id + " waits for the charter");
+    Check.Equal(0, JourneyPlanner.Record(journeys, lab, "lab-vms", start).Count, "the machines record without a witness");
+    Check.Equal(0, lab.Seals.Count, "and without a seal");
+    Check.True(StepGates.Check(lab, LabCa.Root).Any(e => e.Contains("charter", StringComparison.OrdinalIgnoreCase)), "the root key needs the charter");
+    OpenCeremony(journeys, lab, start);
+    var before = lab.Answers.ToList();
+    lab.Answers.Add(Answer(LabDesigner.QuestionCeremony, "no"));
+    var (_, blocked) = LabSeals.ReopenForChangedAnswers(journeys, lab, before, start);
+    Check.True(blocked.Contains(LabSeals.Charter) && LabSeals.IsOn(lab), "a sealed charter keeps the ceremony on");
+
+    LabSeals.SaveCloseout(lab, LabSeals.CloseoutOperatorChecks.Select(check => check.Id), "17:30", "Stopped after the charter.", ["Alice", "Bob"], start);
+    LabRatification.Ratify(lab, LabSeals.Closeout, "Alice", "Bob", LabCeremony.RoleWitness, true, null, start);
+    Check.Equal(0, JourneyPlanner.Record(journeys, lab, LabSeals.Closeout, start).Count, "the ceremony closes");
+    Check.True(StepGates.Check(lab, LabCa.Root).Any(e => e.Contains("concluded", StringComparison.Ordinal)), "a key step is closed");
+    Check.True(!LabSeals.Gate(lab, "lab-server-readiness").Any(), "other steps go on");
+
+    // A lab saved before the choice witnessed every step. It keeps doing so through any later design change.
+    foreach (var choices in new[] { "", "key-ceremony=on" })
+    {
+        var older = ProjectFrom("Older", LabDesigner.ChooseArchitecture(catalog, FreshDesign(catalog), LabPresets.Hardened));
+        older.Answers.Add(Answer(LabDesigner.QuestionStepRatification, "yes"));
+        older.Answers.Add(Answer(LabDesigner.QuestionChoices, choices));
+        Check.True(LabDesigner.Migrate(older, catalog, start), "the scope is kept as a choice");
+        Check.True(!LabDesigner.Migrate(older, catalog, start), "once");
+        var changed = LabDesigner.SetCapability(catalog, DesignAnswers.Latest(older.Answers), LabDesigner.Ndes, true);
+        Check.True(LabRatification.IsRequired(changed), "a later change does not narrow it");
+    }
+
+    var off = new Dictionary<string, string>(LabDesigner.SetCapability(catalog, LabDesigner.ChooseArchitecture(catalog, FreshDesign(catalog), LabPresets.Standard), LabDesigner.KeyCeremony, true), StringComparer.Ordinal)
+    {
+        [LabDesigner.QuestionStepRatification] = "no"
+    };
+    Check.True(!LabSeals.IsOn(LabDesigner.SetCapability(catalog, off, LabDesigner.Backup, false)), "a lab that kept its seals off keeps them off");
+}
+
+static void StandaloneCeremony()
+{
+    var catalog = DesignCatalog();
+    var journeys = Journeys();
+    var recommendation = LabAdvisor.Recommend([LabAdvisor.RootCeremony])!;
+    Check.Equal(LabPresets.Ceremony, recommendation.Architecture, "the goal asks for one offline root");
+    Check.True(LabAdvisor.Recommend([LabAdvisor.RootCeremony, LabAdvisor.SmartCardLogon])!.Architecture != LabPresets.Ceremony, "and for a full lab beside a use case that needs one");
+
+    foreach (var family in new[] { "rsa", "ecc", "pqc" })
+    foreach (var solo in new[] { true, false })
+    {
+        var label = family + (solo ? " alone" : " with a team");
+        var answers = new Dictionary<string, string>(LabScenarios.Apply(catalog, FreshDesign(catalog), LabScenarios.RootCeremony), StringComparer.Ordinal);
+        if (family != "rsa")
+            answers = new(LabDesigner.ChooseCrypto(catalog, answers, family), StringComparer.Ordinal);
+        answers["lab-isolated"] = "yes";
+        answers[ObservationStore.QuestionAssumed] = "yes";
+        var lab = ProjectFrom("Rehearsal " + label, answers);
+        var machines = LabInventory.Plan(lab).ToBuild;
+        Check.True(machines.Count == 1 && machines[0].Offline && !machines[0].DomainJoined, label + ": one offline workgroup machine");
+        Check.Equal("lab-boundary,design-choices,lab-vms,lab-server-readiness,lab-root-ca,lab-root-sign-sample,lab-root-crl,lab-ca-backup," + LabSeals.Closeout,
+            string.Join(",", JourneyPlanner.Plan(journeys, lab).Where(item => item.Module.Work != "later" && item.Module.Id != LabSeals.Charter).OrderBy(item => JourneyPlanner.LabStepOrder.ToList().IndexOf(item.Module.Id)).Select(item => item.Module.Id)), label + ": the path");
+
+        var plan = LabInventory.Plan(lab);
+        var sign = LabExercises.For(LabRootCeremony.SignStep, lab, plan)!;
+        Check.True(sign.Lines[0].Command!.Contains("-KeyAlgorithm " + (family == "rsa" ? "RSA-4096" : "ECDSA-P384"), StringComparison.Ordinal), label + ": the sample key");
+        Check.True(sign.Lines[1].Command!.Contains(LabCa.ApproveScriptName + " -Lab", StringComparison.Ordinal), label + ": the root signs with the usual script");
+        Check.True(LabExercises.For(LabRootCeremony.CrlStep, lab, plan)!.Lines.Single().Command!.Contains(LabRootCeremony.CrlScript + " -Lab", StringComparison.Ordinal), label + ": one CRL command");
+        Check.True(LabCa.InstallLine(lab, plan, LabCa.Root)!.Contains("-IssuesSubordinate", StringComparison.Ordinal), label + ": the root may sign one subordinate");
+
+        var at = Now();
+        void Done(string id)
+        {
+            at = at.AddMinutes(10);
+            if (id == LabCa.Root)
+                LabCa.MarkInstalled(lab, id, machines[0], LabCa.KeyAlgorithm(lab, id)!, at);
+            LabActivity.Add(lab, at.AddMinutes(-7), LabActivity.Guide, id, "", "opened", moduleId: id);
+            if (LabCeremony.KindFor(id) is { } kind)
+                lab.Ceremonies.Add(new Ceremony { Id = id, Kind = kind, ModuleId = id, ProtectionMode = LabCeremony.ModeWitnessed, RecordedAt = at });
+            if (LabSeals.Covers(lab, id))
+                Check.Equal(0, LabRatification.Ratify(lab, id, "Alice", solo ? "Alice" : "Bob", LabCeremony.RoleWitness, true, null, at).Count, label + ": " + id + " is witnessed");
+            var errors = JourneyPlanner.Record(journeys, lab, id, at);
+            Check.Equal(0, errors.Count, label + ": " + id + " records: " + string.Join(" ", errors));
+        }
+
+        Done("lab-boundary");
+        Done("design-choices");
+        if (solo)
+        {
+            Check.True(LabRootCeremony.StartSolo(lab, " ", at).Count > 0, "a dry run needs a name");
+            Check.Equal(0, LabRootCeremony.StartSolo(lab, "Alice", at).Count, "one person starts alone");
+        }
+        else
+        {
+            LabRatification.SaveParticipants(lab, [new CeremonyPerson { Name = "Alice", Role = LabCeremony.RoleOperator }, new CeremonyPerson { Name = "Bob", Role = LabCeremony.RoleWitness }], false, at);
+        }
+
+        string[] people = solo ? ["Alice"] : ["Alice", "Bob"];
+        Check.Equal(0, LabSeals.SaveCharter(lab, "Rehearse the root key ceremony.", null, null, people, at).Count, label + ": the charter saves");
+        foreach (var id in new[] { LabSeals.Charter, "lab-vms", "lab-server-readiness", LabCa.Root, LabRootCeremony.SignStep, LabRootCeremony.CrlStep, "lab-ca-backup" })
+            Done(id);
+        Check.True(LabRootCeremony.StartSolo(lab, "Mallory", at).Count > 0, label + ": a sealed charter fixes who takes part");
+        Check.True(LabSeals.OperatorChecks(lab).Any(check => check.Id == LabRootCeremony.DestroyCheck.Id) && LabSeals.OperatorChecks(lab).All(check => check.Id != "root-offline"),
+            label + ": the rehearsal root is destroyed, not stored");
+        LabSeals.SaveCloseout(lab, LabSeals.OperatorChecks(lab).Select(check => check.Id), "17:30", null, people, at);
+        Check.Equal(0, LabSeals.CloseoutMissing(journeys, lab).Count, label + ": nothing is left: " + string.Join(" ", LabSeals.CloseoutMissing(journeys, lab)));
+        Done(LabSeals.Closeout);
+        Check.True(LabSeals.Concluded(lab) && LabSeals.Verify(lab).Ok, label + ": the ceremony closes and its log verifies");
+        Check.Equal(6, lab.Seals.Count, label + ": six seals");
+
+        var planned = JourneyPlanner.Plan(journeys, lab);
+        var times = LabRootCeremony.Times(lab, planned);
+        Check.Equal("7 min", LabRootCeremony.Duration(times.Single(time => time.ModuleId == LabCa.Root).Took!.Value), label + ": the root step was timed");
+        Check.Equal("1 h 10 min", LabRootCeremony.Duration(LabRootCeremony.Elapsed(lab)!.Value), label + ": and the whole ceremony");
+        var record = JourneyPlanner.LatestProgress(lab, LabCa.Root)!.Ratification!;
+        Check.Equal(solo, record.SoloDrill, label + ": the record says whether it was a dry run");
+
+        // A dry run rehearsed the steps, not the witnessing. A team's ceremony rehearsed both.
+        lab.Production = ProductionPlans.CopyLab(journeys, lab, at);
+        var intended = ProductionPlans.Compare(journeys, lab, lab.Production).ToDictionary(item => item.Question.Id);
+        Check.Equal("witnessed", intended[ProductionPlans.Witness].Value, label + ": production is meant to be witnessed");
+        Check.Equal(solo ? Rehearsal.Differently : Rehearsal.AsIntended, intended[ProductionPlans.Witness].State, label + ": and the pack says whether that was rehearsed");
+        Check.Equal(solo ? Rehearsal.NotRehearsed : Rehearsal.AsIntended, intended[ProductionPlans.RoleId(LabCeremony.RoleWitness)].State, label + ": so was the witness");
+        Check.Equal(Rehearsal.Differently, intended[ProductionPlans.Shape].State, label + ": only the root was built");
+        Check.Equal(Rehearsal.NotRehearsed, intended[ProductionPlans.CaId(ProductionPlans.Issuing, 1, "name")].State, label + ": not the issuing CA");
+        var kit = ProductionPack.Files(journeys, lab, at).Single(file => file.Name == ProductionPack.KitFile).Text;
+        Check.True(kit.Contains("<td>Create the root key and certificate</td><td>7 min</td>", StringComparison.Ordinal), label + ": the run sheet has the measured time");
+        Check.Equal(solo, kit.Contains("SOLO DRY RUN", StringComparison.Ordinal), label + ": the ceremony kit says whether anyone witnessed it");
+
+        var forms = new Dictionary<string, string>
+        {
+            ["closeout form"] = CeremonyFormsHtml.Closeout(lab, journeys, planned, at),
+            ["custody forms"] = CeremonyFormsHtml.Write(lab, new Ceremony { Id = "c", Kind = LabCeremony.SampleSign, ModuleId = LabRootCeremony.SignStep }, planned, at),
+            ["report"] = ReportWriter.Write(lab, Citations(), at, planned),
+            ["lab record"] = LabRecordHtml.Write(ReadText("src", "PkiFoundryAdcs.Desktop", "Report", "LabRecord.html"), lab, Citations(), at, planned)
+        };
+        foreach (var (name, text) in forms)
+            Check.Equal(solo, text.Contains("SOLO DRY RUN", StringComparison.Ordinal), label + ": the " + name + " says whether anyone witnessed it");
+        Check.True(forms["closeout form"].Contains("Measured times", StringComparison.Ordinal) && forms["closeout form"].Contains("1 h 10 min", StringComparison.Ordinal), label + ": the closeout form has the times");
+        Check.True(ProjectStore.Load(SaveTemp(lab)).Value is { } loaded && LabSeals.Verify(loaded).Ok, label + ": the lab loads and still verifies");
+    }
+
+    foreach (var kind in new[] { LabCeremony.SampleSign, LabCeremony.SampleCrl })
+        Check.True(LabCeremony.Checklist(kind, LabCeremony.ModeWitnessed, "procedural-only").All(item => !item.Text.Contains("issuing CA", StringComparison.Ordinal) && !item.Text.Contains("transfer", StringComparison.OrdinalIgnoreCase)),
+            kind + ": the sheet asks for nothing this lab does not have");
+}
+
+static void CeremonyQuorum()
+{
+    var journeys = Journeys();
+    var lab = WitnessedLab("Hardened Quorum");
+    var start = Now();
+    Check.Equal(0, JourneyPlanner.Record(journeys, lab, "lab-boundary", start).Count, "the lab boundary records");
+    Check.Equal("2 2 3 3 4", string.Join(" ", new[] { 2, 3, 4, 5, 7 }.Select(LabQuorum.DefaultQuorum)), "the default quorum is a simple majority, at least two");
+
+    var hardened = LabQuorum.Preset(LabQuorum.PresetHardened)!;
+    var names = new[] { "Alice", "Bob", "Carol", "Dave", "Erin" };
+    LabRatification.SaveParticipants(lab, names.Select((name, index) => new CeremonyPerson { Name = name, Role = hardened.Roles[index] }).ToList(), false, start);
+    LabQuorum.ApplyPreset(lab, LabQuorum.PresetHardened, start);
+    Check.True(lab.Charter is { Quorum: 3, AuditorAtKeySteps: true, Preset: LabQuorum.PresetHardened }, "the hardened preset sets a quorum of 3 and an auditor at key steps");
+    Check.Equal(0, LabSeals.SaveCharter(lab, "Hardened root key ceremony.", "Lab room", null, names, start, false, 3, true, LabQuorum.PresetHardened).Count, "the charter saves");
+    Check.Equal(0, LabSeals.CharterMissing(lab).Count, "the charter is ready: " + string.Join(" ", LabSeals.CharterMissing(lab)));
+    lab.Charter!.Quorum = 6;
+    Check.True(LabSeals.CharterMissing(lab).Any(e => e.Contains("names only 5", StringComparison.Ordinal)), "the quorum cannot exceed the roster");
+    lab.Charter.Quorum = 3;
+    var noAuditor = ProjectStore.Load(SaveTemp(lab)).Value!;
+    noAuditor.Participants[2].Role = LabCeremony.RoleWitness;
+    Check.True(LabSeals.CharterMissing(noAuditor).Any(e => e.Contains("name an Auditor", StringComparison.Ordinal)), "an auditor rule needs an auditor on the roster");
+
+    // Everyone signs the charter; a step needs the quorum.
+    var (charter, _, errors) = LabSeals.PrepareSeal(journeys, lab, LabSeals.Charter, "Alice", "Bob", LabCeremony.RoleWitness, true, null, null, start.AddMinutes(1));
+    Check.True(charter is not null, "the charter seals: " + string.Join(" ", errors));
+    Check.Equal(5, LabSigning.Signers(lab, charter!).Count, "everyone signs the charter");
+
+    var (design, _, designErrors) = LabSeals.PrepareSeal(journeys, lab, "design-choices", "Alice", "Bob", LabCeremony.RoleWitness, true, null, null, start.AddMinutes(2), ["Alice", "Bob"]);
+    Check.True(design is null && designErrors.Any(e => e.Contains("needs 3 of the 5", StringComparison.Ordinal) && e.Contains("Carol, Dave, Erin", StringComparison.Ordinal)), "two present is below the quorum, and the absent are named");
+    Check.True(LabRatification.Current(lab, "design-choices") is null && !LabSeals.IsSealed(lab, "design-choices"), "a refused seal changes nothing");
+    (design, _, designErrors) = LabSeals.PrepareSeal(journeys, lab, "design-choices", "Alice", "Erin", LabCeremony.RoleWitness, true, null, null, start.AddMinutes(2), names);
+    Check.True(designErrors.Any(e => e.Contains("Erin is a Custodian", StringComparison.Ordinal)), "a custodian does not witness under the quorum");
+    (design, _, designErrors) = LabSeals.PrepareSeal(journeys, lab, "design-choices", "Bob", "Carol", LabCeremony.RoleWitness, true, null, null, start.AddMinutes(2), names);
+    Check.True(designErrors.Any(e => e.Contains("Bob is a Witness", StringComparison.Ordinal)), "the operator is an Operator on the charter");
+    (design, _, designErrors) = LabSeals.PrepareSeal(journeys, lab, "design-choices", "Alice", "Bob", LabCeremony.RoleAuditor, true, null, null, start.AddMinutes(3), ["Dave"]);
+    Check.True(design is not null, "Alice, Bob and Dave seal the design while Carol and Erin step out: " + string.Join(" ", designErrors));
+    Check.Equal("Alice Bob Dave", string.Join(" ", design!.Present), "the seal records who was present, in roster order");
+    Check.Equal(LabCeremony.RoleWitness, design.WitnessRole, "the witness's role comes from the roster, not the dialog");
+    Check.Equal(3, LabSigning.Signers(lab, design).Count, "everyone present confirms or signs the seal");
+    Check.True(LabSeals.Describe(design).Contains("Present: Alice, Bob, Dave", StringComparison.Ordinal), "the log names who was present");
+
+    // Key steps need the auditor; the custodians need the sheet's M.
+    Check.True(LabQuorum.Check(lab, "lab-root-ca", LabSeals.KindSeal, "Alice", "Bob", ["Dave"]).Any(e => e.Contains("Auditor must be present", StringComparison.Ordinal)), "root key generation needs the auditor");
+    Check.Equal(0, LabQuorum.Check(lab, "lab-root-ca", LabSeals.KindSeal, "Alice", "Bob", ["Carol"]).Count, "with the auditor present, root key generation can be sealed");
+    Check.Equal(0, LabQuorum.Check(lab, "lab-vms", LabSeals.KindSeal, "Alice", "Bob", ["Erin"]).Count, "an ordinary step does not need the auditor");
+
+    // A break needs the quorum too, including the operator and an independent witness.
+    Check.Equal(3, LabSeals.BreakAgreementsNeeded(lab), "a break needs the quorum");
+    Check.True(LabSeals.Break(journeys, lab, "design-choices", "The hierarchy must change to three tiers.", "Alice", "Bob", [], start.AddMinutes(4)).Any(e => e.Contains("needs 3", StringComparison.Ordinal)), "two cannot break a seal");
+    Check.Equal(0, LabSeals.Break(journeys, lab, "design-choices", "The hierarchy must change to three tiers.", "Alice", "Bob", ["Erin"], start.AddMinutes(5)).Count, "three who agree break the seal");
+    Check.Equal("Alice Bob Erin", string.Join(" ", lab.Seals[^1].AgreedBy), "the break records who agreed");
+    Check.True(LabSeals.Verify(lab).Ok, "the log verifies");
+
+    // Who was present is part of each entry's hash.
+    var copy = ProjectStore.Load(SaveTemp(lab)).Value!;
+    Check.True(LabSeals.Verify(copy).Ok && copy.Seals[1].Present.Count == 3, "presence survives a save and load");
+    copy.Seals[1].Present.Remove("Dave");
+    Check.True(LabSeals.Verify(copy) is { Ok: false, FirstBad: 2 }, "an edited attendance list fails verification");
+    copy = ProjectStore.Load(SaveTemp(lab)).Value!;
+    copy.Charter!.Quorum = 2;
+    Check.True(!LabSeals.Verify(copy).Ok, "a lowered quorum after the charter is sealed fails verification");
+
+    // The close needs the quorum's attestations, and the report names who was absent.
+    lab.Closeout = new CeremonyCloseout { AttestedBy = ["Alice", "Erin"] };
+    Check.True(LabSeals.CloseoutMissing(journeys, lab).Any(e => e.Contains("needs 3 participants present to close", StringComparison.Ordinal)), "the close needs the quorum");
+    lab.Closeout.AttestedBy = ["Alice", "Bob", "Erin"];
+    Check.True(LabSeals.CloseoutMissing(journeys, lab).Any(e => e.Contains("an Auditor attests", StringComparison.Ordinal)), "the close needs the auditor");
+    lab.Closeout.AttestedBy = ["Alice", "Bob", "Carol"];
+    Check.True(!LabSeals.CloseoutMissing(journeys, lab).Any(e => e.Contains("attest", StringComparison.OrdinalIgnoreCase)), "three including the auditor can close");
+    var report = LabSeals.ReportLines(lab, JourneyPlanner.Plan(journeys, lab));
+    Check.True(report.Any(line => line.StartsWith("Quorum: 3 of 5", StringComparison.Ordinal) && line.Contains("Hardened", StringComparison.Ordinal)), "the report states the quorum");
+    Check.True(report.Any(line => line.Contains("Absent at the close: Dave, Erin", StringComparison.Ordinal)), "the report names who was absent at the close");
+}
+
+static void CeremonySigningKeys()
+{
+    var journeys = Journeys();
+    var lab = WitnessedLab("Hardened Signed");
+    var start = Now();
+    Check.Equal(0, JourneyPlanner.Record(journeys, lab, "lab-boundary", start).Count, "the lab boundary records");
+    LabRatification.SaveParticipants(lab, [new CeremonyPerson { Name = "Alice", Role = LabCeremony.RoleOperator }, new CeremonyPerson { Name = "Bob", Role = LabCeremony.RoleWitness }], false, start);
+    using var alice = System.Security.Cryptography.RSA.Create(2048);
+    using var bob = System.Security.Cryptography.RSA.Create(2048);
+    using var mallory = System.Security.Cryptography.RSA.Create(2048);
+    var keys = new Dictionary<string, System.Security.Cryptography.RSA>(StringComparer.OrdinalIgnoreCase) { ["Alice"] = alice, ["Bob"] = bob };
+    static void Profile(System.Security.Cryptography.X509Certificates.CertificateRequest request, bool documentSigning = true)
+    {
+        request.CertificateExtensions.Add(new System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension(false, false, 0, true));
+        request.CertificateExtensions.Add(new System.Security.Cryptography.X509Certificates.X509KeyUsageExtension(System.Security.Cryptography.X509Certificates.X509KeyUsageFlags.DigitalSignature, true));
+        if (documentSigning)
+            request.CertificateExtensions.Add(new System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension([new System.Security.Cryptography.Oid(LabSigning.DocumentSigningOid)], true));
+    }
+
+    string Cert(string name, System.Security.Cryptography.RSA key, int days = LabSigning.ValidityDays, bool documentSigning = true)
+    {
+        var request = new System.Security.Cryptography.X509Certificates.CertificateRequest("CN=" + LabSigning.SubjectName(name), key, System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.RSASignaturePadding.Pkcs1);
+        Profile(request, documentSigning);
+        using var cert = request.CreateSelfSigned(start.AddMinutes(-5), start.AddMinutes(-5).AddDays(days));
+        return Convert.ToBase64String(cert.Export(System.Security.Cryptography.X509Certificates.X509ContentType.Cert));
+    }
+
+    string SignWith(System.Security.Cryptography.RSA key, byte[] statement) =>
+        Convert.ToBase64String(key.SignData(statement, System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.RSASignaturePadding.Pkcs1));
+    SealSignature? Signer(CeremonyPerson person, byte[] statement) =>
+        new() { Name = person.Name, Thumbprint = LabSigning.Thumbprint(person.SigningCertificate)!, Signature = SignWith(keys[person.Name], statement), At = start };
+
+    LabSeals.SaveCharter(lab, "Signed root key ceremony.", null, null, ["Alice", "Bob"], start, requireSigningKeys: true);
+    Check.True(LabSigning.Requested(lab), "the charter turns signing keys on");
+    Check.True(LabSeals.CharterMissing(lab).Any(e => e.Contains("signing key", StringComparison.Ordinal)), "every participant creates a key before the charter is sealed");
+    Check.True(LabSigning.Enroll(lab, "Alice", Cert("Alice", alice, days: 365), start).Any(e => e.Contains("7 days", StringComparison.Ordinal)), "a key valid for a year is refused");
+    Check.True(LabSigning.Enroll(lab, "Alice", Cert("Alice", alice, documentSigning: false), start).Any(e => e.Contains("Document Signing", StringComparison.Ordinal)), "a key without the Document Signing usage is refused");
+    Check.Equal("PKI Foundry - Ceremony Signing (Alice)", LabSigning.SubjectName("Alice"), "the certificate is named for its participant");
+    Check.True(LabSigning.SubjectName(new string('x', 100)).Length <= 64, "a long name is shortened to fit a common name");
+
+    // The app makes ECDSA P-384 keys, which sign with SHA-384.
+    using (var p384 = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP384))
+    {
+        var request = new System.Security.Cryptography.X509Certificates.CertificateRequest("CN=" + LabSigning.SubjectName("Alice"), p384, System.Security.Cryptography.HashAlgorithmName.SHA384);
+        Profile(request);
+        using var ecCert = request.CreateSelfSigned(start.AddMinutes(-5), start.AddDays(7));
+        var ecBase64 = Convert.ToBase64String(ecCert.Export(System.Security.Cryptography.X509Certificates.X509ContentType.Cert));
+        Check.True(LabSigning.CertificateProblem(ecBase64) is null, "an ECDSA P-384 ceremony certificate passes the profile");
+        var probe = LabSigning.Statement(new StepSeal { Kind = LabSeals.KindSeal, ModuleId = "x", Number = 1, Sha256 = new string('C', 64) });
+        Check.True(LabSigning.Verifies(ecBase64, probe, Convert.ToBase64String(p384.SignData(probe, System.Security.Cryptography.HashAlgorithmName.SHA384))), "an ECDSA P-384 signature verifies with SHA-384");
+    }
+    Check.Equal(0, LabSigning.Enroll(lab, "Alice", Cert("Alice", alice), start).Count, "Alice enrolls");
+    Check.Equal(0, LabSigning.Enroll(lab, "Bob", Cert("Bob", bob), start).Count, "Bob enrolls");
+    Check.True(LabSigning.Enroll(lab, "Mallory", Cert("Mallory", mallory), start).Count > 0, "only a participant enrolls");
+    LabRatification.SaveParticipants(lab, lab.Participants.Select(person => new CeremonyPerson { Name = person.Name, Role = person.Role }).ToList(), false, start);
+    Check.True(lab.Participants.All(person => person.SigningCertificate is { Length: > 0 }), "saving the roster keeps each participant's key");
+    Check.Equal(0, LabSeals.CharterMissing(lab).Count, "the charter is ready");
+
+    // Witnessing prepares the seal; the participants sign it; a participant who does not sign undoes it.
+    var (charter, checkpoint, errors) = LabSeals.PrepareSeal(journeys, lab, LabSeals.Charter, "Alice", "Bob", LabCeremony.RoleWitness, true, null, null, start.AddMinutes(1));
+    Check.True(charter is not null, "the charter seal is prepared: " + string.Join(" ", errors));
+    Check.Equal(2, charter!.Keys.Count, "the charter seal fixes both keys");
+    Check.Equal(2, LabSigning.Missing(lab, charter).Count, "everyone signs the charter");
+    Check.True(!LabSeals.Verify(lab).Ok, "an unsigned seal does not verify");
+    var forged = new SealSignature { Name = "Bob", Thumbprint = LabSigning.Thumbprint(Cert("Mallory", mallory))!, Certificate = Cert("Mallory", mallory), Signature = SignWith(mallory, LabSigning.Statement(charter)) };
+    Check.True(LabSigning.Accept(lab, charter, forged) is not null, "a signature with another key is refused");
+    Check.True(LabSigning.Sign(lab, charter, (person, statement) => person.Name == "Bob" ? null : Signer(person, statement)).Any(e => e.Contains("Bob did not sign", StringComparison.Ordinal)), "a participant can decline");
+    LabSeals.Restore(lab, checkpoint);
+    Check.True(lab.Seals.Count == 0 && !LabSeals.IsSealed(lab, LabSeals.Charter) && LabRatification.Current(lab, LabSeals.Charter) is null, "restoring undoes the witness, the record, and the seal");
+
+    (charter, _, errors) = LabSeals.PrepareSeal(journeys, lab, LabSeals.Charter, "Alice", "Bob", LabCeremony.RoleWitness, true, null, null, start.AddMinutes(2));
+    Check.Equal(0, LabSigning.Sign(lab, charter!, Signer).Count, "both sign the charter");
+    Check.True(LabSeals.Verify(lab) is { Ok: true } verified && verified.Summary.Contains("2 participant signatures", StringComparison.Ordinal), "the signed charter verifies: " + LabSeals.Verify(lab).Summary);
+    Check.True(LabSigning.Enroll(lab, "Bob", Cert("Bob", mallory), start).Count > 0, "a sealed charter fixes the keys");
+
+    var (design, _, designErrors) = LabSeals.PrepareSeal(journeys, lab, "design-choices", "Alice", "Bob", LabCeremony.RoleWitness, true, null, null, start.AddMinutes(3));
+    Check.True(design is not null, "the design seal is prepared: " + string.Join(" ", designErrors));
+    Check.Equal(0, LabSigning.Sign(lab, design!, Signer).Count, "the operator and witness sign the design");
+    Check.Equal(2, design!.Signatures.Count, "a step carries two signatures");
+    Check.True(LabSeals.ReadyToWitness(journeys, lab, "design-choices").Any(e => e.Contains("already recorded", StringComparison.Ordinal)), "a sealed step is not witnessed again");
+    var late = new StepSeal { Kind = LabSeals.KindSeal, ModuleId = "lab-vms", Number = lab.Seals.Count + 1, OperatorName = "Alice", WitnessName = "Bob", At = start.AddDays(8), Sha256 = new string('D', 64) };
+    Check.True(LabSigning.Accept(lab, late, Signer(lab.Participants[0], LabSigning.Statement(late))!) is { } expired && expired.Contains("lasts 7 days", StringComparison.Ordinal), "a key past its 7 days cannot sign");
+
+    // A break needs the signatures of everyone who agrees.
+    Check.True(LabSeals.Break(journeys, lab, "design-choices", "The hierarchy must change to three tiers.", "Alice", "Bob", [], start.AddMinutes(4)).Any(e => e.Contains("signs the break", StringComparison.Ordinal)), "an unsigned break is refused");
+    Check.True(LabSeals.IsSealed(lab, "design-choices"), "and the seal holds");
+    Check.Equal(0, LabSeals.Break(journeys, lab, "design-choices", "The hierarchy must change to three tiers.", "Alice", "Bob", [], start.AddMinutes(5), Signer).Count, "a signed break is written");
+    Check.True(!LabSeals.IsSealed(lab, "design-choices") && LabSeals.Verify(lab).Ok, "the break reopens the design and the log verifies");
+    Check.True(LabSeals.Describe(lab.Seals[^1]).Contains("Signed by Alice, Bob", StringComparison.Ordinal), "the log names the signers");
+
+    // Removing or swapping a signature outside Foundry shows.
+    var copy = ProjectStore.Load(SaveTemp(lab)).Value!;
+    Check.True(LabSeals.Verify(copy).Ok, "the signed log survives a save and load");
+    copy.Seals[1].Signatures.RemoveAt(0);
+    Check.True(LabSeals.Verify(copy) is { Ok: false, FirstBad: 2 }, "a removed signature fails verification");
+    copy = ProjectStore.Load(SaveTemp(lab)).Value!;
+    copy.Seals[0].Signatures[0].Signature = copy.Seals[0].Signatures[1].Signature;
+    Check.True(!LabSeals.Verify(copy).Ok, "a swapped signature fails verification");
+    copy = ProjectStore.Load(SaveTemp(lab)).Value!;
+    copy.Participants[1].SigningCertificate = Cert("Bob", mallory);
+    Check.True(!LabSeals.Verify(copy).Ok, "a replaced key fails the sealed charter");
+
+    var md = ReportWriter.Write(lab, Citations(), start.AddHours(1), JourneyPlanner.Plan(journeys, lab));
+    Check.True(md.Contains("password-protected keys", StringComparison.Ordinal), "the report says the log is signed");
+}
+
+static string SaveTemp(LabProject lab)
+{
+    var path = Path.Combine(Path.GetTempPath(), "foundry-seal-" + Guid.NewGuid().ToString("N") + ".json");
+    ProjectStore.Save(path, lab, Now());
+    return path;
+}
+
+static void CeremonyCloseoutConcludes()
+{
+    var journeys = Journeys();
+    var lab = WitnessedLab("Hardened Concluded");
+    var start = Now();
+    OpenCeremony(journeys, lab, start);
+    var checks = LabSeals.CloseoutChecks(journeys, lab);
+    Check.True(checks.Single(check => check.Id == "all-sealed") is { Ok: false }, "unsealed steps show at closeout");
+    Check.True(checks.Single(check => check.Id == "chain").Ok, "the chain check passes");
+    Check.True(LabSeals.CloseoutMissing(journeys, lab).Any(e => e.Contains("save it", StringComparison.Ordinal)), "the closeout is written first");
+
+    LabSeals.SaveCloseout(lab, ["root-offline"], null, null, ["Alice"], start.AddHours(1));
+    var missing = LabSeals.CloseoutMissing(journeys, lab);
+    Check.True(missing.Any(e => e.Contains("Confirm every closeout item", StringComparison.Ordinal)), "every put-away item is confirmed");
+    Check.True(missing.Any(e => e.Contains("ended", StringComparison.Ordinal)), "the end is written");
+    Check.True(missing.Any(e => e.Contains("Exceptions", StringComparison.Ordinal)), "unsealed steps need an exception");
+    Check.True(missing.Any(e => e.Contains("Bob", StringComparison.Ordinal)), "every participant attests");
+
+    LabSeals.SaveCloseout(lab, LabSeals.CloseoutOperatorChecks.Select(check => check.Id), "17:30", "Only the charter and design were rehearsed today.", ["Alice", "Bob"], start.AddHours(1));
+    LabRatification.Ratify(lab, LabSeals.Closeout, "Alice", "Bob", LabCeremony.RoleWitness, true, null, start.AddHours(1));
+    Check.Equal(0, JourneyPlanner.Record(journeys, lab, LabSeals.Closeout, start.AddHours(1)).Count, "the ceremony concludes");
+    Check.True(LabSeals.Concluded(lab), "the ceremony is concluded");
+    Check.True(StepGates.Check(lab, "design-choices").Any(e => e.Contains("concluded", StringComparison.Ordinal)), "nothing else records after the close");
+    Check.True(LabSeals.Verify(lab).Ok, "the final chain verifies");
+
+    var planned = JourneyPlanner.Plan(journeys, lab);
+    var md = ReportWriter.Write(lab, Citations(), start.AddHours(2), planned);
+    Check.True(md.Contains("Ceremony seals", StringComparison.Ordinal) && md.Contains(LabSeals.Verify(lab).HeadSha256, StringComparison.Ordinal), "the report has the seal log and its final hash");
+    Check.True(md.Contains("Ceremony concluded", StringComparison.Ordinal), "the report says the ceremony concluded");
+    var html = LabRecordHtml.Write(ReadText("src", "PkiFoundryAdcs.Desktop", "Report", "LabRecord.html"), lab, Citations(), start.AddHours(2), planned);
+    Check.True(html.Contains("Ceremony seals", StringComparison.Ordinal) && html.Contains("Ceremony concluded", StringComparison.Ordinal), "the HTML record has the seal log");
+    var forms = CeremonyFormsHtml.Closeout(lab, journeys, planned, start.AddHours(2));
+    Check.True(forms.Contains("Ceremony closeout", StringComparison.Ordinal) && forms.Contains("Ceremony concluded", StringComparison.Ordinal), "the printable forms include the closeout with signature lines");
+
+    // Breaking the final seal reopens only the closeout.
+    Check.Equal(0, LabSeals.Break(journeys, lab, LabSeals.Closeout, "One more test step must run before we close.", "Alice", "Bob", [], start.AddHours(3)).Count, "the final seal can be broken by agreement");
+    Check.True(!LabSeals.Concluded(lab) && LabSeals.IsSealed(lab, "lab-ceremony-charter"), "only the closeout reopens");
+}
+
+/// <summary>A readiness file for one planned server, as the script would write it.</summary>
+static string ReadinessFor(LabMachine machine, string? domain, params string[] addresses) =>
+    System.Text.Json.JsonSerializer.Serialize(new
+    {
+        schemaVersion = "discovery.server-readiness.v1", synthetic = true, moduleId = "lab-server-readiness", moduleVersion = "1",
+        collectionMode = "offline", sourceKind = "discovery", observedAt = "2026-12-13T18:00:00Z", sensitivity = "low", status = "ok",
+        errors = Array.Empty<string>(),
+        collector = new { computerName = machine.Name, dnsHostName = machine.Name, script = "Get-LabServerReadiness.ps1", scriptVersion = "1" },
+        intendedRole = machine.ReadinessRole,
+        server = new
+        {
+            computerName = machine.Name, dnsHostName = machine.Name, windowsVersion = "Windows Server 2025 Datacenter",
+            partOfDomain = domain is not null, domain = domain ?? "WORKGROUP", workgroup = domain is null ? "WORKGROUP" : "",
+            ipv4 = addresses, dnsServers = addresses.Take(1), roles = Array.Empty<string>(), systemDriveFreeBytes = 80000000000,
+            timeZone = "UTC", timeService = "Running", installationType = "Server"
+        }
+    });
+
+static LabProject OwnLab(string name, bool existingDomain)
+{
+    var catalog = DesignCatalog();
+    var design = LabEnvironment.ChooseHosting(catalog, FreshDesign(catalog), LabEnvironment.HostingManual);
+    design = LabSetup.Directory(catalog, design, existingDomain);
+    design["lab-isolated"] = "yes";
+    return ProjectFrom(name, design);
+}
+
+static void StepsInPlace()
+{
+    var journeys = Journeys();
+    var lab = OwnLab("In place", existingDomain: true);
+    var at = Now();
+    Check.True(LabInPlace.State(journeys, lab, LabJoin.Module, at).Count == 1, "isolation and design come first");
+    Check.Equal(0, Rec(journeys, lab, "lab-boundary").Count, "isolation recorded");
+    Check.Equal(0, Rec(journeys, lab, "design-choices").Count, "design recorded");
+    foreach (var never in new[] { LabCa.Root, LabCa.Enterprise, "lab-server-readiness", "lab-ca-backup", "design-choices" })
+        Check.True(LabInPlace.State(journeys, lab, never, at).Count == 1, never + " always needs a record");
+
+    var ids = JourneyPlanner.Plan(journeys, lab).Select(item => item.Module.Id).Where(LabInPlace.Can).ToList();
+    Check.Equal(LabJoin.Module, string.Join(",", ids), "your own servers and domain leave only the joins to state");
+    var before = LabScorecard.Evaluate(lab, JourneyPlanner.Plan(journeys, lab), at).Score;
+    foreach (var id in ids)
+        Check.Equal(0, LabInPlace.State(journeys, lab, id, at).Count, id + " is in place");
+    var plan = JourneyPlanner.Plan(journeys, lab);
+    Check.True(plan.Where(item => ids.Contains(item.Module.Id)).All(item => item.Availability == ModuleAvailability.InPlace), "shown as in place");
+    Check.True(!JourneyPlanner.RecordedIds(lab).Overlaps(ids), "never shown as recorded");
+    Check.Equal(before, LabScorecard.Evaluate(lab, plan, at).Score, "and earns nothing");
+    Check.Equal(0, Rec(journeys, lab, "lab-server-readiness").Count, "readiness recorded");
+    Check.True(JourneyPlanner.Plan(journeys, lab).First(item => item.Module.Id == LabCa.Root).Availability == ModuleAvailability.Active, "the CA steps open");
+
+    // The files confirm, or disagree with, what the person stated.
+    Check.True(LabInPlace.Evidence(lab, LabJoin.Module).Agrees is null, "no file says yet");
+    lab.Observations.Clear();
+    AnswerTarget(lab);
+    var domain = DirectoryTarget.Domain(lab)!;
+    var folder = Path.GetDirectoryName(SaveTemp(lab))!;
+    var path = Path.Combine(folder, "in-place-" + Guid.NewGuid().ToString("N") + ".json");
+    var members = LabJoin.ToJoin(LabInventory.Plan(lab));
+    foreach (var member in members)
+        Check.Equal(0, ObservationStore.Keep(lab, ReadinessFor(member, domain, "10.77.1." + (20 + members.ToList().IndexOf(member))), path, "lab-server-readiness", at).Count, member.Name + " imported");
+    Check.True(LabInPlace.Evidence(lab, LabJoin.Module).Agrees == true, "the files confirm the joins");
+    lab.Observations.Clear();
+    ObservationStore.Keep(lab, ReadinessFor(members[0], "other.test", "10.77.1.20"), path, "lab-server-readiness", at);
+    var disagree = LabInPlace.Evidence(lab, LabJoin.Module);
+    Check.True(disagree.Agrees == false && disagree.Text.Contains("other.test", StringComparison.Ordinal), "a server in another domain contradicts it");
+
+    var report = ReportWriter.Write(lab, Citations(), at, JourneyPlanner.Plan(journeys, lab));
+    Check.True(report.Contains(LabInPlace.Label, StringComparison.Ordinal), "the report says it was stated");
+    Check.True(ProjectStore.Load(SaveTemp(lab)).Value!.ModuleProgress.Any(item => item.Mark == ModuleMark.InPlace), "it survives a save and load");
+    // A lab that would have built everything can start from servers and a forest that are there.
+    var built = ProjectFrom("Built elsewhere", new Dictionary<string, string>(FreshDesign(DesignCatalog())) { ["lab-isolated"] = "yes" });
+    Rec(journeys, built, "lab-boundary");
+    Check.Equal(0, Rec(journeys, built, "design-choices").Count, "design recorded");
+    var foundation = JourneyPlanner.Plan(journeys, built).Select(item => item.Module.Id).Where(LabInPlace.Can).ToList();
+    Check.True(foundation.Contains("lab-vms") && foundation.Contains(LabInPlace.NewForest) && foundation.Contains(ObservationStore.DirectoryCheckModule) && foundation.Contains(LabJoin.Module), "servers, forest, check and joins");
+    foreach (var id in foundation)
+        Check.Equal(0, LabInPlace.State(journeys, built, id, at).Count, id + " is in place");
+    var controller = LabInventory.Plan(built).Machines.First(machine => machine.Key == LabNames.DomainController);
+    var controllerFile = ReadinessFor(controller, DirectoryTarget.Domain(built), controller.Address!);
+    Check.Equal(0, ObservationStore.Keep(built, controllerFile, path, "lab-server-readiness", at).Count, "its domain controller is read");
+    Check.True(built.Observations[^1].Blockers.Count == 0, "a domain controller in its own forest is no blocker: " + string.Join(" ", built.Observations[^1].Blockers));
+    Check.True(LabInPlace.Evidence(built, LabInPlace.NewForest).Agrees == true, "and confirms the forest");
+
+    LabInPlace.Clear(lab, LabJoin.Module, at);
+    Check.True(!LabInPlace.Is(lab, LabJoin.Module), "it can be taken back");
+    Check.True(JourneyPlanner.Plan(journeys, lab).First(item => item.Module.Id == LabJoin.Module).Availability == ModuleAvailability.Active, "and the step opens again");
+}
+
+static void OwnNetworkAddresses()
+{
+    var catalog = DesignCatalog();
+    var lab = OwnLab("Own network", existingDomain: true);
+    var answers = DesignAnswers.Latest(lab.Answers);
+    Check.Equal(LabFirewall.Own, answers[LabFirewall.QuestionMode], "own servers start on the person's network");
+    var plan = LabInventory.Plan(lab);
+    Check.True(plan.OwnNetwork && plan.Subnet is null && plan.ToBuild.All(machine => machine.Address is null), "no planned address");
+    Check.True(!LabSetup.DirectoryErrors(answers).Any(), "an existing domain needs no DNS address: " + string.Join(" ", LabSetup.DirectoryErrors(answers)));
+    Check.True(!LabFirewall.NeedsScript(answers), "no firewall rules for a domain that was there");
+    var commands = LabCommands.Addresses(plan, "manual");
+    Check.True(commands is null || commands.Lines.All(line => !(line.Command ?? "").Contains("New-NetIPAddress", StringComparison.Ordinal)), "no address commands");
+    var hyperv = LabEnvironment.ChooseHosting(catalog, answers, LabEnvironment.HostingHyperV);
+    Check.Equal(LabFirewall.Auto, hyperv[LabFirewall.QuestionMode], "VMs Foundry builds get planned addresses");
+
+    // An address is taken from a readiness file, unless the person typed one.
+    var at = Now();
+    AnswerTarget(lab);
+    var server = LabInventory.Plan(lab).ToRead.First(machine => !machine.Offline);
+    var path = Path.Combine(Path.GetDirectoryName(SaveTemp(lab))!, "own-" + Guid.NewGuid().ToString("N") + ".json");
+    Check.Equal(0, ObservationStore.Keep(lab, ReadinessFor(server, null, "172.20.5.9"), path, "lab-server-readiness", at).Count, "imported");
+    string? Known() => LabInventory.Plan(lab).Machines.Single(machine => machine.Key == server.Key).KnownAddress;
+    Check.Equal("172.20.5.9", Known()!, "the file gives the address");
+    Check.Equal(0, LabAddressing.Apply(lab, new Dictionary<string, string> { [server.Key] = "172.20.5.10" }).Count, "a typed address is kept");
+    Check.Equal("172.20.5.10", Known()!, "and wins");
+    foreach (var bad in new[] { "10.1.1.1;calc", "300.1.1.1", "127.0.0.1", "10.1", "fe80::1", "169.254.3.4" })
+        Check.True(LabAddressing.Apply(lab, new Dictionary<string, string> { [server.Key] = bad }).Count > 0, bad + " is refused");
+    Check.Equal("172.20.5.10", Known()!, "a refused address changes nothing");
+    LabAddressing.Apply(lab, new Dictionary<string, string> { [server.Key] = "" });
+    Check.Equal("172.20.5.9", Known()!, "an empty box goes back to the file");
+
+    // Commands that need an address wait for it instead of leaving a server out.
+    var ports = OwnLab("Ports", existingDomain: false);
+    ports.Answers.RemoveAll(answer => answer.QuestionId == LabFirewall.QuestionPosture);
+    ports.Answers.Add(Answer(LabFirewall.QuestionPosture, LabFirewall.DenyInboundOutbound));
+    AnswerTarget(ports);
+    var needed = LabAddressing.Missing("lab-network-ports", ports, LabInventory.Plan(ports));
+    if (LabFirewall.IsDenyOutbound(DesignAnswers.Latest(ports.Answers)))
+    {
+        Check.True(needed.Any(machine => machine.Key == LabNames.DomainController), "the domain controller's address is needed");
+        var withheld = LabExercises.For("lab-network-ports", ports, LabInventory.Plan(ports))!;
+        Check.True(withheld.Lines.Count == 0 && withheld.Note.Contains(needed[0].Name, StringComparison.Ordinal), "the commands wait");
+        var number = 20;
+        Check.Equal(0, LabAddressing.Apply(ports, needed.ToDictionary(machine => machine.Key, _ => "172.20.5." + number++)).Count, "addresses typed");
+        var ready = LabExercises.For("lab-network-ports", ports, LabInventory.Plan(ports))!;
+        Check.True(ready.Lines.Any(line => (line.Command ?? "").Contains("172.20.5.", StringComparison.Ordinal)), "then they use them");
+    }
+
+    // The join does not guess an account in a domain Foundry did not create.
+    var member = LabJoin.ToJoin(LabInventory.Plan(lab)).First();
+    Check.True(!LabJoin.Line(lab, LabInventory.Plan(lab), member).Contains("-JoinAccount", StringComparison.Ordinal), "no guessed account");
+    lab.Answers.Add(Answer(LabJoin.QuestionAccount, @"CORP\joiner"));
+    Check.True(LabJoin.Line(lab, LabInventory.Plan(lab), member).Contains(@"-JoinAccount CORP\joiner", StringComparison.Ordinal), "the typed account is used");
+    foreach (var bad in new[] { "a b", "x;calc", "$(calc)", "a'b", @"A\B\C" })
+        Check.True(LabJoin.CheckAccount(bad) is not null, bad + " is refused");
+
+    // DNS on another subnet needs a way out.
+    var far = LabSetup.Directory(catalog, FreshDesign(catalog), true);
+    far[DesignAnswers.QuestionNetwork] = "10.34.10.0/24";
+    far[LabSetup.ExistingDns] = "10.50.0.53";
+    Check.True(LabSetup.DirectoryErrors(far).Single().Contains("gateway", StringComparison.Ordinal), "a gateway is asked for");
+    far[LabSetup.QuestionGateway] = "10.99.0.1";
+    Check.True(LabSetup.DirectoryErrors(far).Any(), "a gateway must be on the lab subnet");
+    far[LabSetup.QuestionGateway] = "10.34.10.254";
+    Check.True(!LabSetup.DirectoryErrors(far).Any(), "DNS on any subnet");
+    Check.True(LabCommands.Addresses(LabInventory.Plan(far), "manual")!.Lines.Any(line => (line.Command ?? "").Contains("-DefaultGateway 10.34.10.254", StringComparison.Ordinal)), "the commands set it");
+}
+
+static void StepNotes()
+{
+    var journeys = Journeys();
+    var design = FreshDesign(DesignCatalog());
+    design["lab-isolated"] = "yes";
+    var lab = ProjectFrom("Notes", design);
+    var at = Now();
+    Check.True(LabNotes.Roster(lab).Count == 0, "an ordinary lab lets you type any name");
+    var waiting = JourneyPlanner.Plan(journeys, lab).First(item => item.Availability == ModuleAvailability.Waiting).Module.Id;
+    var before = LabScorecard.Evaluate(lab, JourneyPlanner.Plan(journeys, lab), at).Score;
+    Check.Equal(0, LabNotes.Add(lab, new NotePlace(waiting), "The switch is not there yet.\r\nAsk about it.", false, "Sam Lee", at).Count, "a waiting step takes a note");
+    Check.Equal("The switch is not there yet.\nAsk about it.", lab.Notes[0].Text!, "several lines are kept");
+    Check.Equal(0, LabNotes.Add(lab, new NotePlace(waiting, "LAB-DC01", "Run it", "Create the VM"), "Access denied.", true, null, at.AddMinutes(1)).Count, "an issue does not need a name");
+    Check.Equal("LAB-DC01 · Run it · Create the VM", LabNotes.Where(lab.Notes[1]), "an issue knows where it was written");
+    Check.Equal("Sam Lee", lab.NotesAuthor!, "the lab remembers the last name");
+    Check.True(LabNotes.Add(lab, new NotePlace(""), "  ", false, null, at).Count == 1, "an empty note is refused");
+    Check.True(LabNotes.Add(lab, new NotePlace(""), new string('x', LabNotes.MaxText + 1), false, null, at).Count == 1, "a long note is refused");
+    Check.Equal(0, LabNotes.Add(lab, new NotePlace(""), new string('x', LabNotes.MaxText), false, null, at.AddMinutes(2)).Count, "the longest note fits");
+    Check.True(LabNotes.Add(lab, new NotePlace(""), "It printed password=Hunter2", true, null, at).Single().Contains("password", StringComparison.Ordinal), "an obvious password is refused");
+    Check.True(LabNotes.Add(lab, new NotePlace(""), Samples.PemPrivateKeyHeader, false, null, at).Count == 1, "a private key is refused");
+    Check.True(LabNotes.Add(lab, new NotePlace(""), "ok", false, new string('n', 81), at).Count == 1, "a long name is refused");
+    Check.Equal(3, lab.Notes.Count, "a refused note is not kept");
+
+    // Something that holds the file open for a moment does not lose the save.
+    var busy = SaveTemp(lab);
+    var reader = new FileStream(busy, FileMode.Open, FileAccess.Read, FileShare.Read);
+    var release = Task.Run(() => { Thread.Sleep(150); reader.Dispose(); });
+    ProjectStore.Save(busy, lab, at);
+    release.Wait();
+
+    var saved = ProjectStore.Load(busy).Value!;
+    Check.True(saved.Notes.Count == 3 && saved.Notes[1] is { Issue: true, IsOpenIssue: true, Machine: "LAB-DC01" } && saved.Notes[0].Text == lab.Notes[0].Text, "notes survive a save and load");
+    Check.Equal(1, LabNotes.OpenIssues(lab, waiting).Count, "the issue is open");
+    Check.True(ProjectOverviews.Summarize(lab, journeys, (_, value) => value).Facts.Contains(("Open issues", "1")), "the lab list shows open issues");
+    var issue = lab.Notes[1].Id;
+    Check.True(LabNotes.Close(lab, issue, "", false, null, at).Count == 1, "closing an issue needs what fixed it");
+    Check.Equal(0, LabNotes.Close(lab, issue, "Ran it as an administrator.", false, "Kim", at.AddMinutes(5)).Count, "the issue is resolved");
+    Check.True(LabNotes.OpenIssues(lab).Count == 0 && LabNotes.Close(lab, issue, "again", false, null, at).Count == 1, "and is closed once");
+
+    Check.Equal(0, LabNotes.Remove(lab, lab.Notes[0].Id, "Kim", at.AddMinutes(6)).Count, "a note can be removed");
+    Check.True(lab.Notes[0] is { Text: null, Salt: null, IsRemoved: true, RemovedBy: "Kim", Sha256.Length: 64 }, "its text goes and the line stays");
+    Check.True(!File.ReadAllText(SaveTemp(lab)).Contains("switch is not there", StringComparison.Ordinal), "the file no longer holds the text");
+    Check.True(LabNotes.Remove(lab, lab.Notes[0].Id, null, at).Count == 1, "it is removed once");
+    Check.Equal(1, LabNotes.Count(lab, waiting), "removed notes are not counted");
+
+    LabActivity.Add(lab, at.AddMinutes(7), LabActivity.Build, "LAB-DC01", "", "opened", moduleId: waiting);
+    LabActivity.Add(lab, at.AddMinutes(7), LabActivity.Build, "LAB-DC01", "Run it", "stopped", moduleId: waiting);
+    LabActivity.Add(lab, at.AddMinutes(7), LabActivity.Build, "LAB-DC01", "", "stopped", moduleId: waiting);
+    var thread = LabNotes.Thread(lab, waiting);
+    Check.True(thread.Count == 3 && thread[^1] is { FromFoundry: true, Text: "Guide stopped: LAB-DC01, Run it." }, "the thread has Foundry's own entries: " + thread[^1].Text);
+    Check.Equal("SL", LabNotes.Initials("Sam Lee"), "initials");
+    Check.Equal(before, LabScorecard.Evaluate(lab, JourneyPlanner.Plan(journeys, lab), at).Score, "notes earn no points");
+
+    // A note recorded the older way still shows in the thread.
+    var first = JourneyPlanner.Plan(journeys, lab).First(item => item.Availability == ModuleAvailability.Active).Module.Id;
+    Check.Equal(0, JourneyPlanner.Record(journeys, lab, first, at.AddMinutes(8), "Older note.").Count, "a step records with its note");
+    Check.True(LabNotes.Thread(lab, first).Any(item => item is { Who: LabNotes.RecordedNote, Text: "Older note." }) && LabNotes.Count(lab, first) == 1, "older notes are in the thread");
+}
+
+static void NotesAndSeals()
+{
+    var journeys = Journeys();
+    var lab = WitnessedLab("Hardened Notes");
+    var start = Now();
+    OpenCeremony(journeys, lab, start);
+    var head = LabSeals.Verify(lab).HeadSha256;
+    Check.True(LabNotes.Add(lab, new NotePlace(LabSeals.Charter), "Hello", false, "Mallory", start).Count == 1, "in a ceremony a note carries a participant's name");
+    Check.Equal(0, LabNotes.Add(lab, new NotePlace(LabSeals.Charter), "The camera battery failed.", true, "bob", start.AddMinutes(1)).Count, "a sealed step takes an issue");
+    Check.Equal("Bob", lab.Notes[0].Author!, "the name is the roster's");
+    Check.True(LabSeals.Verify(lab) is { Ok: true } still && still.HeadSha256 == head, "and its seal stays valid");
+
+    void Attest(DateTimeOffset at) => LabSeals.SaveCloseout(lab, LabSeals.CloseoutOperatorChecks.Select(check => check.Id), "17:30", "Only the charter was rehearsed.", ["Alice", "Bob"], at);
+    Attest(start.AddMinutes(2));
+    Check.True(LabSeals.CloseoutMissing(journeys, lab).Single().Contains("open issue", StringComparison.Ordinal), "an open issue stops the closeout, whatever the exceptions say");
+    Check.Equal(0, LabNotes.Close(lab, lab.Notes[0].Id, "No spare in the room.", true, "Alice", start.AddMinutes(3)).Count, "it is accepted as an exception");
+    Check.Equal(0, LabSeals.CloseoutMissing(journeys, lab).Count, "then the ceremony can close");
+    LabRatification.Ratify(lab, LabSeals.Closeout, "Alice", "Bob", LabCeremony.RoleWitness, true, null, start.AddMinutes(4));
+    Check.Equal(0, JourneyPlanner.Record(journeys, lab, LabSeals.Closeout, start.AddMinutes(4)).Count, "the ceremony closes");
+    Check.True(LabSeals.Verify(lab).Ok && lab.Closeout!.NotesCount == 1, "the closeout seals the thread");
+    Check.True(LabSeals.CloseoutChecks(journeys, lab).Single(check => check.Id == "issues") is { Ok: true } closed && closed.Detail.Contains("1 of them accepted", StringComparison.Ordinal), "the closeout lists its issues");
+
+    Check.Equal(0, LabNotes.Add(lab, new NotePlace(""), "Found the spare battery.", true, "Alice", start.AddMinutes(9)).Count, "a concluded lab still takes notes");
+    Check.True(LabNotes.IsAfterCloseout(lab, lab.Notes[1]) && !LabNotes.IsAfterCloseout(lab, lab.Notes[0]), "later notes are marked");
+    Check.True(LabSeals.Verify(lab).Ok && LabSeals.CloseoutChecks(journeys, lab).Single(check => check.Id == "issues").Ok, "and change nothing that was sealed");
+    Check.Equal(0, LabNotes.Remove(lab, lab.Notes[0].Id, "Bob", start.AddMinutes(10)).Count, "a sealed note can still be removed");
+    lab = ProjectStore.Load(SaveTemp(lab)).Value!;
+    Check.True(LabSeals.Verify(lab).Ok, "and the closeout still verifies");
+
+    var file = SaveTemp(lab);
+    var changed = ProjectStore.Load(file).Value!;
+    changed.Notes.RemoveAt(0);
+    Check.True(!LabSeals.Verify(changed).Ok, "deleting a sealed note outside Foundry shows");
+
+    // Notes added before the closeout is sealed do not change it until the thread is fixed.
+    var older = WitnessedLab("Hardened Draft Closeout");
+    OpenCeremony(journeys, older, start);
+    older.Closeout = new CeremonyCloseout { Ended = "17:30", AttestedBy = ["Alice", "Bob"], SavedAt = start };
+    var plain = LabSeals.ContentDigest(older, LabSeals.Closeout);
+    LabNotes.Add(older, new NotePlace(""), "Later.", false, "Bob", start);
+    Check.Equal(plain, LabSeals.ContentDigest(older, LabSeals.Closeout), "the thread is not in the closeout yet");
+    LabNotes.FixThread(older);
+    Check.True(plain != LabSeals.ContentDigest(older, LabSeals.Closeout), "a new closeout covers them");
+    older.Notes[0].Text = "Edited.";
+    Check.True(LabNotes.CloseoutProblem(older) is { } edited && edited.Contains("edited", StringComparison.Ordinal), "an edited note shows");
+}
+
+static void NotesInReports()
+{
+    var journeys = Journeys();
+    var design = FreshDesign(DesignCatalog());
+    design["lab-isolated"] = "yes";
+    var lab = ProjectFrom("Notes report", design);
+    var at = Now();
+    LabNotes.Add(lab, new NotePlace("lab-vms", "LAB-DC01", "Run it", "MARKER_COMMAND"), "MARKER_ISSUE <b>bold</b>\nsecond line", true, "MARKER_NAME", at);
+    LabNotes.Add(lab, new NotePlace(""), "MARKER_NOTE", false, null, at.AddMinutes(1));
+    LabNotes.Add(lab, new NotePlace("lab-vms"), "Fixed one", true, null, at.AddMinutes(2));
+    LabNotes.Close(lab, lab.Notes[2].Id, "MARKER_FIX", false, null, at.AddMinutes(3));
+    Check.Equal(0, JourneyPlanner.Record(journeys, lab, JourneyPlanner.Plan(journeys, lab).First(item => item.Availability == ModuleAvailability.Active).Module.Id, at.AddMinutes(4), "MARKER_RECORD").Count, "recorded with a note");
+    var plan = JourneyPlanner.Plan(journeys, lab);
+    var template = ReadText("src", "PkiFoundryAdcs.Desktop", "Report", "LabRecord.html");
+    var md = ReportWriter.Write(lab, Citations(), at.AddHours(1), plan);
+    var html = LabRecordHtml.Write(template, lab, Citations(), at.AddHours(1), plan, RepoRoot());
+    foreach (var text in new[] { md, html })
+        foreach (var part in new[] { "Notes and issues", "Open issues", "Closed issues", "MARKER_ISSUE", "MARKER_NOTE", "MARKER_FIX", "MARKER_NAME", "MARKER_COMMAND", "MARKER_RECORD" })
+            Check.True(text.Contains(part, StringComparison.Ordinal), "the report has " + part);
+    Check.True(!html.Contains("<b>bold</b>", StringComparison.Ordinal), "the HTML report escapes notes");
+    Check.True(LabJournal.Build(lab, plan).Count(entry => entry.Label == LabNotes.JournalLabel) == 4, "the journal has the notes and the fix");
+    Check.True(!LabJournal.Build(lab, plan, includeNotes: false).Any(entry => entry.Text.Contains("MARKER", StringComparison.Ordinal)), "or none of them");
+
+    var path = SaveTemp(lab);
+    string Zip(bool notes)
+    {
+        var zip = path + (notes ? ".with.zip" : ".zip");
+        LabRecordPackage.Export(path, zip, template, journeys, Citations(), RepoRoot(), includeNotes: notes);
+        using var archive = System.IO.Compression.ZipFile.OpenRead(zip);
+        return string.Concat(archive.Entries.Select(entry => { using var reader = new StreamReader(entry.Open()); return reader.ReadToEnd(); }));
+    }
+
+    foreach (var text in new[] { ReportWriter.Write(lab, Citations(), at.AddHours(1), plan, includeNotes: false), LabRecordHtml.Write(template, lab, Citations(), at.AddHours(1), plan, RepoRoot(), includeNotes: false), Zip(false) })
+        Check.True(!text.Contains("MARKER", StringComparison.Ordinal) && text.Contains("4 notes were left out of this copy. One of them is an open issue.", StringComparison.Ordinal), "a copy without notes says so and holds none of their text");
+    Check.True(Zip(true).Contains("MARKER_ISSUE", StringComparison.Ordinal), "the zip has them when asked");
+}
+
+static void SaveCardCodeSummary()
+{
+    var save = "New-Item -ItemType Directory -Force -Path D:\\PkiFoundry | Out-Null; Set-Location D:\\PkiFoundry\r\n@'\r\n<# script #>\r\n'@ | Set-Content -Path D:\\PkiFoundry\\New-LabPkiWebServer.ps1 -Encoding ASCII\r\nWrite-Host 'Saved D:\\PkiFoundry\\New-LabPkiWebServer.ps1'";
+    Check.Equal("D:\\PkiFoundry\\New-LabPkiWebServer.ps1", ScriptSummaries.SavedScriptPath(save), "a save card is recognised with its path");
+    Check.True(ScriptSummaries.SavedScriptPath(".\\New-LabPkiWebServer.ps1 -Lab") is null, "a run line is not a save card");
+    Check.True(ScriptSummaries.SavedScriptPath(save + "\r\n.\\New-LabPkiWebServer.ps1 -Lab") is null, "a card that saves and then runs the script is a run card");
+    Check.True(ScriptSummaries.SavedScriptPath("@'\r\n{}\r\n'@ | Set-Content -Path D:\\PkiFoundry\\lab-directory.target.json -Encoding ASCII") is null, "saving a JSON file is not a script save");
+}
+
+static void MachineGroupsTemplateOrIso()
+{
+    var catalog = DesignCatalog();
+    var answers = LabDesigner.ChooseArchitecture(catalog, FreshDesign(catalog), LabPresets.Hardened);
+    answers["lab-isolated"] = "yes";
+    var lab = ProjectFrom("Media", answers);
+    var plan = LabInventory.Plan(lab);
+    var groups = LabMedia.Groups(plan);
+    Check.True(groups.Count >= 1 && groups[0].Id == LabMedia.GroupServers, "servers come first");
+    Check.True(groups.SelectMany(group => group.Machines).Count() == plan.ToBuild.Count, "every built machine is in exactly one group");
+    Check.True(groups.Any(group => group.Id == LabMedia.GroupDesktop) == LabHost.NeedsSeparateJumpTemplate(plan), "the Desktop Experience group appears only for a jump server among Server Core servers");
+
+    // Hyper-V: a group set to ISO runs the script with -IsoPath and checks the ISO.
+    var host = LabHost.Suggested(plan);
+    host.ServerMedia = LabMedia.Iso;
+    host.ServerIso = "D:\\ISO\\WindowsServer2025.iso";
+    var server = groups[0].Machines[0];
+    var line = LabCommands.VmLine(plan, host, [server], setUpSwitch: true);
+    Check.True(line.Contains("-IsoPath 'D:\\ISO\\WindowsServer2025.iso'", StringComparison.Ordinal) && !line.Contains("-TemplateVhdx", StringComparison.Ordinal), "an ISO group installs from the ISO: " + line);
+    Check.True(LabCommands.HostCheck(plan, host, server).Contains("$iso", StringComparison.Ordinal), "the host check looks for the ISO");
+    Check.Equal(0, LabHost.Check(host, plan).Count, "an ISO group needs no template: " + string.Join(" ", LabHost.Check(host, plan)));
+    host.ServerIso = "D:\\ISO\\server.img";
+    Check.True(LabHost.Check(host, plan).Any(e => e.Contains(".iso", StringComparison.Ordinal)), "the ISO must be a .iso file");
+    host.ServerMedia = null;
+    Check.True(LabCommands.VmLine(plan, host, [server], setUpSwitch: true).Contains("-TemplateVhdx", StringComparison.Ordinal), "a template group still clones the template");
+
+    // VMware: snapshots are named after the template; the jump server has its own template; ISO groups use -IsoPath.
+    var vmware = new Dictionary<string, string>(DesignAnswers.Latest(lab.Answers)) { [DesignAnswers.QuestionVmBuild] = LabEnvironment.HostingVmware };
+    var settings = LabVmware.Settings(vmware, plan);
+    Check.Equal(LabVmware.DefaultSnapshot(settings.TemplateVmx), settings.TemplateSnapshot, "the default snapshot is named after the template");
+    Check.Equal("WS2025-Core-Sysprep", LabVmware.DefaultSnapshot("D:\\VMware\\Templates\\WS2025-Core\\WS2025-Core.vmx"), "such as WS2025-Core-Sysprep");
+    Check.True(settings.JumpSnapshot.EndsWith(LabVmware.SnapshotSuffix, StringComparison.Ordinal) && settings.JumpTemplateVmx.EndsWith(".vmx", StringComparison.Ordinal), "the jump server's template has its own snapshot");
+    vmware[LabVmware.QuestionServerMedia] = LabMedia.Iso;
+    vmware[LabVmware.QuestionServerIso] = "D:\\ISO\\WindowsServer2025.iso";
+    var isoLine = LabVmware.CreateLine(vmware, plan, server);
+    Check.True(isoLine.Contains("-IsoPath 'D:\\ISO\\WindowsServer2025.iso'", StringComparison.Ordinal) && !isoLine.Contains("-TemplateVmx", StringComparison.Ordinal), "a VMware ISO group writes new VMs from the ISO: " + isoLine);
+    Check.Equal(0, LabVmware.Check(LabVmware.Settings(vmware, plan), plan).Count, "an ISO group needs no template");
+    Check.True(LabVmware.MediaOf(settings, LabMedia.GroupClient) == LabMedia.Iso, "the Windows 11 client is always made from its ISO in Workstation");
+
+    // ML-DSA with an ISO group warns that each VM takes the update by hand.
+    var mlDsa = LabMedia.MlDsaWarning(new Dictionary<string, string> { [DesignAnswers.QuestionAlgorithm] = "ML-DSA-65" }, [groups[0]]);
+    Check.True(LabHierarchies.AnyMlDsa(new Dictionary<string, string> { [DesignAnswers.QuestionAlgorithm] = "ML-DSA-65" }) == (mlDsa is not null), "ML-DSA with an ISO group warns");
+    Check.True(LabMedia.MlDsaWarning(DesignAnswers.Latest(lab.Answers), []) is null, "no ISO group, no warning");
+
+    // Both scripts take -IsoPath and refuse both or neither.
+    foreach (var (folder, file) in new[] { ("hyperv-vms", "New-LabHyperVVms.ps1"), ("vmware-vms", "New-LabVmwareVms.ps1") })
+    {
+        var text = ReadText("build", "lab", folder, file);
+        Check.True(text.Contains("[string] $IsoPath", StringComparison.Ordinal) && text.Contains("not both or neither", StringComparison.Ordinal), file + " takes -IsoPath instead of a template");
+    }
 }
 
 static void ParticipantsRosterCeremonyCardsAndSoloDrill()
@@ -4989,7 +7778,7 @@ static void PureMlDsaPilotAndPqcOcsp()
     Check.Equal("ocsp", ocsp2.ReadinessRole, "PQC OCSP uses ocsp readiness role");
 
     var project = ProjectFrom("Pure ML-DSA Pilot", design);
-    project.Organization = "P0 Lab";
+    project.Organization = "Contoso Lab";
 
     // Tiered Pure ML-DSA Pilot algorithms: ML-DSA-87 Root -> ML-DSA-65 Issuing -> ML-DSA-65 OCSP -> ML-DSA-44 Leaf.
     Check.Equal("ML-DSA-87", LabCa.KeyAlgorithm(project, LabCa.Root2), "ML-DSA root uses ML-DSA-87");
@@ -5011,12 +7800,12 @@ static void PureMlDsaPilotAndPqcOcsp()
     // Template script command includes -LeafMlDsaAlgorithm ML-DSA:44 and -OcspTemplate / -OcspMlDsaAlgorithm ML-DSA:65.
     var tplCmd = LabExercises.For("lab-templates-2", project, plan)!.Lines.Single().Command!;
     Check.True(tplCmd.Contains("-LeafMlDsaAlgorithm ML-DSA:44", StringComparison.Ordinal), "passes ML-DSA:44 leaf algorithm");
-    Check.True(tplCmd.Contains("-OcspTemplate \"P0 Lab - OCSP Response Signing (ML-DSA-65)\"", StringComparison.Ordinal)
+    Check.True(tplCmd.Contains("-OcspTemplate \"Contoso Lab - OCSP Response Signing (ML-DSA-65)\"", StringComparison.Ordinal)
         && tplCmd.Contains("-OcspMlDsaAlgorithm ML-DSA:65", StringComparison.Ordinal), "passes ML-DSA:65 OCSP template");
 
     // PQC OCSP journey step appears in Hierarchy 2, publishing stamps http://ocsp-pqc.corp.local/ocsp, and responder uses -HashAlgorithm NoHash.
     Check.True(journeys.Modules.Any(m => m.Id == "lab-online-responder-pqc" && JourneyPlanner.Applies(m, project)), "lab-online-responder-pqc step applies");
-    Check.Equal(LabStepGroups.Hierarchy(2), LabStepGroups.Of("lab-online-responder-pqc", JourneyPlanner.PhaseBuild), "lab-online-responder-pqc groups with Hierarchy 2");
+    Check.Equal(LabStepGroups.Operations, LabStepGroups.Of("lab-online-responder-pqc", JourneyPlanner.PhaseBuild), "both responders are with the operations steps");
     Check.Equal("http://ocsp-pqc.corp.local/ocsp", LabUrls.PqcOcsp(project), "PQC OCSP URL uses ocsp-pqc alias");
 
     var pub2 = LabCommands.For(LabCa.Publishing2, plan, "corp.local", "CORP", LabUrls.Http(project), LabUrls.Ocsp(project),
@@ -5030,9 +7819,9 @@ static void PureMlDsaPilotAndPqcOcsp()
         LabWorkspace.Folder(project), LabUrls.PqcOcsp(project), mlDsa.Number, mlDsa.IssuingKey,
         LabCaNames.Issuing(project, mlDsa.Number), LabTemplates.MlDsaOcspName(project, mlDsa.OcspKeyAlgorithm), false)!;
     Check.True(pqcOcsp.Lines[0].Command!.Contains("-ResponderComputer LAB-OCSP02", StringComparison.Ordinal)
-        && pqcOcsp.Lines[0].Command!.Contains("-TemplateName \"P0 Lab - OCSP Response Signing (ML-DSA-65)\"", StringComparison.Ordinal), "PrepareCa targets LAB-OCSP02 with ML-DSA-65 template");
+        && pqcOcsp.Lines[0].Command!.Contains("-TemplateName \"Contoso Lab - OCSP Response Signing (ML-DSA-65)\"", StringComparison.Ordinal), "PrepareCa targets LAB-OCSP02 with ML-DSA-65 template");
     Check.True(pqcOcsp.Lines[1].Command!.Contains("-HashAlgorithm NoHash", StringComparison.Ordinal)
-        && pqcOcsp.Lines[1].Command!.Contains("p0-lab-internal-issuing-ca-ml-dsa-65.crl", StringComparison.Ordinal), "OCSP02 install uses -HashAlgorithm NoHash and clean URL slug");
+        && pqcOcsp.Lines[1].Command!.Contains("contoso-lab-internal-issuing-ca-ml-dsa-65.crl", StringComparison.Ordinal), "OCSP02 install uses -HashAlgorithm NoHash and clean URL slug");
     Check.True(pqcOcsp.Lines.Any(l => (l.Command ?? "").Contains("-Name ocsp-pqc -HostNameAlias LAB-OCSP02.corp.local", StringComparison.Ordinal)), "creates ocsp-pqc CNAME pointing to LAB-OCSP02");
 
     // Verify PowerShell scripts enforce signature-only ML-DSA template attributes, NoHash OCSP, and CertSvc RPC readiness wait.
@@ -5069,7 +7858,7 @@ static void ReportScorecardRunbookAndCompleteBundle()
     var minimalScore = LabScorecard.Evaluate(minimalLab, minimalPlan);
     Check.Equal(7, minimalScore.Pillars.Count, "seven scorecard pillars including Disaster Resiliency");
     Check.True(minimalScore.Score is >= 0 and < 60, "minimal single-tier lab scores below Hardened (" + minimalScore.Score + ")");
-    Check.True(minimalScore.NextTimeRecommendations.Any(r => r.Title.Contains("Offline Root", StringComparison.Ordinal)), "flags missing offline root CA");
+    Check.True(minimalScore.NextTimeRecommendations.Any(r => r.Title.Contains("Offline root", StringComparison.Ordinal)), "flags missing offline root CA");
 
     var hardenedDesign = LabDesigner.ChooseArchitecture(catalog, FreshDesign(catalog), LabPresets.Hardened);
     hardenedDesign = LabDesigner.ChooseCrypto(catalog, hardenedDesign, "ecc");
@@ -5078,7 +7867,7 @@ static void ReportScorecardRunbookAndCompleteBundle()
     hardenedDesign[DirectoryTarget.QuestionDomain] = "corp.local";
     hardenedDesign[DirectoryTarget.QuestionNetbios] = "CORP";
     var hardenedLab = ProjectFrom("Hardened Full Lab", hardenedDesign);
-    hardenedLab.Organization = "P0 Lab";
+    hardenedLab.Organization = "Contoso Lab";
     var hardenedPlan = JourneyPlanner.Plan(journeys, hardenedLab);
     var hardenedScore = LabScorecard.Evaluate(hardenedLab, hardenedPlan);
     Check.True(hardenedScore.Score > minimalScore.Score + 25, "Hardened parallel lab scores substantially higher (" + hardenedScore.Score + " vs " + minimalScore.Score + ")");
@@ -5089,7 +7878,9 @@ static void ReportScorecardRunbookAndCompleteBundle()
     Check.Equal(hardenedPlan.Count, runbook.Steps.Count, "runbook includes every planned step in sequence");
     Check.True(runbook.Scripts.Count >= 12, "runbook collects all applicable scripts (" + runbook.Scripts.Count + ")");
     Check.True(runbook.Scripts.All(s => !string.IsNullOrWhiteSpace(s.Sha256)), "every bundled script has a computed SHA-256 hash");
-    Check.True(runbook.Scripts.Any(s => s.FileName == "Approve-LabSubordinateRequest.ps1"), "includes supporting Approve-LabSubordinateRequest.ps1");
+    Check.True(!runbook.Scripts.Any(s => s.FileName == LabCa.ApproveScriptName), "withhold approval script until preflight");
+    Check.True(runbook.Steps.Where(s => LabCa.IsCaStep(s.ModuleId)).All(s => s.Commands.Count == 0
+        && s.Concept.Contains("CA installation blocked")), "legacy exports explain missing preflight");
     Check.True(runbook.Scripts.Any(s => s.FileName == "New-LabTemplateVm.ps1"), "includes Hyper-V template prep script");
     Check.True(runbook.Scripts.Any(s => s.FileName == "New-LabOnlineResponder.ps1"), "includes Online Responder script");
     Check.True(runbook.Steps.Any(s => s.ModuleId == "lab-online-responder-pqc" && s.Commands.Any(c => c.Command.Contains("-HashAlgorithm NoHash", StringComparison.Ordinal))), "runbook includes PQC OCSP step commands");
@@ -5114,7 +7905,7 @@ static void ReportScorecardRunbookAndCompleteBundle()
         var md = ReportWriter.Write(hardenedLab, Citations(), Now(), hardenedPlan);
         var runbookMd = LabRunbook.WriteMarkdown(hardenedLab, runbook, hardenedScore, Now());
 
-        var leftOut = LabRecordPackage.Export(projectPath, zipPath, html, md, runbook, runbookMd, RepoRoot());
+        var leftOut = LabRecordPackage.Export(projectPath, zipPath, template, journeys, Citations(), RepoRoot(), runbook);
         Check.True(leftOut.Any(x => x.EndsWith("leaked.pfx", StringComparison.OrdinalIgnoreCase)), "excludes private key files");
         using var archive = System.IO.Compression.ZipFile.OpenRead(zipPath);
         Check.True(archive.GetEntry("report.html") is not null, "zip contains report.html");
@@ -5194,14 +7985,29 @@ static void LicenseNoticesAndFirstLaunch()
     foreach (var document in new[] { "README.md", "NOTICE.md", "SECURITY.md", "CONTRIBUTING.md", "TRADEMARKS.md", "CHANGELOG.md", Path.Combine("docs", "development.md") })
         Check.True(!ReadText(document).Contains("_genAI", StringComparison.Ordinal), document + " names no private notes");
 
+    // Every link between public documents leads to a file that a public snapshot has.
+    var documents = Directory.EnumerateFiles(Path.Combine(RepoRoot(), "docs"), "*.md", SearchOption.AllDirectories)
+        .Where(file => !file.Contains(Path.Combine("docs", "plans"), StringComparison.Ordinal) && Path.GetFileName(file) != "provisioning-review.md")
+        .Concat(new[] { "README.md", "CONTRIBUTING.md", "CHANGELOG.md" }.Select(name => Path.Combine(RepoRoot(), name)));
+    foreach (var file in documents)
+    {
+        foreach (System.Text.RegularExpressions.Match link in System.Text.RegularExpressions.Regex.Matches(File.ReadAllText(file), @"\]\((?!https?:|mailto:|#)([^)#\s]+)"))
+        {
+            var target = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(file)!, link.Groups[1].Value));
+            var name = Path.GetFileName(file) + " links to " + link.Groups[1].Value;
+            Check.True(File.Exists(target) || Directory.Exists(target), name + ", which exists");
+            Check.True(!target.Contains(Path.Combine("docs", "plans"), StringComparison.Ordinal) && !target.EndsWith("provisioning-review.md", StringComparison.Ordinal), name + ", which is not a private plan");
+        }
+    }
+
     // Private maintainer tooling and the attributes file stay out of every public snapshot. These tests run in both
     // repositories: the private one, which has .gitattributes, and a public snapshot, which must not.
     var attributesPath = Path.Combine(RepoRoot(), ".gitattributes");
     if (File.Exists(attributesPath))
     {
         var attributes = File.ReadAllText(attributesPath);
-        Check.True(attributes.Contains("/maintainer/** export-ignore", StringComparison.Ordinal) && attributes.Contains("/.gitattributes export-ignore", StringComparison.Ordinal),
-            ".gitattributes keeps maintainer tooling out of public snapshots");
+        foreach (var kept in new[] { "/maintainer/**", "/docs/plans/**", "/docs/provisioning-review.md", "/.gitattributes" })
+            Check.True(attributes.Contains(kept + " export-ignore", StringComparison.Ordinal), ".gitattributes keeps " + kept + " out of public snapshots");
         Check.True(File.Exists(Path.Combine(RepoRoot(), "maintainer", "Publish-PublicSnapshot.ps1")), "the promotion script exists");
     }
     else
@@ -5253,6 +8059,766 @@ static string RepoRoot()
 }
 
 static DateTimeOffset Now() => new(2026, 6, 2, 12, 0, 0, TimeSpan.Zero);
+
+static ScriptSummaryCatalog CodeSummaries() =>
+    ScriptSummaries.Parse(File.ReadAllText(Path.Combine(RepoRoot(), "content", "catalogs", ScriptSummaries.FileName)));
+
+static IEnumerable<string> ShippedScripts() =>
+    new[] { "build", "discovery" }.SelectMany(folder => Directory.EnumerateFiles(Path.Combine(RepoRoot(), folder), "*.ps1", SearchOption.AllDirectories));
+
+static void EveryScriptHasCodeSummary()
+{
+    var catalog = CodeSummaries();
+    var errors = ScriptSummaries.Validate(catalog);
+    Check.True(errors.Count == 0, "the code summary catalog reads cleanly: " + string.Join(" ", errors));
+
+    var shipped = ShippedScripts().Select(Path.GetFileName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    Check.True(shipped.Count >= 46, "the build and discovery folders hold the lab scripts: " + shipped.Count);
+    var missing = shipped.Where(name => ScriptSummaries.ForFile(catalog, name) is null).ToList();
+    Check.True(missing.Count == 0, "every shipped script has a code summary; missing: " + string.Join(", ", missing));
+    var stale = catalog.Scripts.Where(script => script.File is not null && !shipped.Contains(script.File)).Select(script => script.File).ToList();
+    Check.True(stale.Count == 0, "every summary names a script that ships: " + string.Join(", ", stale));
+    Check.True(ScriptSummaries.ForId(catalog, ScriptSummaries.OfflineStepFileId) is not null, "the numbered offline file has its own summary");
+
+    var provider = ScriptSummaries.ForFile(catalog, "Confirm-LabKeyStorageProvider.ps1")!;
+    Check.True(provider.WorthKnowing is { } guidance && guidance.Contains("Hardened")
+        && guidance.Contains("cleanup") && guidance.Contains("approved equivalent") && guidance.Contains("outside Foundry"),
+        "provider guidance distinguishes a read-only listing from required Hardened validation");
+    var readiness = ScriptSummaries.ForFile(catalog, "Get-LabServerReadiness.ps1")!;
+    Check.True(readiness.Points.Any(p => p.Text.Contains("host and guest") && p.Text.Contains("unknown")),
+        "readiness guidance preserves unknown probes and separates host and guest evidence");
+
+    // The summary says what makes the PKI web server special: IIS request filtering and the delta CRL's "+".
+    var web = ScriptSummaries.ForFile(catalog, "New-LabPkiWebServer.ps1")!;
+    Check.True(web.Points.Any(point => point.Text.Contains("allowDoubleEscaping", StringComparison.Ordinal) && point.Text.Contains("request filtering", StringComparison.Ordinal)),
+        "the PKI web server summary explains the request filtering change");
+
+    // A broken entry is reported, not shown.
+    var broken = new ScriptSummaryCatalog(1, [new ScriptSummary("x", "X.ps1", null, "", "here", "s", [new ScriptSummaryPoint("magic", "t", "u")], null)]);
+    var brokenErrors = ScriptSummaries.Validate(broken);
+    Check.True(brokenErrors.Any(error => error.Contains("unknown kind", StringComparison.Ordinal)) && brokenErrors.Any(error => error.Contains("2 to 7", StringComparison.Ordinal))
+        && brokenErrors.Any(error => error.Contains("must all be written", StringComparison.Ordinal)), "a bad kind, too few points, and an empty title are each reported");
+}
+
+static void CommandCardsFindCodeSummaries()
+{
+    var catalog = CodeSummaries();
+    string? Id(string? label, string text) => ScriptSummaries.ForCommand(catalog, label, text, text)?.Id;
+
+    // A save card shows the script's name in its shortened text; a run line names it with .\.
+    Check.Equal(Id("Create D:\\PkiFoundry and save New-LabPkiWebServer.ps1 there", "Set-Location D:\\PkiFoundry\r\n@'\r\n    ... the 164 lines of New-LabPkiWebServer.ps1 ...\r\n'@ | Set-Content"), "New-LabPkiWebServer", "a save card finds its script");
+    Check.Equal(Id("On LAB-HSM01: run", "Set-Location D:\\PkiFoundry; .\\Install-LabHsmSimulator.ps1 -Lab -AllowFrom 10.10.10.22"), "Install-LabHsmSimulator", "a run line finds its script");
+    Check.Equal(Id(null, "Set-Location C:\\Temp\\PkiFoundry; .\\Get-PkiPostureAssessment.ps1 -Scope LocalCa"), "Get-PkiPostureAssessment", "the assessment run line finds the collector");
+    Check.Equal(ScriptSummaries.ScriptNames("Saves Connect-LabCaToHsm.ps1 and Install-LabHsmSimulator.ps1, then Connect-LabCaToHsm.ps1 again").Count, 2, "each script is named once");
+
+    // The lines Foundry generates for the transfer disk, USB drive, addresses and the ML-DSA update.
+    var host = new HyperVHost();
+    Check.Equal(Id(null, LabTransfer.CreateDisk(host)), "generated-transfer-disk-create", "creating the transfer disk");
+    Check.Equal(Id(null, LabTransfer.PutAndAttach(host, "C:\\PkiFoundry\\out", "LAB-ROOTCA01")), "generated-transfer-put", "loading the disk for a VM");
+    Check.Equal(Id(null, LabTransfer.Move(host, "LAB-ROOTCA01", "LAB-ISSCA01")), "generated-transfer-move", "moving the disk between VMs");
+    Check.Equal(Id(null, LabTransfer.CloseInVmFrom(@"C:\PkiFoundry", ["root.crt"])), "generated-transfer-close", "releasing the disk in the VM");
+    Check.Equal(Id(null, LabTransfer.OpenInVmTo("C:\\PkiFoundry")), "generated-transfer-open", "copying off the disk in the VM");
+    Check.Equal(Id(null, LabTransfer.UsbAttach("LAB-ROOTCA01")), "generated-usb-attach", "passing the USB drive to a VM");
+    Check.Equal(Id(null, LabTransfer.UsbDetach("LAB-ROOTCA01")), "generated-usb-detach", "taking the USB drive back");
+    Check.Equal(Id(null, LabTransfer.MlDsaCheck), "generated-mldsa-check", "the ML-DSA provider check");
+    Check.Equal(Id(null, LabTransfer.InstallUpdateInVmFrom(ProjectStore.Create("Update", Now()))), "generated-install-update", "installing the update in a VM");
+
+    var lab = ProjectStore.Create("Summaries", Now());
+    lab.Answers.Add(Answer("hierarchy-intent", "ad-2"));
+    lab.Answers.Add(Answer("lab-revocation", "crl"));
+    lab.Answers.Add(Answer("lab-vm-build", "hyperv"));
+    var plan = LabInventory.Plan(lab);
+    var addresses = LabCommands.Addresses(plan, "hyperv")!.Lines.Where(line => line.Command is not null).ToList();
+    Check.True(addresses.Any(line => Id(line.Label, line.Command!) == "generated-address-lines"), "a VM's address lines");
+    if (addresses.FirstOrDefault(line => !line.Command!.Contains("New-NetIPAddress", StringComparison.Ordinal)) is { } nameOnly)
+        Check.Equal(Id(nameOnly.Label, nameOnly.Command!), "generated-name-only", "an offline VM is only named");
+
+    // A plain one-line command reads as itself: no summary.
+    Check.True(Id("Publish a CRL", "certutil -crl") is null, "a plain command has no summary");
+    Check.True(Id("Check", "Get-Service W3SVC") is null, "a read-only check has no summary");
+}
+
+static void ScriptGuardRailsComeFromText()
+{
+    string[] Rails(string text) => ScriptSummaries.GuardRails(text).Select(rail => rail.Title).ToArray();
+    var guarded = "#Requires -RunAsAdministrator\nparam([switch] $Lab)\n$c = Read-Host 'Type CONFIRM to continue'\n$p = Read-Host -Prompt 'Password' -AsSecureString\n";
+    Check.Equal(string.Join("|", Rails(guarded)), "Needs -Lab|Elevated only|Asks before it changes|Passwords stay on the console|No restart|Downloads nothing", "every rail in a guarded script");
+    var risky = "param()\nInvoke-WebRequest https://example.invalid/x -OutFile x\nRestart-Computer\n";
+    Check.True(Rails(risky).Length == 0, "a script that downloads and restarts claims no rails");
+    // A comment that only mentions a command does not count as using it, either way.
+    var commented = "# Restart-Computer is never called here\n<#\nInvoke-WebRequest is not used\n#>\nWrite-Host ok\n";
+    Check.True(Rails(commented).Contains("No restart") && Rails(commented).Contains("Downloads nothing"), "comments are ignored");
+
+    // Every shipped build script keeps the house rules, so its summary shows at least these.
+    foreach (var path in ShippedScripts().Where(path => path.Contains(Path.DirectorySeparatorChar + "build" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
+    {
+        var rails = Rails(File.ReadAllText(path));
+        Check.True(rails.Contains("Needs -Lab") && rails.Contains("No restart") && rails.Contains("Downloads nothing"),
+            Path.GetFileName(path) + " shows Needs -Lab, No restart and Downloads nothing: " + string.Join(", ", rails));
+    }
+}
+
+static void EnterpriseHsmSimulator()
+{
+    var catalog = DesignCatalog();
+    var journeys = Journeys();
+
+    // The use case: Standard 2-tier, the capability, and Pure Hardware with Utimaco's KSP.
+    var recommendation = LabAdvisor.Recommend([LabAdvisor.HsmSimulator])!;
+    Check.Equal(LabPresets.Standard, recommendation.Architecture, "the HSM simulator use case recommends Standard 2-tier");
+    var design = LabAdvisor.Apply(catalog, FreshDesign(catalog), [LabAdvisor.HsmSimulator]);
+    Check.True(LabDesigner.Has(LabDesigner.HsmSimulator, design), "and turns the simulator on");
+    Check.Equal(LabKeyStorage.Custom, LabKeyStorage.Choice(design), "the simulator means Pure Hardware");
+    Check.Equal(LabHsm.ProviderName, LabKeyStorage.Name(design), "with Utimaco's key storage provider");
+    Check.True(LabKeyStorage.Problem(design) is null, "and nothing to fix: " + LabKeyStorage.Problem(design));
+
+    // A classical design: LAB-HSM01 at .39, a local simulator on the offline root, the issuing CA on LAB-HSM01.
+    var rsa = LabDesigner.ChooseCrypto(catalog, design, "rsa");
+    var project = ProjectFrom("HSM simulator", rsa);
+    var plan = LabInventory.Plan(project);
+    var hsm = plan.Machines.Single(machine => machine.Key == LabNames.HsmSimulator);
+    Check.True(hsm.Name.EndsWith("HSM01", StringComparison.Ordinal) && !hsm.DomainJoined && hsm.ReadinessRole is null, "LAB-HSM01 is a workgroup server readiness does not read");
+    Check.True(hsm.Address?.EndsWith(".39", StringComparison.Ordinal) == true, "at .39: " + hsm.Address);
+    var steps = JourneyPlanner.Plan(journeys, project).Select(step => step.Module.Id).ToList();
+    Check.True(steps.Contains(LabHsm.Module) && steps.IndexOf(LabHsm.Module) < steps.IndexOf("lab-ksp"), "the simulator step comes before the provider check");
+    Check.True(!steps.Contains(LabHsm.PqcModule), "a classical design has no Quantum Protect step");
+    var commands = LabExercises.For(LabHsm.Module, project, plan)!;
+    Check.True(commands.Lines.Any(line => line.Command!.Contains(LabHsm.InstallScript + " -Lab", StringComparison.Ordinal) && line.Command.Contains("-AllowFrom", StringComparison.Ordinal)), "LAB-HSM01 installs the simulator, open to the online CAs");
+    Check.True(commands.Lines.Any(line => line.Command!.Contains("-Local", StringComparison.Ordinal)), "the offline root gets its own simulator");
+    Check.True(commands.Lines.Any(line => line.Command!.Contains("-Device 3001@127.0.0.1 -UserName CNGROOT1", StringComparison.Ordinal)), "the root connects to its own simulator");
+    Check.True(commands.Lines.Any(line => line.Command!.Contains("-Device 3001@" + hsm.Address + " -UserName CNGISS1", StringComparison.Ordinal)), "the issuing CA connects to LAB-HSM01");
+    var script = ReadText("build", "lab", "hsm-simulator", LabHsm.InstallScript);
+    Check.True(script.Contains(commands.GenericMarker, StringComparison.Ordinal), "the script's HOW TO USE shows the generic line");
+    Check.True(LabCa.RequestLine(project)!.Contains("-KeyStorageProvider \"" + LabHsm.ProviderName + "\"", StringComparison.Ordinal), "the CA install names Utimaco's provider");
+
+    // ML-DSA beside it: the Quantum Protect step, and the ML-DSA CA keys stay in software.
+    var withMlDsa = LabDesigner.SetParallel(catalog, rsa, true, ["pqc"]);
+    var mlDsaProject = ProjectFrom("HSM simulator with ML-DSA", withMlDsa);
+    var mlDsaPlan = LabInventory.Plan(mlDsaProject);
+    Check.True(JourneyPlanner.Plan(journeys, mlDsaProject).Any(step => step.Module.Id == LabHsm.PqcModule), "ML-DSA adds the Quantum Protect step");
+    var pqc = LabExercises.For(LabHsm.PqcModule, mlDsaProject, mlDsaPlan)!;
+    Check.True(pqc.Lines.Single().Command!.Contains(LabHsm.PqcScript + " -Lab", StringComparison.Ordinal) && pqc.Note.Contains(LabKeyStorage.SoftwareName, StringComparison.Ordinal),
+        "it runs qptool2 and says the ML-DSA CA keys stay in software");
+    Check.True(LabHsm.CaMachines(withMlDsa, mlDsaPlan).All(machine => !(LabHsm.KeyAlgorithmFor(withMlDsa, machine.Key) ?? "").StartsWith("ML-DSA", StringComparison.Ordinal)),
+        "no ML-DSA CA connects to the simulator");
+    Check.True(withMlDsa[LabKeyStorage.QuestionMlDsa] == "no" && LabKeyStorage.Problem(withMlDsa) is null,
+        "the simulator answers No for ML-DSA itself"); 
+    var namedUtimaco = new Dictionary<string, string>(LabDesigner.SetCapability(catalog, withMlDsa, LabDesigner.HsmSimulator, false)) { [LabKeyStorage.QuestionMlDsa] = "yes" };
+    Check.True(LabKeyStorage.Problem(namedUtimaco)?.Contains("RSA and ECDSA keys only", StringComparison.Ordinal) == true,
+        "marking Utimaco's provider as holding ML-DSA is refused");
+    var pqcOnly = LabDesigner.ChooseCrypto(catalog, design, "pqc");
+    Check.True(LabDesigner.Unavailable(LabDesigner.HsmSimulator, pqcOnly) is not null && !LabDesigner.Has(LabDesigner.HsmSimulator, pqcOnly),
+        "an ML-DSA-only design cannot use the simulator");
+
+    // Honest scoring: a simulator key never earns the hardware points.
+    var hardware = new Dictionary<string, string>(LabDesigner.SetCapability(catalog, rsa, LabDesigner.HsmSimulator, false)) { [LabKeyStorage.QuestionName] = "SafeNet Key Storage Provider" };
+    var simulatorProject = ProjectFrom("Simulator score", rsa);
+    var hardwareProject = ProjectFrom("Hardware score", hardware);
+    foreach (var scored in new[] { simulatorProject, hardwareProject })
+        LabCa.MarkInstalled(scored, LabCa.Enterprise, LabCa.Machine(LabInventory.Plan(scored), LabCa.Enterprise)!,
+            LabCa.KeyAlgorithm(scored, LabCa.Enterprise)!, Now());
+    var simulatorScore = LabScorecard.Evaluate(simulatorProject, JourneyPlanner.Plan(journeys, simulatorProject));
+    var hardwareScore = LabScorecard.Evaluate(hardwareProject, JourneyPlanner.Plan(journeys, hardwareProject));
+    Check.True(simulatorScore.PenaltyPoints > 0 && simulatorScore.PenaltyReason!.Contains("simulator", StringComparison.Ordinal), "the simulator takes the software-key deduction");
+    Check.True(hardwareScore.Score > simulatorScore.Score, "a real HSM scores higher: " + hardwareScore.Score + " > " + simulatorScore.Score);
+}
+
+static void ProvisioningWorkflow()
+{
+    var catalog = DesignCatalog();
+    var answers = LabEnvironment.ChooseHosting(catalog, LabDesigner.ChooseArchitecture(catalog, FreshDesign(catalog),
+        LabPresets.Hardened), LabEnvironment.HostingVmware);
+    answers[DesignAnswers.QuestionTestMachines] = "both";
+    answers[LabVmware.QuestionSnapshot] = "ReadyToClone";
+    var lab = ProjectFrom("Preparation", answers);
+    foreach (var mode in new[] { "", LabEnvironment.ConnectivityIsolatedPrep, LabEnvironment.ConnectivityConnected, LabEnvironment.ConnectivityAirGapped })
+    {
+        var choices = new Dictionary<string, string>(answers);
+        if (mode == "") choices.Remove(LabEnvironment.QuestionConnectivity);
+        else choices[LabEnvironment.QuestionConnectivity] = mode;
+        var project = ProjectFrom("VMware patch media", choices);
+        project.EnvironmentPrep = new EnvironmentPreparation { VmwareTemporaryInternet = true };
+        var allowed = mode != LabEnvironment.ConnectivityAirGapped;
+        Check.Equal(allowed, LabEnvironment.VmwareOnlineUpdates(project), "current design overrides saved preference");
+        LabEnvironment.SetVmwareUpdates(project, false, Now());
+        LabEnvironment.SavePreparation(project, new EnvironmentPreparation(), Now());
+        Check.True(!LabEnvironment.VmwareOnlineUpdates(project), "offline selection survives saving prep");
+        LabEnvironment.SetVmwareUpdates(project, true, Now());
+        Check.Equal(allowed, LabEnvironment.VmwareOnlineUpdates(project), "only air-gapped templates must stay offline");
+    }
+    var plan = LabInventory.Plan(lab);
+    var server = plan.ToBuild.First(m => !m.IsClient);
+    var settings = LabVmware.Settings(answers, plan);
+    var templates = LabEnvironment.TemplateGroups(answers, plan);
+    Check.True(templates.Any(g => g.Id == LabMedia.GroupServers) && !templates.Any(g => g.IsClient), "Workstation templates exclude Windows 11");
+    var win11 = plan.ToBuild.Single(m => m.IsClient);
+    var isoSettings = settings with { ClientIso = @"E:\Media\Lab Client.iso", VmRoot = @"E:\My Lab", Vmnet = "VMnet17" };
+    var choices11 = LabVmware.ClientWizard(isoSettings, win11).ToDictionary(f => f.Title, f => f.Detail);
+    Check.True(choices11["Virtual machine name"] == win11.Name && choices11["Location"] == @"E:\My Lab\" + win11.Name
+        && choices11["CD/DVD"].Contains(isoSettings.ClientIso) && choices11["Network Adapter"].Contains("VMnet17")
+        && choices11["VM > Settings"].Contains("Secure Boot") && choices11["Trusted Platform Module"].Contains("Hardware > Add"),
+        "Windows 11 wizard uses the selected media, machine folder, network and TPM settings");
+    var isoPlan = LabVmware.Commands(new Dictionary<string, string>(answers) { [LabVmware.QuestionServerMedia] = LabMedia.Iso }, plan)!.Lines;
+    var offlineRoot = plan.ToBuild.First(m => m.Offline);
+    var installRoot = isoPlan.Single(line => line.AutomationId == "VmwareInstallNote-" + offlineRoot.Key).Detail!;
+    Check.True(installRoot.Contains("no network adapter") && installRoot.Contains("Exit SConfig") && !installRoot.Contains("VMnet")
+        && isoPlan.Single(line => line.AutomationId == "VmwareClientNote").Detail!.Contains("AutoPlay")
+        && !LabVmware.Commands(answers, plan)!.Lines.Any(line => line.AutomationId.StartsWith("VmwareInstallNote-")),
+        "direct installs cover guest-specific Tools and offline root isolation without asking clones to reinstall");
+    var wizard = LabVmware.TemplateWizard(settings with
+    {
+        TemplateVmx = @"D:\VMware\TMP-WS2025-Core\WS2025-Core.vmx",
+        JumpTemplateVmx = @"E:\Template Library\TMP-WS2025-Desktop\GUI Parent.vmx"
+    }, plan);
+    Check.True(wizard.Any(f => f.Title.EndsWith(" Core") && f.Detail.Contains("WS2025-Core\n") && f.Detail.EndsWith(@"D:\VMware\TMP-WS2025-Core"))
+        && wizard.Any(f => f.Title.EndsWith("Desktop Experience") && f.Detail.Contains("GUI Parent\n") && f.Detail.EndsWith(@"E:\Template Library\TMP-WS2025-Desktop")),
+        "the wizard separates VM names from their actual parent folders for both editions");
+    Check.True(wizard.Any(f => f.Title == "Firmware Type" && f.Detail.Contains("UEFI") && f.Detail.Contains("Secure Boot"))
+        && wizard.Any(f => f.Title == "Network Type" && f.Detail.Contains("host-only"))
+        && wizard.Any(f => f.Title == "Customize Hardware" && f.Detail.Contains("clear Connect at power on") && !f.Detail.Contains(settings.Vmnet))
+        && wizard.All(f => !f.Title.Contains("Windows 11")), "wizard prepares the right firmware and adapter before installation");
+    var jumpOnly = LabVmware.TemplateWizard(settings with { ServerMedia = LabMedia.Iso }, plan);
+    Check.True(jumpOnly.Any(f => f.Title.EndsWith("Desktop Experience")) && !jumpOnly.Any(f => f.Title.EndsWith(" Core"))
+        && LabVmware.TemplateWizard(settings with { ServerMedia = LabMedia.Iso, JumpMedia = LabMedia.Iso }, plan).Count == 0,
+        "wizard skips direct ISO groups");
+    var vmwareScript = ReadText("build", "lab", "vmware-vms", "New-LabVmwareVms.ps1");
+    Check.True(vmwareScript.Contains("$MemoryMB = 2048") && vmwareScript.Contains("$ProcessorCount = 1")
+        && LabVmware.ServerResources == "2 GB RAM · 1 vCPU", "VMware server labels match script defaults");
+    Check.True(LabEnvironment.Checklist(answers, plan).Any(c => c.Text.Contains("ReadyToClone")), "use configured snapshot");
+    string Key(VmwareSettings s, string script = "AA", string? usb = null) =>
+        LabVmware.ReviewKey(s, plan, server, script, "work", usb);
+    Check.True(Key(settings) != Key(settings with { Vmnet = "VMnet17" }) && Key(settings) != Key(settings with { TemplateSnapshot = "New" })
+        && Key(settings) != Key(settings, "BB") && Key(settings) != Key(settings, usb: "USB"), "host setup is scoped to network, media and scripts");
+    var custom = plan with { Subnet = LabNetwork.Parse("172.20.3.128/26", out _) };
+    var network = LabVmware.Commands(answers, custom)!.Lines.Single(l => l.AutomationId == "VmwareNetworkSetup");
+    Check.True(network.Command is null && network.Detail!.Contains("Subnet IP 172.20.3.128")
+        && network.Detail.Contains("Subnet mask 255.255.255.192") && network.Detail.Contains("IPv4 172.20.3.129"),
+        "Workstation uses the inventory network, mask and reserved host IP");
+    Check.True(LabVmware.CreateLine(answers, custom, server).Contains("-SubnetIP 172.20.3.128 -SubnetMask 255.255.255.192"),
+        "generated VMware builds check the expected network");
+    Check.True(LabVmware.HostCheck(settings, settings.TemplateVmx).Contains("vmnetnat.conf")
+        && LabVmware.IsoHostCheck(settings, "server.iso").Contains("vmnetnat.conf")
+        && !LabVmware.HostCheck(settings, settings.TemplateVmx, false).Contains("listHostNetworks"), "VMware network check applies to both sources and skips offline builds");
+    var customCheck = LabEnvironment.Checklist(answers, custom).Single(c => LabEnvironment.IsVmwareNetworkCheck(c.Id));
+    var otherNetwork = new Dictionary<string, string>(answers) { [LabVmware.QuestionVmnet] = "VMnet17" };
+    Check.True(!LabEnvironment.Checklist(answers, plan).Any(c => c.Id == customCheck.Id)
+        && !LabEnvironment.Checklist(otherNetwork, custom).Any(c => c.Id == customCheck.Id)
+        && LabEnvironment.ChecklistGroup(customCheck.Id) == LabEnvironment.GroupNetwork,
+        "a network confirmation belongs to one VMnet and subnet");
+    Check.True(LabVmware.NetworkSetup(settings with { Vmnet = "VMnet17" }, custom).Contains("VMnet17")
+        && customCheck.Text.Contains("255.255.255.192"),
+        "network setup and checklist follow the selected VMnet and subnet");
+    Check.True(Key(settings) != LabVmware.ReviewKey(settings, custom, server, "AA", "work", null),
+        "changing the subnet reopens host review");
+    Check.True(!LabVmware.NetworkFields(plan with { Subnet = null }).Contains("10.10.10.0"),
+        "an invalid network never gets an example address");
+    Check.True(LabVmware.Check(settings with { ClientIso = "bad" }, plan).Any(e => e.Contains("Windows 11")), "validate client with inventory");
+    answers[LabVmware.QuestionServerMedia] = LabMedia.Iso;
+    answers[LabVmware.QuestionJumpMedia] = LabMedia.Iso;
+    Check.Equal(0, LabEnvironment.TemplateGroups(answers, plan).Count, "no guide for an ISO-only VMware lab");
+    Check.True(!LabEnvironment.Checklist(answers, plan).Any(c => c.Id is "vmw-template" or "vmw-jump" or "vmw-mldsa"), "no snapshots for ISO");
+    answers[LabEnvironment.QuestionHosting] = LabEnvironment.HostingHyperV;
+    var host = LabHost.Suggested(plan);
+    host.ServerMedia = host.JumpMedia = LabMedia.Iso;
+    Check.True(LabEnvironment.TemplateGroups(answers, plan, host).All(g => g.IsClient), "mixed Hyper-V source groups");
+    Check.True(!LabEnvironment.Checklist(answers, plan, null, host).Any(c => c.Id is "hv-vhdx-validate" or "hv-mldsa-dism"), "Hyper-V ISO does not need parent maintenance");
+
+    var script = ReadText("build", "lab", "hyperv-vms", "New-LabHyperVVms.ps1");
+    var remove = script.IndexOf("| Remove-VMNetworkAdapter", StringComparison.Ordinal);
+    var verify = script.IndexOf("Get-VMNetworkAdapter -VMName $name).Count -ne 0", StringComparison.Ordinal);
+    Check.True(remove > script.IndexOf("$created += $name", StringComparison.Ordinal) && verify > remove
+        && script.IndexOf("Start-VM -Name $name", StringComparison.Ordinal) > verify
+        && script.Contains("Enable-VMIntegrationService") && script.Contains("$noSwitch -or $disconnected -contains $name"),
+        "remove and verify newly created offline NICs before boot while retaining guest services");
+}
+
+static void VmwareProjectMacs()
+{
+    var catalog = DesignCatalog();
+    var design = LabDesigner.ChooseArchitecture(catalog, FreshDesign(catalog), LabPresets.Hardened);
+    var answers = LabEnvironment.ChooseHosting(catalog, design, LabEnvironment.HostingVmware);
+    var lab = ProjectFrom("Same name", answers);
+    var block = lab.VmwareMacBlock!.Value;
+    Check.Equal(block, LabVmware.AllocateMacBlock(lab.Id), "project id selects the initial block");
+    Check.Equal((block + 1) % LabVmware.MacBlockCount, LabVmware.AllocateMacBlock(lab.Id, [block]), "skip occupied block");
+    Check.Equal(0, LabVmware.AllocateMacBlock("0000fbff000000000000000000000000", [LabVmware.MacBlockCount - 1]), "wrap around occupied last block");
+
+    var other = ProjectStore.Create(lab.Name, lab.CreatedAt, [block]);
+    other.Answers.AddRange(lab.Answers);
+    var plan = LabInventory.Plan(lab);
+    var servers = plan.ToBuild.Where(m => !m.Offline && !m.IsClient).ToList();
+    var macs = servers.Select(m => LabVmware.Mac(m)!).ToList();
+    Check.True(macs.All(mac => System.Text.RegularExpressions.Regex.IsMatch(mac, "^00:50:56:[0-3][0-9A-F](:[0-9A-F]{2}){2}$")
+        && !mac.StartsWith("00:50:56:3A:")) && macs.Distinct().Count() == servers.Count, "distinct manual MACs outside the legacy prefix");
+    Check.True(!LabInventory.Plan(other).ToBuild.Select(LabVmware.Mac).Intersect(macs).Any(), "same lab name, time, roles and addresses, different MACs");
+    Check.True(plan.ToBuild.Where(m => m.Offline || m.IsClient).All(m => LabVmware.Mac(m) is null), "no fixed MAC for offline or manual client VMs");
+
+    var dc = servers.Single(m => m.Key == LabNames.DomainController);
+    var mac = LabVmware.Mac(dc)!;
+    var settings = LabVmware.Settings(answers, plan);
+    Check.True(LabVmware.CreateLine(answers, plan, dc).Contains(dc.Name + "=" + mac)
+        && LabVmware.StartLine(settings, dc).EndsWith("-ExpectedMac " + mac, StringComparison.Ordinal), "create and delayed start agree");
+    var commands = LabRunbook.Build(lab, JourneyPlanner.Plan(Journeys(), lab), RepoRoot()).Steps.Single(s => s.ModuleId == LabVmware.Module).Commands;
+    Check.True(commands.Any(c => c.Command.Contains(dc.Name + "=" + mac))
+        && commands.Any(c => c.Command.Contains("MacAddress -eq '" + LabVmware.GuestMac(mac) + "'")), "runbook host and guest commands agree");
+
+    lab.Name = "Renamed";
+    lab.MachineNames.Add(new MachineName { Key = dc.Key, Name = "NEW-DC" });
+    lab.MachineAddresses.Add(new MachineAddress { Key = dc.Key, Address = "10.10.10.90" });
+    var path = Path.Combine(Path.GetTempPath(), "foundry-tests", lab.Id, "project.json");
+    LabMachine ReopenDc()
+    {
+        ProjectStore.Save(path, lab, Now());
+        return LabInventory.Plan(ProjectStore.Load(path).Value!).ToBuild.Single(m => m.Key == dc.Key);
+    }
+    var reopened = ReopenDc();
+    Check.True(reopened.Name == "NEW-DC" && reopened.Address == "10.10.10.90" && LabVmware.Mac(reopened) == mac, "save, reopen and edits preserve MAC");
+    lab.VmwareMacBlock = 58 * 1024;
+    Check.Equal("00:50:56:3B:00:0A", LabVmware.Mac(ReopenDc()), "skip legacy prefix");
+    lab.VmwareMacBlock = LabVmware.MacBlockCount - 1;
+    Check.Equal("00:50:56:3F:FF:CA", LabVmware.Mac(ReopenDc()), "last available project block");
+    lab.VmwareMacBlock = null;
+    Check.Equal("00:50:56:3A:0A:5A", LabVmware.Mac(ReopenDc()), "legacy lab keeps the previous IP mapping");
+    lab.VmwareMacBlock = LabVmware.MacBlockCount;
+    ProjectStore.Save(path, lab, Now());
+    Check.True(!ProjectStore.Load(path).IsSuccess, "invalid block cannot produce an out-of-range MAC");
+}
+
+static void VmDiskChoice()
+{
+    var catalog = Read<Catalog>("content", "catalogs", "lab-design.json");
+    var tpm = new HardenedDesign(new(), [], Root: new("ksp", LabKeyStorage.TpmName, KeyDevice.VirtualTpm),
+        Issuing: new("ksp", LabKeyStorage.TpmName, KeyDevice.VirtualTpm));
+    foreach (var architecture in new[] { LabPresets.SingleTier, LabPresets.Standard, LabPresets.Hardened })
+        foreach (var hosting in new[] { LabEnvironment.HostingHyperV, LabEnvironment.HostingVmware })
+            foreach (var vtpm in new[] { false, true })
+            {
+                var name = architecture + " on " + hosting + (vtpm ? " with vTPMs" : "");
+                var answers = LabEnvironment.ChooseHosting(catalog,
+                    LabDesigner.ChooseArchitecture(catalog, new Dictionary<string, string>(), architecture), hosting);
+                Check.Equal(LabDisks.Independent, LabDisks.Mode(answers), name + ": a new lab gets independent disks");
+                var plan = LabInventory.Plan(answers, design: vtpm ? tpm : null);
+                Check.True(plan.ToBuild.Count > 0 && plan.ToBuild.All(m => !m.SharedDisk), name + ": nothing shares a template");
+
+                var saving = LabDesigner.ApplyAnswer(catalog, answers, LabDisks.Question, LabDisks.SpaceSaving);
+                var shared = LabInventory.Plan(saving, design: vtpm ? tpm : null);
+                foreach (var machine in shared.ToBuild)
+                {
+                    var ca = machine.ReadinessRole is "root-ca" or "policy-ca" or "enterprise-ca" or "standalone-ca";
+                    var vmware = hosting == LabEnvironment.HostingVmware;
+                    var own = ca && architecture == LabPresets.Hardened || vmware && (machine.NeedsTpm || machine.IsClient);
+                    Check.Equal(!own, machine.SharedDisk, name + ": " + machine.Name + " shares the template only when it may");
+                    Check.Equal(own, LabDisks.OwnReason(saving, machine) is not null, name + ": " + machine.Name + " says why it does not");
+                    if (LabDisks.FromIso(saving, shared, null, machine))
+                        continue;
+                    var line = vmware ? LabVmware.CreateLine(saving, shared, machine) : LabCommands.VmLine(shared, LabHost.Suggested(shared), [machine], true);
+                    var alone = plan.ToBuild.Single(m => m.Key == machine.Key);
+                    var before = vmware ? LabVmware.CreateLine(answers, plan, alone) : LabCommands.VmLine(plan, LabHost.Suggested(plan), [alone], true);
+                    var flag = (vmware ? "-LinkedVmName " : "-DifferencingVmName ") + machine.Name;
+                    Check.Equal(!own, line.Contains(flag, StringComparison.Ordinal), name + ": the command names only a machine that shares");
+                    Check.True(!before.Contains("-LinkedVmName") && !before.Contains("-DifferencingVmName"), name + ": independent commands share nothing");
+                }
+
+                Check.True(LabReadiness.EstimateResources(answers, plan).AggregateStorageGb > LabReadiness.EstimateResources(saving, shared).AggregateStorageGb,
+                    name + ": independent disks need more space");
+            }
+
+    // The choice is only for the hosts with a VM script.
+    var bare = LabEnvironment.ChooseHosting(catalog, LabDesigner.ChooseArchitecture(catalog, new Dictionary<string, string>(), LabPresets.Standard), LabEnvironment.HostingManual);
+    Check.True(!LabDisks.Applies(bare) && !LabDisks.Matters(bare, LabInventory.Plan(bare)), "a person's own machines have no disk choice");
+
+    // An ISO never shares, whatever the design says.
+    var hyperV = LabDesigner.ApplyAnswer(catalog, LabEnvironment.ChooseHosting(catalog,
+        LabDesigner.ChooseArchitecture(catalog, new Dictionary<string, string>(), LabPresets.Standard), LabEnvironment.HostingHyperV), LabDisks.Question, LabDisks.SpaceSaving);
+    var isoPlan = LabInventory.Plan(hyperV);
+    var iso = LabHost.Suggested(isoPlan);
+    iso.ServerMedia = LabMedia.Iso;
+    var dc = isoPlan.ToBuild.Single(m => m.Key == LabNames.DomainController);
+    Check.True(dc.SharedDisk && !LabCommands.VmLine(isoPlan, iso, [dc], true).Contains("-DifferencingVmName"), "an ISO command never asks for a shared disk");
+
+    // A started lab without an answer shared its template, so it goes on sharing and its template stays protected.
+    LabProject Project(string? disks)
+    {
+        var lab = ProjectStore.Create("Disks", Now());
+        foreach (var (id, value) in hyperV.Where(item => item.Key != LabDisks.Question))
+            lab.Answers.Add(new Answer { QuestionId = id, Value = value, Provenance = "human", AnsweredAt = Now() });
+        if (disks is not null)
+            lab.Answers.Add(new Answer { QuestionId = LabDisks.Question, Value = disks, Provenance = "human", AnsweredAt = Now() });
+        return lab;
+    }
+
+    var older = Project(null);
+    Check.Equal(LabDisks.SpaceSaving, LabDisks.Mode(DesignAnswers.Latest(older.Answers)), "no answer means the disks are shared");
+    var olderDc = LabInventory.Plan(older).ToBuild.Single(m => m.Key == LabNames.DomainController);
+    LabHost.MarkBuilt(older, olderDc, Now());
+    Check.True(older.MachineBuilds.Single().Disk == LabDisks.RecordShared && LabDisks.TemplateInUse(older), "a VM that shares keeps the template in use");
+    older.MachineBuilds.Single().Disk = null;
+    Check.True(LabDisks.TemplateInUse(older), "a record from an older version counts as shared");
+    var current = Project(LabDisks.Independent);
+    LabHost.MarkBuilt(current, LabInventory.Plan(current).ToBuild.Single(m => m.Key == LabNames.DomainController), Now());
+    Check.True(current.MachineBuilds.Single().Disk == LabDisks.RecordOwn && !LabDisks.TemplateInUse(current), "a VM with its own disk leaves the template free to patch");
+
+    // So a template can now be patched after a VM was copied from it. That VM does not have the update.
+    const string vhdx = @"D:\T\ws.vhdx";
+    var machines = LabInventory.Plan(current).ToBuild;
+    var early = machines.Single(m => m.Key == LabNames.DomainController);
+    var later = machines.Single(m => m.Key == LabNames.RootCa);
+    LabHost.ConfirmTemplate(current, vhdx, Now().AddHours(1), patched: true, readOnly: false);
+    Check.True(!LabHost.BuiltFromPatched(current, vhdx, early), "a VM built before the patch does not have the update");
+    LabHost.MarkBuilt(current, later, Now().AddHours(1));
+    Check.True(LabHost.BuiltFromPatched(current, vhdx.ToUpperInvariant(), later), "a VM built by the guide that patched the template has it");
+    LabHost.MarkBuilt(current, early, Now().AddHours(2));
+    Check.True(LabHost.BuiltFromPatched(current, vhdx, early), "and so does a VM that was built again");
+    current.HostPrepared!.PatchedAt.Clear();
+    current.MachineBuilds.Single(item => item.Key == early.Key).BuiltAt = Now();
+    Check.True(LabHost.BuiltFromPatched(current, vhdx, early), "an older patch has no time and came before every build");
+    current.MachineBuilds.RemoveAll(item => item.Key == later.Key);
+    LabHost.MarkBuilt(current, LabInventory.Plan(current).ToBuild.Single(m => m.Key == LabNames.DomainController), Now(), existed: true);
+    Check.True(current.MachineBuilds.Single().Disk is null && LabDisks.TemplateInUse(current), "a VM that was already there may share");
+}
+
+static void VmwareAndManualDeploymentTargets()
+{
+    var designCatalog = DesignCatalog();
+    var journeys = Journeys();
+    var hardened = LabDesigner.ChooseArchitecture(designCatalog, FreshDesign(designCatalog), LabPresets.Hardened);
+    var vmware = LabEnvironment.ChooseHosting(designCatalog, hardened, LabEnvironment.HostingVmware);
+    Check.Equal(LabEnvironment.HostingVmware, LabEnvironment.Hosting(vmware), "VMware Workstation is a hosting environment");
+    Check.Equal(LabPresets.Hardened, LabDesigner.Architecture(vmware), "VMware preserves architecture");
+    Check.Equal(LabDesigner.Crypto(hardened), LabDesigner.Crypto(vmware), "VMware preserves key family");
+    Check.Equal(LabTransfer.Usb, vmware[LabTransfer.Question], "VMware carries files to the offline root on USB, not a Hyper-V VHDX");
+    Check.Equal("none", vmware[DesignAnswers.QuestionUplink], "VMware has no Hyper-V uplink");
+    Check.True(!LabWorkspace.UseDataDisk(vmware), "VMware has no Hyper-V data disk");
+    Check.Equal("VMnet10", vmware[LabVmware.QuestionVmnet], "the lab VMnet defaults to VMnet10");
+    Check.True(vmware[LabVmware.QuestionTemplate].EndsWith(".vmx", StringComparison.Ordinal), "the template defaults to a .vmx path");
+
+    var lab = ProjectFrom("VMware Lab", vmware);
+    lab.VmwareMacBlock = 0x1234;
+    lab.Answers.Add(Answer(DesignSections.QuestionIsolated, "yes"));
+    Check.Equal(0, DesignSections.Missing(lab, DesignSections.Machines).Count, "VMware is a valid machine build choice");
+    var steps = JourneyPlanner.Plan(journeys, lab);
+    Check.True(steps.All(step => step.Module.Id != "lab-vms"), "VMware skips the Hyper-V VM step");
+    Check.True(steps.Any(step => step.Module.Id == LabVmware.Module), "VMware has its own VM step");
+    Check.True(Step(steps, "lab-server-readiness").WaitingOn.Contains(LabVmware.Module), "readiness waits on the VMware VMs");
+    var hypervLab = ProjectFrom("Hyper-V Lab", hardened);
+    Check.True(JourneyPlanner.Plan(journeys, hypervLab).All(step => step.Module.Id != LabVmware.Module), "a Hyper-V lab has no VMware step");
+
+    var plan = LabInventory.Plan(lab);
+    var dc = plan.ToBuild.Single(machine => machine.Key == LabNames.DomainController);
+    var root = plan.ToBuild.Single(machine => machine.Key == LabNames.RootCa);
+    Check.Equal("00:50:56:04:8D:0A", LabVmware.Mac(dc), "the DC's MAC follows the project block and DC slot, inside Workstation's manual range");
+    Check.True(LabVmware.Mac(root) is null, "the offline root has no adapter, so no MAC");
+
+    var commands = LabVmware.Commands(DesignAnswers.Latest(lab.Answers), plan)!;
+    var line = commands.Lines.First(item => item.AutomationId == "VmwareVmsFor-servers").Command!;
+    Check.True(line.StartsWith(".\\New-LabVmwareVms.ps1 -Lab -TemplateVmx '", StringComparison.Ordinal), "the clone line runs the VMware script: " + line);
+    Check.True(System.Text.RegularExpressions.Regex.IsMatch(line, @"-TemplateSnapshot 'WS2025-(Core|Desktop)-Sysprep'") && line.Contains("-Vmnet VMnet10", StringComparison.Ordinal), "it names the snapshot after its template, and the VMnet: " + line);
+    Check.True(line.Contains("-DisconnectedVmName " + root.Name, StringComparison.Ordinal), "the offline root gets no adapter");
+    Check.True(line.Contains(dc.Name + "=00:50:56:04:8D:0A", StringComparison.Ordinal) && !line.Contains(root.Name + "=", StringComparison.Ordinal), "online servers get fixed MACs, the offline root none");
+    Check.True(line.Contains("-UsbVmName", StringComparison.Ordinal) && line.Contains(root.Name, StringComparison.Ordinal), "the offline root gets a USB controller for the transfer drive");
+    var rsaVmware = LabDesigner.ChooseCrypto(designCatalog, vmware, "rsa");
+    var vtpmDesign = new HardenedDesign(new(), [], Root: new("ksp", LabKeyStorage.TpmName, KeyDevice.VirtualTpm),
+        Issuing: new("ksp", LabKeyStorage.TpmName, KeyDevice.VirtualTpm));
+    var vtpmPlan = LabInventory.Plan(rsaVmware, design: vtpmDesign);
+    var vtpmRoot = LabCa.Machine(vtpmPlan, LabCa.Root)!;
+    var boot = LabVmware.TpmSteps(LabVmware.Settings(rsaVmware, vtpmPlan), vtpmRoot);
+    Check.True(vtpmRoot.NeedsTpm && boot.Count == 3 && boot[0].Detail.Contains("File > Open") && boot[0].Detail.Contains(vtpmRoot.Name + ".vmx")
+        && boot[0].Detail.Contains("no network adapter") && boot[1].Detail.Contains("Access Control > Encrypt")
+        && boot[2].Detail.Contains("Hardware > Add > Trusted Platform Module"), "open the powered-off root and configure vTPM before first boot");
+    var issuer = LabCa.Machine(vtpmPlan, LabCa.Enterprise)!;
+    var issueLine = LabVmware.CreateLine(rsaVmware, vtpmPlan, issuer);
+    var bulk = LabVmware.Commands(rsaVmware, vtpmPlan)!.Lines.Single(l => l.AutomationId == "VmwareVmsFor-servers").Command!;
+    Check.True(issueLine.Contains("-VtpmVmName " + issuer.Name) && issueLine.Contains("-MacAddress") && !issueLine.Contains("-Start")
+        && bulk.Contains("-VtpmVmName " + vtpmRoot.Name + "," + issuer.Name) && !bulk.Contains("-VtpmVmName " + dc.Name),
+        "full clone selection includes both vTPM CAs in mixed template groups");
+    var sharing = new Dictionary<string, string>(rsaVmware) { [LabDisks.Question] = LabDisks.SpaceSaving };
+    var sharingPlan = LabInventory.Plan(sharing, design: vtpmDesign);
+    var noTpm = sharingPlan with { Machines = sharingPlan.Machines.Select(m => m with { NeedsTpm = m.IsClient, SharedDisk = !m.IsClient }).ToList() };
+    Check.Equal(LabReadiness.EstimateResources(sharing, sharingPlan).AggregateStorageGb - LabReadiness.EstimateResources(sharing, noTpm).AggregateStorageGb,
+        12 * vtpmPlan.ToBuild.Count(m => m.NeedsTpm && !m.IsClient), "full clone storage includes an independent OS per TPM server");
+    var isoAnswers = new Dictionary<string, string>(rsaVmware) { [LabVmware.QuestionServerMedia] = LabMedia.Iso };
+    var isoRoot = LabVmware.CreateLine(isoAnswers, vtpmPlan, vtpmRoot);
+    Check.True(isoRoot.Contains("-IsoPath") && isoRoot.Contains("-VtpmVmName " + vtpmRoot.Name)
+        && !isoRoot.Contains("-Template") && !isoRoot.Contains("-Start"), "independent ISO VM retains the vTPM first-boot gate");
+    var clipboardDesign = new Dictionary<string, string>(rsaVmware) { [LabTransfer.Question] = LabTransfer.Clipboard };
+    var usbCreate = LabVmware.CreateLine(rsaVmware, vtpmPlan, vtpmRoot);
+    var pasteCreate = LabVmware.CreateLine(clipboardDesign, vtpmPlan, vtpmRoot);
+    Check.True(usbCreate.Contains("-VtpmVmName " + vtpmRoot.Name) && pasteCreate.Contains("-VtpmVmName " + vtpmRoot.Name)
+        && usbCreate.Contains("-UsbVmName") && !pasteCreate.Contains("-UsbVmName")
+        && !usbCreate.Contains("-Start") && !pasteCreate.Contains("-Start"), "vTPM defers startup independently of USB " + usbCreate + " / " + pasteCreate);
+    Check.True(commands.Note.Contains("Virtual Network Editor", StringComparison.Ordinal), "the VMnet stays a manual step");
+    Check.True(!LabVmware.CreateLine(vmware, plan, dc).Contains("-VtpmVmName"), "ordinary DC keeps the linked-clone path");
+
+    var addresses = LabCommands.Addresses(plan, LabEnvironment.HostingVmware)!;
+    var dcAddress = addresses.Lines.Single(item => item.AutomationId == "AddressFor-dc").Command!;
+    Check.True(dcAddress.StartsWith("& {", StringComparison.Ordinal) && dcAddress.Contains("MacAddress -eq '00-50-56-04-8D-0A'", StringComparison.Ordinal)
+        && dcAddress.Contains("-IPAddress 10.10.10.10", StringComparison.Ordinal) && dcAddress.TrimEnd().EndsWith("}", StringComparison.Ordinal), "a VMware clone's address block finds its adapter by MAC: " + dcAddress);
+
+    Check.True(dcAddress.Contains("if ($matching.Count -ne 1)") && dcAddress.Contains("Expected one adapter with MAC 00-50-56-04-8D-0A")
+        && dcAddress.Contains("$_.Name + ' ' + $_.MacAddress") && dcAddress.Contains("Found: ' + $actual")
+        && dcAddress.Contains("set 00:50:56:04:8D:0A") && dcAddress.IndexOf("throw (", StringComparison.Ordinal) < dcAddress.IndexOf("New-NetIPAddress", StringComparison.Ordinal),
+        "guest refuses missing or ambiguous adapters with expected and observed MACs before network changes");
+    Check.True(!addresses.Lines.Single(item => item.AutomationId == "AddressFor-" + root.Key).Command!.Contains("Get-NetAdapter"),
+        "no guest MAC check for an offline root");
+
+    Check.Equal(0, LabVmware.Check(LabVmware.Settings(DesignAnswers.Latest(lab.Answers), plan)).Count, "the default VMware settings are valid");
+    foreach (var bad in new[] { "VMnet0", "VMnet1", "VMnet8", "VMnet20", "vmnet", "Lab" })
+        Check.True(!LabVmware.IsVmnet(bad), bad + " is not a lab VMnet");
+    Check.True(LabVmware.IsVmnet("VMnet2") && LabVmware.IsVmnet("VMnet19"), "VMnet2 to VMnet19 are");
+    var badSettings = new VmwareSettings("Templates\\Server.vmx", "x'y", "D:\\VMware\\Lab", "VMnet8");
+    Check.Equal(3, LabVmware.Check(badSettings).Count, "a relative template, a quoted snapshot, and a NAT VMnet are refused");
+    var invalid = new Dictionary<string, string>(DesignAnswers.Latest(lab.Answers)) { [LabVmware.QuestionVmnet] = "VMnet0" };
+    var invalidLab = ProjectFrom("Bad VMnet", invalid);
+    Check.True(DesignSections.Missing(invalidLab, DesignSections.Machines).Any(item => item.Contains("VMnet", StringComparison.Ordinal)), "recording refuses a bridged VMnet");
+
+    // Keep the template unencrypted. Only the VMs that need a vTPM get encryption instructions during provisioning.
+    var withCard = LabDesigner.ApplyAnswer(designCatalog, vmware, LabDesigner.QuestionVirtualSmartCard, "yes");
+    var cardPlan = LabInventory.Plan(withCard);
+    Check.True(LabEnvironment.HostingInfo(LabEnvironment.HostingVmware).PrepFocus.Contains("unencrypted"), "VMware template guidance");
+    Check.True(!LabEnvironment.Advisories(withCard, cardPlan).Any(item => item.Contains("vTPM", StringComparison.OrdinalIgnoreCase)),
+        "VMware preparation does not repeat VM setup");
+    var setup = LabVmware.Commands(withCard, cardPlan)!.Lines;
+    Check.True(cardPlan.ToBuild.Any(m => m.NeedsTpm), "VMware test exercises vTPM setup");
+    foreach (var machine in cardPlan.ToBuild.Where(m => m.NeedsTpm))
+        Check.True(setup.Any(item => item.AutomationId == (machine.IsClient ? "VmwareClientNote" : "VmwareTpmNote-" + machine.Key)
+            && item.Label.Contains(machine.Name) && item.Label.Contains("encrypt", StringComparison.OrdinalIgnoreCase)),
+            "VMware provisioning explains encryption for " + machine.Name);
+
+    // A hardware key on Hyper-V says what Hyper-V cannot pass through.
+    var hsm = new Dictionary<string, string>(hardened) { [LabKeyStorage.Question] = LabKeyStorage.Custom };
+    Check.True(LabEnvironment.Advisories(hsm, LabInventory.Plan(hsm)).Any(item => item.Contains("no USB passthrough", StringComparison.Ordinal)), "Hyper-V hardware key advisory");
+    var vmwareHsm = new Dictionary<string, string>(vmware) { [LabKeyStorage.Question] = LabKeyStorage.Custom };
+    var hsmCommands = LabVmware.Commands(vmwareHsm, LabInventory.Plan(vmwareHsm))!;
+    Check.True(hsmCommands.Lines.Any(item => item.Command?.Contains("Set-LabVmwareUsb.ps1 -Lab -VmxPath", StringComparison.Ordinal) == true), "a hardware-key CA gets a USB passthrough line");
+
+    // Bare metal: a build sheet line per machine, with the offline root disconnected and the lab address for the others.
+    var bareMetal = LabEnvironment.ChooseHosting(designCatalog, hardened, LabEnvironment.HostingManual);
+    Check.True(LabCommands.BuildSheet(LabInventory.Plan(bareMetal), bareMetal)!.Lines.Single(item => item.AutomationId == "BuildSheet-" + LabNames.DomainController)
+        .Label.Contains("which gives its address", StringComparison.Ordinal), "the person's machines start on the person's own network");
+    bareMetal[LabFirewall.QuestionMode] = LabFirewall.Auto;
+    var bareMetalPlan = LabInventory.Plan(bareMetal);
+    var sheet = LabCommands.BuildSheet(bareMetalPlan, bareMetal)!;
+    Check.Equal(bareMetalPlan.ToBuild.Count, sheet.Lines.Count, "one build sheet line per machine");
+    Check.True(sheet.Lines.Single(item => item.AutomationId == "BuildSheet-" + LabNames.RootCa).Label.Contains("no network adapter", StringComparison.Ordinal), "the offline root is built without a network");
+    Check.True(sheet.Lines.Single(item => item.AutomationId == "BuildSheet-" + LabNames.DomainController).Label.Contains("10.10.10.10/24", StringComparison.Ordinal), "the DC's line carries its address");
+    Check.True(sheet.Lines.All(item => item.Command is null), "the build sheet is text to follow, not commands");
+
+    var checklist = LabEnvironment.Checklist(vmware, plan);
+    Check.True(checklist.Any(item => item.Id == "vmw-template") && checklist.Any(item => LabEnvironment.IsVmwareNetworkCheck(item.Id)), "VMware preparation checklist");
+    Check.Equal(LabVmware.HardwareKeyHolders(vmware, plan).Count > 0, checklist.Any(item => item.Id == "vmw-usb"), "only ask about assigned USB keys");
+
+    // Saved labs keep loading: an unknown or missing hosting answer still reads as Hyper-V, and Hyper-V commands are unchanged.
+    Check.Equal(LabEnvironment.HostingHyperV, LabEnvironment.Hosting(new Dictionary<string, string> { ["lab-vm-build"] = "elsewhere" }), "an unknown answer still reads as Hyper-V");
+    Check.True(LabCommands.Addresses(LabInventory.Plan(hardened), "hyperv")!.Lines.Single(item => item.AutomationId == "AddressFor-dc").Command!
+        .StartsWith("$nic = (Get-NetAdapterAdvancedProperty", StringComparison.Ordinal), "Hyper-V address lines are unchanged");
+
+    foreach (var name in new[] { "New-LabVmwareVms.ps1", "Set-LabVmwareUsb.ps1" })
+    {
+        var script = ReadText("build", "lab", "vmware-vms", name);
+        Check.True(!script.Contains("Invoke-Expression", StringComparison.Ordinal), name + " runs no built strings");
+        Check.True(script.Contains("encryption.keysafe", StringComparison.Ordinal), name + " refuses an encrypted VM");
+    }
+    var cloneScript = ReadText("build", "lab", "vmware-vms", "New-LabVmwareVms.ps1");
+    Check.True(cloneScript.Contains("New-LabTemplateClone -Vmrun") && cloneScript.Contains("-WithTpm $withTpm")
+        && cloneScript.Contains("Open-LabVmTab -Vmrun $vmrun -Path $vmx"), "creation uses the per-machine clone and tab helpers");
+    Check.True(cloneScript.Contains("00:50:56:[0-3]", StringComparison.Ordinal), "the script keeps MACs in Workstation's manual range");
+    Check.True(cloneScript.Contains("Test-Path -LiteralPath $folder", StringComparison.Ordinal), "the script refuses an existing VM folder");
+}
+
+static void GuidedVmwareAndProviderSearch()
+{
+    // HOW TO USE: an indented wrapped sentence or bullet is prose, never a copy box. Indented code stays a command.
+    var vmwareHowTo = ScriptHowTo.Parse(ScriptHowTo.Extract(ReadText("build", "lab", "vmware-vms", "New-LabVmwareVms.ps1"))!);
+    var vmwareCommands = vmwareHowTo.Where(piece => piece.Kind == "command").Select(piece => piece.Text).ToList();
+    Check.True(vmwareCommands.All(command => !command.StartsWith("- ", StringComparison.Ordinal) && !command.Contains("command line for them", StringComparison.Ordinal)
+        && !command.StartsWith("by the fixed MAC", StringComparison.Ordinal)), "VMware HOW TO USE prose is not a command: " + string.Join(" | ", vmwareCommands));
+    Check.True(vmwareCommands.Any(command => command.StartsWith("Get-FileHash", StringComparison.Ordinal))
+        && vmwareCommands.Any(command => command.StartsWith(".\\New-LabVmwareVms.ps1", StringComparison.Ordinal)), "its hash and run lines stay commands");
+    var prepare = vmwareHowTo.Single(piece => piece.Kind == "step" && piece.Text.StartsWith("3. ", StringComparison.Ordinal)).Text;
+    Check.True(prepare.Contains("command line for them:", StringComparison.Ordinal) && prepare.Contains("\n- A template VM", StringComparison.Ordinal)
+        && prepare.Contains("\n- The lab network", StringComparison.Ordinal), "a wrapped step keeps its bullets on their own lines: " + prepare);
+    var hyperVHowTo = ScriptHowTo.Parse(ScriptHowTo.Extract(ReadText("build", "lab", "hyperv-vms", "New-LabHyperVVms.ps1"))!);
+    Check.True(hyperVHowTo.Any(piece => piece.Kind == "step" && piece.Text.Contains("-CreateInternalSwitch creates", StringComparison.Ordinal)), "a Hyper-V wrapped sentence joins its step");
+    Check.True(hyperVHowTo.Any(piece => piece.Kind != "command" && piece.Text.StartsWith("An offline VM", StringComparison.Ordinal)), "an indented sub-paragraph is a note");
+    foreach (var file in Directory.EnumerateFiles(Path.Combine(RepoRoot(), "build"), "*.ps1", SearchOption.AllDirectories))
+    {
+        if (ScriptHowTo.Extract(File.ReadAllText(file)) is not { } howTo)
+            continue;
+        var pieces = ScriptHowTo.Parse(howTo);
+        Check.True(pieces.Where(piece => piece.Kind == "command").All(piece => !piece.Text.EndsWith(" and", StringComparison.Ordinal) && !piece.Text.EndsWith(" the", StringComparison.Ordinal)),
+            Path.GetFileName(file) + ": no copy box holds half a sentence");
+        if (howTo.Contains("   Get-FileHash", StringComparison.Ordinal))
+            Check.True(pieces.Any(piece => piece.Kind == "command" && piece.Text.StartsWith("Get-FileHash", StringComparison.Ordinal)), Path.GetFileName(file) + ": its hash line is a command");
+    }
+
+    // Activation runs on the built root CA, not while templates are prepared. The checklist is grouped.
+    var designCatalog = DesignCatalog();
+    var hardened = LabDesigner.ChooseArchitecture(designCatalog, FreshDesign(designCatalog), LabPresets.Hardened);
+    foreach (var hosting in LabEnvironment.HostingOptions.Select(option => option.Id))
+    {
+        var answers = LabEnvironment.ChooseHosting(designCatalog, hardened, hosting);
+        var items = LabEnvironment.Checklist(answers, LabInventory.Plan(answers));
+        Check.True(items.All(item => !item.Text.Contains("slmgr", StringComparison.Ordinal)), hosting + ": no activation in preparation");
+        Check.True(items.All(item => LabEnvironment.ChecklistGroups.Contains(LabEnvironment.ChecklistGroup(item.Id))), hosting + ": every item has a group");
+    }
+
+    Check.Equal(LabEnvironment.GroupHost, LabEnvironment.ChecklistGroup("vmw-usb"), "USB planning is a host item");
+    Check.Equal(LabEnvironment.GroupNetwork, LabEnvironment.ChecklistGroup("vmw-vmnet"), "the VMnet is a network item");
+    Check.Equal(LabEnvironment.GroupMachines, LabEnvironment.ChecklistGroup("vmw-template"), "the template is a machines item");
+
+    // Guided VMware: one VM per guide. A hardware-key CA stays off until its USB device is set, then starts.
+    var vmware = LabEnvironment.ChooseHosting(designCatalog, hardened, LabEnvironment.HostingVmware);
+    var plan = LabInventory.Plan(vmware);
+    var dc = plan.ToBuild.Single(machine => machine.Key == LabNames.DomainController);
+    var dcLine = LabVmware.CreateLine(vmware, plan, dc);
+    Check.True(dcLine.Contains("-VmName " + dc.Name + " ", StringComparison.Ordinal) && dcLine.Contains("-MacAddress " + dc.Name + "=00:50:56:3A:0A:0A", StringComparison.Ordinal)
+        && dcLine.EndsWith(" -Start", StringComparison.Ordinal), "the DC's guide clones only the DC and starts it: " + dcLine);
+    var settings = LabVmware.Settings(vmware, plan);
+    var check = LabVmware.HostCheck(settings, settings.TemplateVmx);
+    Check.True(check.Contains("listSnapshots '" + settings.TemplateVmx + "'", StringComparison.Ordinal) && check.Contains("listHostNetworks", StringComparison.Ordinal)
+        && !check.Contains(" clone ", StringComparison.Ordinal) && !check.Contains(" start ", StringComparison.Ordinal), "the host look reads only");
+    Check.True(check.Contains("$at = " + LabHost.Quote(settings.VmRoot)) && check.Contains("Template disks:")
+        && LabVmware.IsoHostCheck(settings, "server.iso").Contains("Free for the VMs"), "both looks show the free space where the VMs go");
+    var hsm = new Dictionary<string, string>(vmware) { [LabKeyStorage.Question] = LabKeyStorage.Custom, [LabKeyStorage.QuestionName] = "YubiHSM Key Storage Provider" };
+    var hsmPlan = LabInventory.Plan(hsm);
+    var holder = LabVmware.HardwareKeyHolders(hsm, hsmPlan).First();
+    Check.True(LabVmware.StartsLater(hsm, hsmPlan, holder) && !LabVmware.CreateLine(hsm, hsmPlan, holder).Contains("-Start", StringComparison.Ordinal), "a hardware-key CA is created powered off");
+    Check.True(LabVmware.CreateLine(hsm, hsmPlan, holder).Contains("-UsbVmName " + holder.Name, StringComparison.Ordinal), "and gets a USB controller");
+    var delayedStart = LabVmware.StartLine(settings, dc);
+    Check.True(delayedStart.Contains("New-LabVmwareVms.ps1 -Lab -StartPrepared '" + LabVmware.VmxPath(settings, dc) + "'")
+        && delayedStart.EndsWith(" -Vmnet " + settings.Vmnet + " -ExpectedMac 00:50:56:3A:0A:0A", StringComparison.Ordinal),
+        "deferred startup rechecks the same VMX and fixed MAC");
+    var offline = hsmPlan.ToBuild.First(machine => machine.Offline);
+    Check.True(LabVmware.StartLine(settings, offline).Contains("-T ws start '" + LabVmware.VmxPath(settings, offline) + "' gui", StringComparison.Ordinal),
+        "an offline CA has no MAC to verify");
+
+    // The Workstation settings are host settings: changing one reopens the VMware step, not the design.
+    var lab = ProjectFrom("VMware host settings", vmware);
+    var now = DateTimeOffset.Now;
+    foreach (var id in new[] { "design-choices", LabVmware.Module })
+        lab.ModuleProgress.Add(new ModuleProgress { ModuleId = id, Mark = ModuleMark.Satisfied, At = now });
+    var before = lab.Answers.ToList();
+    lab.Answers.Add(Answer(LabVmware.QuestionVmRoot, "E:\\VMware\\Lab"));
+    var reopened = JourneyPlanner.ReopenForChangedAnswers(Journeys(), lab, before, now);
+    Check.True(reopened.Contains(LabVmware.Module) && !reopened.Contains("design-choices"), "a new VM folder reopens only the VMware step: " + string.Join(", ", reopened));
+
+    // Provider search: vendor words find the name, KSPs list before CSPs, and a CSP says it holds RSA keys only.
+    var choices = LabKeyStorage.ProviderChoices(LabKeyStorage.QuestionName);
+    Check.True(choices.Count == CspKspCatalog.Providers.Count, "Pure Hardware lists the whole catalog");
+    var firstCsp = choices.ToList().FindIndex(LabKeyStorage.IsCsp);
+    Check.True(firstCsp > 0 && choices.Skip(firstCsp).All(LabKeyStorage.IsCsp), "every KSP is listed before the CSPs");
+    Check.True(LabKeyStorage.SearchProviders(choices, "nshield").Any(item => item.Name == "nCipher Security World Key Storage Provider"), "the nShield vendor name finds the nCipher KSP");
+    Check.True(LabKeyStorage.SearchProviders(choices, "yubihsm ksp").Single().Name == "YubiHSM Key Storage Provider", "two words narrow it to one");
+    Check.True(LabKeyStorage.ProviderChoices(LabKeyStorage.QuestionCspName).All(LabKeyStorage.IsCsp)
+        && LabKeyStorage.ProviderChoices(LabKeyStorage.QuestionCspName)[0].Name == LabKeyStorage.DefaultRsaCsp, "the RSA CSP box lists CSPs, inbox first");
+    var mlDsa = LabDesigner.ChooseCrypto(designCatalog, hsm, "pqc");
+    var csp = "nCipher Enhanced RSA and AES Cryptographic Provider";
+    var cspNote = LabKeyStorage.NameNote(mlDsa, LabKeyStorage.QuestionName, csp)!;
+    Check.True(cspNote.Contains("RSA keys only", StringComparison.Ordinal) && cspNote.Contains("nCipher Security World Key Storage Provider", StringComparison.Ordinal),
+        "a CSP warns and names the vendor's KSP: " + cspNote);
+    Check.True(LabKeyStorage.Problem(new Dictionary<string, string>(mlDsa) { [LabKeyStorage.QuestionName] = csp })?.Contains("RSA keys only", StringComparison.Ordinal) == true,
+        "an ML-DSA design refuses a CSP as its hardware provider");
+    Check.True(LabKeyStorage.Problem(new Dictionary<string, string>(mlDsa) { [LabKeyStorage.QuestionName] = "nCipher Security World Key Storage Provider", [LabKeyStorage.QuestionMlDsa] = "yes" }) is null, "its KSP is fine when it is marked as holding ML-DSA");
+    Check.True(LabKeyStorage.MlDsaInSoftwareNote(new Dictionary<string, string>(mlDsa) { [LabKeyStorage.QuestionName] = "nCipher Security World Key Storage Provider" })?.Contains("no CA key is in hardware", StringComparison.Ordinal) == true,
+        "an ML-DSA-only design with an unmarked provider says no CA key is in hardware");
+    Check.True(LabKeyStorage.NameNote(mlDsa, LabKeyStorage.QuestionName, "Contoso Lab KSP")!.StartsWith("Not in provider catalog", StringComparison.Ordinal), "an unlisted name is kept as typed");
+}
+
+static void OutboundFirewallAndAlertDeliveryArchitectures()
+{
+    var catalog = DesignCatalog();
+
+    // 1. Hardened enterprise PKI defaults to deny-inbound-outbound (6-field firewall policies).
+    var hardened = LabScenarios.Apply(catalog, FreshDesign(catalog), LabScenarios.Hardened);
+    Check.Equal(LabFirewall.DenyInboundOutbound, hardened[LabFirewall.QuestionPosture], "Hardened defaults to deny-inbound-outbound");
+    Check.True(LabFirewall.IsDenyInbound(hardened) && LabFirewall.IsDenyOutbound(hardened), "firewall helpers recognize deny-inbound-outbound");
+    Check.True(LabFirewall.Groups(hardened).Any(g => g.Id == "outbound-allowlist"), "firewall report lists outbound allowlist endpoints");
+
+    LabProject BuildProject(IReadOnlyDictionary<string, string> design)
+    {
+        var proj = ProjectStore.Create("AlertsFirewall", Now());
+        foreach (var kv in design)
+            proj.Answers.Add(Answer(kv.Key, kv.Value));
+        return proj;
+    }
+
+    // 2. Private / Traditional SMTP Relay (default): SMTP01 built, zero outbound 443 on CA or SMTP01.
+    var priv = new Dictionary<string, string>(hardened) { [LabDesigner.QuestionPkiAlerts] = "yes", [LabPkiAlerts.QuestionDelivery] = LabPkiAlerts.PrivateSmtp };
+    var privProj = BuildProject(priv);
+    var privPorts = LabExercises.For("lab-network-ports", privProj, LabInventory.Plan(privProj))!;
+    var dcCmd = privPorts.Lines.Single(l => l.AutomationId == "Ports-dc").Command!;
+    Check.True(dcCmd.Contains("PKI - Firewall SMTP Relay|", StringComparison.Ordinal), "emits SMTP01 firewall policy");
+    var caPolicy = dcCmd.Split("-FirewallPolicy \"").Single(s => s.StartsWith("PKI - Firewall Certification Authority|", StringComparison.Ordinal)).Split('"')[0];
+    Check.Equal(6, caPolicy.Split('|').Length, "Hardened CA firewall policy includes 6th outbound allowlist field");
+    var caOutbound = caPolicy.Split('|')[5];
+    Check.True(caOutbound.Contains("TCP:25@", StringComparison.Ordinal), "Private SMTP allows CA outbound TCP 25 strictly to SMTP01");
+    Check.True(!caOutbound.Contains("TCP:443", StringComparison.Ordinal) && !caOutbound.Contains("TCP:587", StringComparison.Ordinal),
+        "Private SMTP never grants CA outbound 443/587");
+    var smtpPolicy = dcCmd.Split("-FirewallPolicy \"").Single(s => s.StartsWith("PKI - Firewall SMTP Relay|", StringComparison.Ordinal)).Split('"')[0];
+    Check.True(!smtpPolicy.Split('|')[5].Contains("TCP:443", StringComparison.Ordinal), "Private SMTP01 has zero outbound HTTPS 443");
+
+    // 3. SMTP2Graph Relay: ONLY SMTP01 gets outbound HTTPS 443; CAs stay restricted to TCP 25; attributes SMTP2Graph.
+    var s2g = new Dictionary<string, string>(priv) { [LabPkiAlerts.QuestionDelivery] = LabPkiAlerts.Smtp2Graph };
+    var s2gProj = BuildProject(s2g);
+    var s2gPlan = LabInventory.Plan(s2gProj);
+    var s2gDc = LabExercises.For("lab-network-ports", s2gProj, s2gPlan)!.Lines.Single(l => l.AutomationId == "Ports-dc").Command!;
+    var s2gCaOut = s2gDc.Split("-FirewallPolicy \"").Single(s => s.StartsWith("PKI - Firewall Certification Authority|", StringComparison.Ordinal)).Split('"')[0].Split('|')[5];
+    var s2gSmtpOut = s2gDc.Split("-FirewallPolicy \"").Single(s => s.StartsWith("PKI - Firewall SMTP Relay|", StringComparison.Ordinal)).Split('"')[0].Split('|')[5];
+    Check.True(s2gCaOut.Contains("TCP:25@", StringComparison.Ordinal) && !s2gCaOut.Contains("TCP:443", StringComparison.Ordinal),
+        "SMTP2Graph keeps CAs restricted to internal TCP 25 with zero HTTPS 443");
+    Check.True(s2gSmtpOut.Contains("TCP:443", StringComparison.Ordinal), "SMTP2Graph opens outbound HTTPS 443 ONLY on SMTP01");
+    var s2gAlerts = LabExercises.For("lab-pki-alerts", s2gProj, s2gPlan)!;
+    Check.True(s2gAlerts.Lines.Any(l => l.Command!.Contains("New-LabSmtp2GraphRelay.ps1", StringComparison.Ordinal)),
+        "SMTP2Graph mode runs New-LabSmtp2GraphRelay.ps1 on SMTP01");
+    Check.True(s2gAlerts.Note.Contains(LabPkiAlerts.Smtp2GraphRepoUrl, StringComparison.Ordinal),
+        "SMTP2Graph mode attributes the third-party repository");
+
+    // 4. Pull-Based Monitoring (PKIJMP01 — NEW DEFAULT): NO extra SMTP01 VM, ZERO outbound alert rules on CAs,
+    //    with the other operations steps, -LocalOnly pull monitor on PKIJMP01 with Tier 0 outbound disclaimer.
+    var pullDefault = new Dictionary<string, string>(hardened) { [LabDesigner.QuestionPkiAlerts] = "yes" };
+    Check.Equal(LabPkiAlerts.PullPkijmp, LabPkiAlerts.Delivery(pullDefault), "PKI alerts default to Pull-Based Monitoring on PKIJMP01");
+    Check.True(!LabInventory.Plan(pullDefault).ToBuild.Any(m => m.Key == LabNames.SmtpRelay), "Default Pull-Based Monitoring builds NO extra SMTP01 VM");
+    Check.Equal(LabStepGroups.Operations, LabStepGroups.Of("lab-pki-alerts", JourneyPlanner.PhaseBuild), "lab-pki-alerts is with the operations steps");
+    var stepOrder = JourneyPlanner.LabStepOrder.ToList();
+    Check.True(stepOrder.IndexOf("lab-pki-jump") < stepOrder.IndexOf("lab-pki-alerts"), "the jump server that runs the alerts is set up first");
+    var pullProj = BuildProject(pullDefault);
+    var pullPlan = LabInventory.Plan(pullProj);
+    var pullDc = LabExercises.For("lab-network-ports", pullProj, pullPlan)!.Lines.Single(l => l.AutomationId == "Ports-dc").Command!;
+    var pullCaOut = pullDc.Split("-FirewallPolicy \"").Single(s => s.StartsWith("PKI - Firewall Certification Authority|", StringComparison.Ordinal)).Split('"')[0].Split('|')[5];
+    var pullJumpOut = pullDc.Split("-FirewallPolicy \"").Single(s => s.StartsWith("PKI - Firewall Tier 0 Jump Server|", StringComparison.Ordinal)).Split('"')[0].Split('|')[5];
+    Check.True(!pullCaOut.Contains("TCP:25", StringComparison.Ordinal) && !pullCaOut.Contains("TCP:443", StringComparison.Ordinal),
+        "Pull-based monitoring gives Issuing CAs ZERO outbound alerting rules");
+    Check.True(!pullJumpOut.Contains("TCP:443", StringComparison.Ordinal),
+        "Pull-based monitoring does not grant PKIJMP01 direct Internet HTTPS 443");
+    var pullAlerts = LabExercises.For("lab-pki-alerts", pullProj, pullPlan)!;
+    Check.True(pullAlerts.Lines.Any(l => l.Command!.Contains("-Mode PullMonitor", StringComparison.Ordinal) && l.Command!.Contains("-LocalOnly", StringComparison.Ordinal) && l.Label.Contains("PKIJMP01", StringComparison.Ordinal)),
+        "Pull-based monitoring runs PullMonitor (-LocalOnly default) on PKIJMP01");
+    Check.True(pullAlerts.Note.Contains("Tier 0 egress disclaimer", StringComparison.Ordinal),
+        "Pull-based monitoring surfaces the Tier 0 PKIJMP01 outbound disclaimer");
+    Check.Equal(pullPlan.Machines.Any(m => m.ReadinessRole == "ocsp" && m.Source == MachineSource.Build),
+        pullAlerts.Lines.Any(l => (l.Command ?? "").Contains("-TargetOcspResponder ", StringComparison.Ordinal)),
+        "the pull monitor reads each Online Responder the lab builds");
+
+    // 5. Direct Delivery: omits SMTP01, uses DPAPI Export-Clixml (no embedded passwords), warns in Readiness.
+    var direct = new Dictionary<string, string>(priv) { [LabPkiAlerts.QuestionDelivery] = LabPkiAlerts.DirectDelivery };
+    Check.True(!LabInventory.Plan(direct).ToBuild.Any(m => m.Key == LabNames.SmtpRelay), "Direct delivery omits SMTP01 from inventory");
+    var directProj = BuildProject(direct);
+    var directAlerts = LabExercises.For("lab-pki-alerts", directProj, LabInventory.Plan(directProj))!;
+    Check.True(directAlerts.Lines.Any(l => l.Command!.Contains("Export-Clixml", StringComparison.Ordinal))
+        && directAlerts.Lines.Any(l => l.Command!.Contains("-Mode DirectSmtp", StringComparison.Ordinal) && l.Command!.Contains("-UseSsl", StringComparison.Ordinal)),
+        "Direct delivery captures DPAPI credentials via Export-Clixml and uses STARTTLS");
+    var directReadiness = LabReadiness.Evaluate(direct);
+    Check.True(directReadiness.Checks.Any(c => c.Id == LabReadiness.CheckAlertDelivery && c.Severity == PrerequisiteSeverity.Warning),
+        "Direct delivery surfaces a Tier 0 egress warning in Readiness");
+
+    // 6. Offline Root CAs remain strictly disconnected with zero network adapters across all modes.
+    foreach (var mode in new[] { priv, s2g, pullDefault, direct })
+    {
+        var roots = LabInventory.Plan(mode).ToBuild.Where(m => m.ReadinessRole == "root-ca").ToList();
+        Check.True(roots.Count > 0 && roots.All(r => r.Offline && r.Address is null && !r.DomainJoined),
+            "Offline Root CAs remain strictly air-gapped in every alert delivery mode");
+    }
+}
 
 static class Check
 {

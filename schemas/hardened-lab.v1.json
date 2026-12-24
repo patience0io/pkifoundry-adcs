@@ -1,0 +1,522 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "hardened-lab.v1.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "design"],
+  "properties": {
+    "schemaVersion": { "const": "hardened-lab.v1" },
+    "design": { "$ref": "#/$defs/design" },
+    "preflights": { "type": "array", "items": { "$ref": "#/$defs/preflight" } },
+    "evidence": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/evidence" }
+    },
+    "reviews": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/review" }
+    },
+    "priorInstalls": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/install" }
+    }
+  },
+  "$defs": {
+    "preflight": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "projectId", "configuration", "reviewedAt", "review"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$" },
+        "projectId": { "type": "string" },
+        "configuration": { "$ref": "#/$defs/configuration" },
+        "readinessHash": { "type": ["string", "null"], "pattern": "^[a-fA-F0-9]{64}$" },
+        "hostHash": { "type": ["string", "null"], "pattern": "^[a-fA-F0-9]{64}$" },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "review": {
+          "type": "object", "additionalProperties": false,
+          "required": ["method", "checks", "reviewer", "artifactRef"],
+          "properties": {
+            "method": { "enum": ["disposable", "alternative", "unavailable"] },
+            "checks": { "type": "array", "uniqueItems": true, "items": { "enum": ["created","signed","verified","deleted","equivalentCapability","deviceReady","inDeviceGeneration","noPlaintextExport","noWrappedExport","separateDevices","virtualBoundary","recoveryPlan","lossImpact","rebuildApproved","backupDecision","leastPrivilege","serviceAccess","approvedAuthentication","vendorRequiresPersistence","credentialExceptionApproved","dedicatedIdentity","defaultsReplaced","storeRestricted","volumeProtected","connectorRestricted","rotationPlan","auditReviewed","disconnectPlanned","certificateAndPolicy","moduleBoundary","environment","caveats","approvedMode","generationCovered","signingCovered","experimentalStrength"] } },
+            "reviewer": { "type": "string", "minLength": 1 },
+            "artifactRef": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$" },
+            "witness": { "type": ["string", "null"] },
+            "reason": { "type": ["string", "null"] },
+            "alternativeMethod": { "type": ["string", "null"] },
+            "status": { "enum": ["unknown", "active", "interim", "historical", "revoked"] },
+            "level": { "type": ["integer", "null"], "minimum": 1, "maximum": 4 },
+            "sunset": { "type": ["string", "null"], "format": "date" },
+            "resolves": { "type": ["string", "null"] }
+          }
+        }
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["family", "tier"],
+      "properties": {
+        "family": {
+          "enum": ["rsa", "ecc", "pqc"]
+        },
+        "tier": {
+          "enum": ["root", "issuing"]
+        }
+      }
+    },
+    "setup": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "directUsb": { "type": "boolean" },
+        "connector": { "type": ["string", "null"], "pattern": "^[0-9.]+:[0-9]{1,5}$" },
+        "recovery": { "enum": ["unknown", "restore", "rebuild"] },
+        "authentication": { "enum": ["unknown", "device", "protectedStore", "vendorPlaintext", "factoryDefault", "sharedAdmin"] },
+        "restoreSupported": { "type": ["boolean", "null"] },
+        "host": { "type": ["string", "null"] }
+      }
+    },
+    "provider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["api", "name", "device"],
+      "properties": {
+        "api": {
+          "enum": ["ksp", "csp"]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "device": {
+          "enum": ["unknown", "software", "boundLater", "simulator", "virtualTpm", "physicalTpm", "physicalHsm", "cloudHsm"]
+        },
+        "setup": { "$ref": "#/$defs/setup" },
+        "deviceId": {
+          "type": ["string", "null"]
+        }
+      }
+    },
+    "override": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["target"],
+      "if": { "properties": { "target": { "properties": { "tier": { "const": "issuing" } } } } },
+      "then": { "properties": { "validityYears": { "maximum": 20 } } },
+      "properties": {
+        "target": { "$ref": "#/$defs/target" },
+        "validityYears": { "type": "integer", "minimum": 1, "maximum": 30 },
+        "provider": {
+          "anyOf": [
+            { "$ref": "#/$defs/provider" },
+            { "type": "null" }
+          ]
+        },
+        "machineInstance": {
+          "type": ["string", "null"]
+        },
+        "lastSignature": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date"
+            },
+            { "type": "null" }
+          ]
+        },
+        "protectionThrough": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date"
+            },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "tierPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "minimumLevel": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4
+        },
+        "custody": {
+          "enum": ["device", "physical", "dedicatedHsm"]
+        },
+        "requireRestore": { "type": "boolean" },
+        "prohibitWrappedExport": { "type": "boolean" },
+        "minimumStrength": {
+          "type": "integer",
+          "minimum": 112
+        }
+      }
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "profile": {
+          "enum": ["hardened", "fips", "highAssurance"]
+        },
+        "root": { "$ref": "#/$defs/tierPolicy" },
+        "issuing": { "$ref": "#/$defs/tierPolicy" },
+        "permitInterim": { "type": "boolean" },
+        "permitFipsRebuild": { "type": "boolean" }
+      }
+    },
+    "design": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["policy", "overrides"],
+      "properties": {
+        "scope": {
+          "type": "object", "additionalProperties": false,
+          "required": ["workloads", "clients", "exclusions", "confirmed"],
+          "properties": {
+            "workloads": { "type": "string" },
+            "clients": { "type": "string" },
+            "exclusions": { "type": "string" },
+            "confirmed": { "type": "boolean" }
+          }
+        },
+        "policy": { "$ref": "#/$defs/policy" },
+        "overrides": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/override" }
+        },
+        "root": {
+          "anyOf": [
+            { "$ref": "#/$defs/provider" },
+            { "type": "null" }
+          ]
+        },
+        "issuing": {
+          "anyOf": [
+            { "$ref": "#/$defs/provider" },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["target", "host", "algorithm"],
+      "properties": {
+        "target": { "$ref": "#/$defs/target" },
+        "host": {
+          "type": "string",
+          "minLength": 1
+        },
+        "machineInstance": {
+          "type": ["string", "null"]
+        },
+        "algorithm": {
+          "type": "string",
+          "minLength": 1
+        },
+        "provider": {
+          "anyOf": [
+            { "$ref": "#/$defs/provider" },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "configuration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["identity", "policyVersion", "profile", "requirements", "ceremonyMode"],
+      "properties": {
+        "installationId": { "type": ["string", "null"] },
+        "ceremonyMode": { "type": "string", "minLength": 1 },
+        "identity": { "$ref": "#/$defs/identity" },
+        "policyVersion": { "enum": ["hardened-policy.v1", "hardened-policy.v2"] },
+        "term": {
+          "type": "object", "additionalProperties": false, "required": ["rootYears"],
+          "properties": {
+            "rootYears": { "type": "integer", "minimum": 1, "maximum": 30 },
+            "issuingYears": { "type": ["integer","null"], "minimum": 1, "maximum": 20 }
+          }
+        },
+        "profile": {
+          "enum": ["hardened", "fips", "highAssurance"]
+        },
+        "requirements": { "$ref": "#/$defs/tierPolicy" },
+        "permitInterim": { "type": "boolean" },
+        "lastSignature": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date"
+            },
+            { "type": "null" }
+          ]
+        },
+        "protectionThrough": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date"
+            },
+            { "type": "null" }
+          ]
+        },
+        "certificateId": {
+          "type": ["string", "null"]
+        },
+        "publicKeyId": {
+          "type": ["string", "null"]
+        }
+      }
+    },
+    "install": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["module", "key", "name", "keyAlgorithm", "installedAt"],
+      "properties": {
+        "installationId": { "type": "string", "minLength": 1 },
+        "preflightId": { "type": "string", "minLength": 1 },
+        "module": {
+          "type": "string",
+          "minLength": 1
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "keyAlgorithm": {
+          "type": "string",
+          "minLength": 1
+        },
+        "installedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "auditLines": { "type": "boolean" },
+        "identity": { "$ref": "#/$defs/identity" },
+        "certificateId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "publicKeyId": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "keyFacts": {
+      "type": "object", "additionalProperties": false,
+      "required": ["machineInstance","platformHint","tpm","association","machineKey","implementationFlags","exportPolicy","certificateExpiry","chain"],
+      "properties": {
+        "machineInstance": { "type": ["string","null"], "format": "uuid" },
+        "platformHint": { "enum": ["hyperV","vmware","unknown"] },
+        "tpm": { "enum": ["present","absent","unknown"] },
+        "association": { "enum": ["matched","unavailable","denied"] },
+        "machineKey": { "type": ["boolean","null"] },
+        "implementationFlags": { "type": ["integer","null"], "minimum": 0, "maximum": 4294967295 },
+        "exportPolicy": { "type": ["integer","null"], "minimum": 0, "maximum": 4294967295 },
+        "certificateExpiry": { "type": "string", "format": "date-time" },
+        "chain": {
+          "type": ["object","null"], "additionalProperties": false,
+          "required": ["generationHash","approvalHash","completionHash","parentInstallationId"],
+          "properties": {
+            "generationHash": { "type": "string", "pattern": "^[A-F0-9]{64}$" },
+            "witnessedBy": {
+              "type": "object", "additionalProperties": false, "required": ["operator", "witness"],
+              "properties": {
+                "operator": { "type": "string", "minLength": 1, "maxLength": 128 },
+                "witness": { "type": "string", "minLength": 1, "maxLength": 128 }
+              }
+            },
+            "approvalHash": { "type": ["string","null"], "pattern": "^[A-F0-9]{64}$" },
+            "completionHash": { "type": ["string","null"], "pattern": "^[A-F0-9]{64}$" },
+            "parentInstallationId": { "type": ["string","null"], "pattern": "^[A-Za-z0-9_-]{1,128}$" }
+          }
+        }
+      }
+    },
+    "keyProof": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind","artifactRef"],
+      "properties": {
+        "kind": { "enum": ["boundary","providerCreation","deviceAudit","attestation","exportHistory","contrary"] },
+        "artifactRef": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$" },
+        "keyAndDeviceMatched": { "type": "boolean" },
+        "creationAndNoImportVerified": { "type": "boolean" },
+        "approvedConfiguration": { "type": "boolean" },
+        "historicalExportAndArchiveChecked": { "type": "boolean" },
+        "protectedTransferReviewed": { "type": "boolean" },
+        "soloApprovalRef": { "type": ["string","null"], "pattern": "^[A-Za-z0-9_-]{1,128}$" },
+        "issuerContinuityRef": { "type": ["string","null"], "pattern": "^[A-Za-z0-9_-]{1,128}$" }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "id", "projectId", "configuration", "control", "source", "collectedAt", "method", "artifactRef"],
+      "properties": {
+        "keyFacts": { "$ref": "#/$defs/keyFacts" },
+        "schemaVersion": { "const": "ca-evidence.v1" },
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "configuration": { "$ref": "#/$defs/configuration" },
+        "control": {
+          "enum": ["compatibility", "strength", "custody", "generation", "export", "separation", "recovery", "fips", "authorization"]
+        },
+        "source": {
+          "enum": ["observation", "document", "operator", "synthetic", "assessment"]
+        },
+        "collectedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "method": {
+          "type": "string",
+          "minLength": 1
+        },
+        "artifactRef": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "workload": {
+          "type": ["string", "null"]
+        },
+        "observationHash": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-fA-F0-9]{64}$"
+            },
+            { "type": "null" }
+          ]
+        },
+        "supersedes": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            { "type": "null" }
+          ]
+        },
+        "validity": {
+          "type": "object", "additionalProperties": false, "required": ["notBefore","notAfter"],
+          "properties": {
+            "notBefore": { "type": "string", "format": "date" },
+            "notAfter": { "type": "string", "format": "date" }
+          }
+        },
+        "findings": { "type": "string", "pattern": "^[YN]+$" },
+        "clientTest": { "type": "string", "maxLength": 64 },
+        "reportedProvider": {
+          "type": ["string", "null"]
+        }
+      }
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "evidenceIds", "reviewer", "reviewedAt", "outcome"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "keyProof": { "$ref": "#/$defs/keyProof" },
+        "evidenceIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+          },
+          "minItems": 1
+        },
+        "reviewer": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reviewedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "outcome": {
+          "enum": ["pending", "failed", "verified", "acceptedException", "notApplicable"]
+        },
+        "expiresAt": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time"
+            },
+            { "type": "null" }
+          ]
+        },
+        "recheckTrigger": {
+          "type": ["string", "null"]
+        },
+        "ceremonyId": {
+          "type": ["string", "null"]
+        },
+        "reason": {
+          "type": ["string", "null"]
+        },
+        "witness": {
+          "type": ["string", "null"]
+        },
+        "dependentSteps": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["design", "targets", "reviewIds"],
+      "properties": {
+        "design": { "$ref": "#/$defs/design" },
+        "targets": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/configuration" }
+        },
+        "score": {
+          "type": "object", "additionalProperties": false,
+          "required": ["version","at","verified","applicable","outcome","rebuilds","plaintext","digest"],
+          "properties": {
+            "version": {"type":"string"}, "at":{"type":"string","format":"date-time"},
+            "verified":{"type":"integer"}, "applicable":{"type":"integer"},
+            "outcome":{"type":"string"}, "rebuilds":{"type":"integer"},
+            "plaintext":{"type":"integer"}, "digest":{"type":"string"}
+          }
+        },
+        "reviewIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+          }
+        }
+      }
+    }
+  }
+}

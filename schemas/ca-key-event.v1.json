@@ -1,0 +1,233 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CA key ceremony event v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "eventId",
+    "preflightId",
+    "stage",
+    "startedAt",
+    "completedAt",
+    "host",
+    "machineInstance",
+    "caName",
+    "subjectCaName",
+    "provider",
+    "api",
+    "algorithm",
+    "scriptSha256",
+    "newKeyRequested",
+    "priorCaConfigured",
+    "requestSha256",
+    "publicKeyId",
+    "certificateId",
+    "requestEventId"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "ca-key-event.v1" },
+    "eventId": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-f0-9]{32}$"
+    },
+    "preflightId": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "stage": {
+      "enum": [
+        "root",
+        "request",
+        "approval",
+        "completion"
+      ]
+    },
+    "startedAt": {
+      "type": "string",
+      "minLength": 1,
+      "format": "date-time"
+    },
+    "completedAt": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "host": {
+      "type": "string",
+      "minLength": 1
+    },
+    "machineInstance": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
+    "caName": {
+      "type": "string",
+      "minLength": 1
+    },
+    "subjectCaName": {
+      "type": "string",
+      "minLength": 1
+    },
+    "provider": {
+      "type": "string",
+      "minLength": 1
+    },
+    "api": {
+      "type": "string",
+      "minLength": 1
+    },
+    "algorithm": {
+      "type": "string",
+      "minLength": 1
+    },
+    "scriptSha256": {
+      "type": "string",
+      "pattern": "^[A-F0-9]{64}$"
+    },
+    "newKeyRequested": { "type": "boolean" },
+    "priorCaConfigured": { "type": "boolean" },
+    "requestSha256": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[A-F0-9]{64}$"
+    },
+    "publicKeyId": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[A-F0-9]{64}$"
+    },
+    "certificateId": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[A-F0-9]{40}$"
+    },
+    "requestEventId": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[a-f0-9]{32}$"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "stage": { "const": "root" }
+        }
+      },
+      "then": {
+        "properties": {
+          "newKeyRequested": { "const": true },
+          "priorCaConfigured": { "const": false },
+          "requestEventId": { "type": "null" },
+          "requestSha256": { "type": "null" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "stage": { "const": "request" }
+        }
+      },
+      "then": {
+        "properties": {
+          "newKeyRequested": { "const": true },
+          "priorCaConfigured": { "const": false },
+          "requestEventId": { "type": "null" },
+          "certificateId": { "type": "null" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "stage": { "const": "approval" }
+        }
+      },
+      "then": {
+        "properties": {
+          "newKeyRequested": { "const": false },
+          "priorCaConfigured": { "const": true },
+          "requestEventId": { "type": "null" },
+          "requestSha256": { "type": "string" },
+          "publicKeyId": { "type": "string" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "stage": { "const": "completion" }
+        }
+      },
+      "then": {
+        "properties": {
+          "newKeyRequested": { "const": false },
+          "priorCaConfigured": { "const": true },
+          "requestEventId": { "type": "string" },
+          "requestSha256": { "type": "string" },
+          "publicKeyId": { "type": "string" },
+          "certificateId": { "type": "string" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "completedAt": { "type": "string" }
+        }
+      },
+      "then": {
+        "properties": {
+          "publicKeyId": { "type": "string" }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "stage": {
+                  "not": { "const": "root" }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "requestSha256": { "type": "string" }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "stage": {
+                  "not": { "const": "request" }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "certificateId": { "type": "string" }
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

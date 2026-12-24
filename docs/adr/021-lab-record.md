@@ -2,6 +2,10 @@
 
 Status: Accepted. Builds on [ADR 003](003-evidence-versus-conclusions.md), [ADR 007](007-recording-is-gated-and-reversible.md), and [ADR 009](009-lab-presets-and-checklist.md).
 
+**Export update for v0.28.0.** [ADR 032](032-hardened-ca-keys.md) supersedes the ZIP contents below for all labs. Reports and applicable scripts are regenerated. Retain the project, evidence and history separately.
+
+**Notes update for v0.28.0.** [ADR 034](034-step-notes.md) replaces *Add note* with notes and issues on every step.
+
 The lab file already held the design, the recorded steps, the scripts, and the imported files. Saving a new design replaced the answers, copying a script again replaced the file, and importing a check again replaced the row. The report was a Markdown view of whatever was current. A lab that changed along the way could not show what had been recorded.
 
 A ceremony sheet was also outside the lab. The root guide can start a transcript and print its hash, and the checklist says the key ceremony is not checkable. That stays true. What was missing was a place to write down who was there and the hash they read, without Foundry treating that note as proof.

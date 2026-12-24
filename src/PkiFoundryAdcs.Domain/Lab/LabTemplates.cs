@@ -11,8 +11,8 @@ public sealed record TemplatePublicationRow(
 
 /// <summary>
 /// Names of the certificate template duplicates. Each name pairs the lab's organization prefix with an explicit
-/// algorithm/chain suffix (such as "P0 Lab - Kerberos Authentication (RSA-3072)" or
-/// "P0 Lab - Web Server Approval (ECDSA-P384)") so operators can tell in certtmpl.msc and certsrv.msc which CA
+/// algorithm/chain suffix (such as "Lab - Kerberos Authentication (RSA-3072)" or
+/// "Lab - Web Server Approval (ECDSA-P384)") so operators can tell in certtmpl.msc and certsrv.msc which CA
 /// and key family each template belongs to. The common name stays within AD's 64-character limit.
 /// </summary>
 public static class LabTemplates
@@ -96,7 +96,7 @@ public static class LabTemplates
         return Name(project.Organization, "OCSP Response Signing (" + label + ")");
     }
 
-    /// <summary>A copy published only on an extra classical hierarchy, such as "P0 Lab - User (ECDSA)".</summary>
+    /// <summary>A copy published only on an extra classical hierarchy, such as "Lab - User (ECDSA)".</summary>
     public static string Extra(LabProject project, string template, string familyTitle) =>
         Name(project.Organization, template + " (" + familyTitle + ")");
 
@@ -116,7 +116,7 @@ public static class LabTemplates
     /// <summary>The NPS and VPN server certificate, auto-enrolled by the RAS and IAS Servers group.</summary>
     public static string RasIasName(LabProject project) => Name(project.Organization, RasIas);
 
-    /// <summary>The name tpmvscmgr gives the lab's virtual smart card, such as "P0 Lab - Virtual Smart Card".</summary>
+    /// <summary>The name tpmvscmgr gives the lab's virtual smart card, such as "Lab - Virtual Smart Card".</summary>
     public static string VirtualSmartCardName(LabProject project) => Name(project.Organization, VirtualSmartCard);
 
     /// <summary>

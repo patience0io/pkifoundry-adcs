@@ -18,10 +18,13 @@ public sealed record LabScenario(
     IReadOnlyList<string> UseCases,
     int SimplicityScore = 3,
     int SecurityStrengthScore = 3,
-    string Duration = "",
     string? CryptoOverride = null,
     IReadOnlyList<string>? ExtraCapabilities = null,
-    LabScenarioExplanation? Explanation = null);
+    LabScenarioExplanation? Explanation = null)
+{
+    /// <summary>Use-case sets an earlier version of this lab had, so a lab saved then still counts as this lab.</summary>
+    public IReadOnlyList<IReadOnlyList<string>> EarlierUseCases { get; init; } = [];
+}
 
 /// <summary>One thing a ready-made lab teaches, and the steps whose guides teach it.</summary>
 public sealed record LabLesson(string Text, IReadOnlyList<string> Steps);
@@ -53,32 +56,77 @@ public static class LabScenarios
     public const string Question = "lab-scenario";
 
     public const string FirstCa = "first-ca";
+    public const string RootCeremony = "root-ceremony";
+    public const string IntegratedPqc = "integrated-pqc";
+    public const string HardenedPqc = "hardened-pqc";
     public const string PostQuantum = "post-quantum";
+    public const string Directory = "directory-essentials";
     public const string Enterprise = "enterprise-pki";
     public const string Hardened = "harden-a-ca";
 
     public static readonly IReadOnlyList<LabScenario> All =
     [
-        new(FirstCa, "My first certificate authority", "First CA",
-            "One standalone ML-DSA-87 root CA on one server, with no Active Directory. The smallest lab that issues a post-quantum certificate.",
+        new(FirstCa, "Standalone ML-DSA root", "Standalone ML-DSA",
+            "Issue a certificate by hand and compare its ECDSA public key with its ML-DSA-87 issuer signature on one workgroup server.",
             [
                 new("What a root CA is: a key pair and a self-signed certificate that every chain ends at.", ["lab-root-ca"]),
                 new("How a certificate request is made, issued by hand on the CA, then retrieved and installed.", ["lab-root-ca"]),
-                new("Where a CA tells clients to find its CRL and its certificate (CDP and AIA).", ["lab-root-ca"])
+                new("How the ECDSA P-256 subject key differs from the ML-DSA issuer signature in pqc-test.cer.", ["lab-root-ca"])
             ],
             [LabAdvisor.Basics, LabAdvisor.PostQuantum],
             SimplicityScore: 5,
             SecurityStrengthScore: 1,
-            Duration: "< 1 h",
             Explanation: new LabScenarioExplanation(
-                "Designed for maximum simplicity: one Windows Server 2025 standalone CA with zero Active Directory dependencies so you can learn the mechanics of key generation, certificate requests, manual issuance, and post-quantum ML-DSA-87 signatures in under an hour.",
+                "Run the whole experiment on one isolated Windows Server 2025 machine. The online standalone root signs the test certificate directly.",
                 [
-                    "Single-tier standalone Root CA on 1 VM — no Domain Controller, no IIS web server, no complex networking.",
-                    "Defaults to ML-DSA-87 (FIPS 204) on Windows Server 2025 so you immediately experience post-quantum cryptography without extra hierarchies.",
-                    "Manual certificate approval workflow demonstrates how a CA inspects, signs, and exports a certificate request end to end."
+                    "Use the software KSP for a first run or select a compatible hardware provider before creating the lab.",
+                    "Review and approve the pending request locally with certreq and certutil.",
+                    "Look for signature OID 2.16.840.1.101.3.4.3.19 on the default certificate. Its ECDSA key does not test ML-DSA leaf signing."
                 ],
-                "Intentionally omits Active Directory auto-enrollment, an offline root tier, HTTP revocation publishing, hardening, and disaster resiliency. Not suitable for production; use Standard or Hardened Enterprise PKI when designing a real hierarchy.")),
+                "For template enrollment and a separate issuing CA, choose AD-integrated ML-DSA. This exercise does not establish TLS compatibility or production readiness.")),
 
+        new(RootCeremony, "Root key ceremony", "Root ceremony",
+            "Practice the people and the procedure on one offline machine: charter, root key, signing, CRL, key backup and closeout. Run it alone as a dry run, or with your team under seal.",
+            [
+                new("How a charter fixes who takes part and in which role before anything happens.", [LabSeals.Charter]),
+                new("How the root key is made under a transcript, in front of a witness.", [LabCa.Root]),
+                new("How a root signs an issuing CA's request, and what to compare before it does.", [LabRootCeremony.SignStep]),
+                new("How an offline root revokes a certificate and signs a CRL.", [LabRootCeremony.CrlStep]),
+                new("How the key is backed up and restored, and how the ceremony is closed.", ["lab-ca-backup", LabSeals.Closeout])
+            ],
+            [LabAdvisor.RootCeremony],
+            SimplicityScore: 4,
+            SecurityStrengthScore: 3,
+            Explanation: new LabScenarioExplanation(
+                "A ceremony fails on people and procedure more often than on commands. This rehearses only that, on one machine, so you can run it again until it goes well.",
+                [
+                    "One person can do a dry run first. Every record and printed form then says so.",
+                    "A team runs the same steps, with each one witnessed and sealed.",
+                    "Foundry measures how long each step takes, for the run sheet of the real ceremony."
+                ],
+                "There is no issuing CA, no Active Directory and no CRL publication. The root's key is destroyed at the close and must never be trusted in production.")),
+
+        new(IntegratedPqc, "AD-integrated ML-DSA", "AD ML-DSA",
+            "Practice code signing with an offline root and enterprise issuer. Add a classical hierarchy separately for sign-in or legacy clients.",
+            [
+                new("Create the offline ML-DSA root.", ["lab-root-ca"]),
+                new("Install the enterprise issuing CA.", ["lab-enterprise-ca"]),
+                new("Publish the chain and revocation information.", ["lab-ca-publishing"])
+            ],
+            [LabAdvisor.PostQuantum, LabAdvisor.CodeSigning],
+            Explanation: new("Practice AD enrollment for signing.", ["Offline root", "Enterprise issuer", "One ML-DSA chain"], "Add RSA for legacy workloads.")),
+
+        new(HardenedPqc, "Hardened ML-DSA", "Hardened ML-DSA",
+            "Rehearse a witnessed offline root ceremony and enterprise issuance. Both CAs need an ML-DSA capable hardware KSP. Arrange vendor access and recovery before starting.",
+            [
+                new("Prepare the witnessed ceremony.", ["lab-ceremony-charter"]),
+                new("Generate the root key in a local HSM.", ["lab-root-ca"]),
+                new("Verify the enterprise issuer and provider.", ["lab-enterprise-ca"])
+            ],
+            [LabAdvisor.PostQuantum, LabAdvisor.CodeSigning, LabAdvisor.CaOperations],
+            Explanation: new("Practice controlled issuance.", ["Local root HSM", "Compatible issuer KSP", "Witnessed ceremony"], "Verify vendor support and recovery separately.")),
+
+        // Retained for existing comparison labs.
         new(PostQuantum, "Explore post-quantum PKI", "Post-quantum",
             "An ML-DSA hierarchy beside a classical ECDSA one in a lab domain, so the two chains can be compared.",
             [
@@ -89,28 +137,43 @@ public static class LabScenarios
             [LabAdvisor.PostQuantum, LabAdvisor.ServerTls],
             SimplicityScore: 3,
             SecurityStrengthScore: 2,
-            Duration: "1-2 h",
             Explanation: new LabScenarioExplanation(
-                "A focused post-quantum experimentation sandbox: pairs a classical ECDSA P-384 two-tier hierarchy beside Microsoft's Phase 1 Pure ML-DSA pilot (ML-DSA-87 root -> ML-DSA-65 issuing -> ML-DSA-44 leaf) so you can compare classical and post-quantum chains side by side.",
+                "A focused post-quantum experimentation sandbox: pairs a classical ECDSA P-384 two-tier hierarchy beside Microsoft's Phase 1 Pure ML-DSA pilot (ML-DSA-87 root → ML-DSA-65 issuing → ML-DSA-44 leaf) so you can compare classical and post-quantum chains side by side.",
                 [
                     "ECDSA P-384 handles Windows domain sign-in, IIS TLS, and Remote Desktop where ML-DSA is not yet universally supported.",
                     "Pure ML-DSA hierarchy tests ML-DSA-44 code signing, certutil -verify -urlfetch, and Authenticode signature inspection on Windows 11.",
                     "Keeps Desktop Experience and minimal operational overhead so you can focus purely on cryptography and chain behavior."
                 ],
-                "Intentionally keeps operational controls light (no OCSP, no Role Separation, no Tier 0 hardening, no RSA legacy hierarchy, no automated DB backups). Graduate to Standard or Hardened Enterprise PKI for full production operations.")),
+                "Intentionally keeps operational controls light (no OCSP, no Role Separation, no Tier 0 hardening, no RSA legacy hierarchy, no automated DB backups). Graduate to Enterprise PKI or Hardened enterprise PKI for full production operations.")),
 
-        new(Enterprise, "Standard Enterprise PKI", "Standard Enterprise PKI",
-            "A 2-tier lab preset with RSA, ML-DSA, and ECDSA hierarchies, OCSP, CRL sync, gMSA backups, role separation, a security baseline, auditing, and witnessed ceremonies.",
+        new(Directory, "Domain controller enrollment", "AD enrollment",
+            "Issue an RSA certificate to a domain controller and inspect it. One domain and one CA hierarchy.",
             [
-                new("How an offline root signs enterprise issuing CAs across RSA, ECDSA, and ML-DSA hierarchies.", ["lab-root-ca", "lab-enterprise-ca", "lab-enterprise-ca-2", "lab-enterprise-ca-3"]),
+                new("Build a root and keep it offline after signing.", ["lab-root-ca"]),
+                new("Enroll through a domain-integrated issuing CA.", ["lab-enterprise-ca"]),
+                new("Check the domain controller certificate.", ["lab-kdc-check"])
+            ],
+            [LabAdvisor.DcCertificates],
+            Explanation: new LabScenarioExplanation(
+                "Start with the components needed for directory enrollment. Keep additional services optional.",
+                [
+                    "An offline root signs the enterprise issuing CA.",
+                    "A single RSA hierarchy serves the domain.",
+                    "HTTP publication gives clients a revocation path."
+                ],
+                "Add OCSP, backup exercises or another algorithm in the designer when the experiment needs them.")),
+
+        new(Enterprise, "Enterprise PKI", "Enterprise PKI",
+            "A two-tier lab with RSA and ECDSA hierarchies, OCSP, CRL sync, gMSA backups, role separation, a security baseline, auditing, and witnessed ceremonies.",
+            [
+                new("How an offline root signs enterprise issuing CAs across RSA and ECDSA hierarchies.", ["lab-root-ca", "lab-enterprise-ca", "lab-enterprise-ca-2"]),
                 new("How OCSP, resilient Robocopy CRL publishing, and automated gMSA DB backups keep Day-2 PKI reliable.", ["lab-online-responder", "lab-crl-automation", "lab-auto-backup"]),
                 new("How 5-group AD CS role separation and Windows Security Baseline GPOs protect daily PKI operations.", ["lab-adcs-roles", "lab-security-baseline"]),
-                new("How certificate templates, KDC checks, IIS TLS, and ML-DSA code signing coexist cleanly.", ["lab-certificate-templates", "lab-kdc-check", "lab-server-tls", "lab-pqc-test"])
+                new("How certificate templates, KDC checks and IIS TLS work together.", ["lab-certificate-templates", "lab-kdc-check", "lab-server-tls"])
             ],
-            [LabAdvisor.DcCertificates, LabAdvisor.ServerTls, LabAdvisor.PostQuantum],
+            [LabAdvisor.DcCertificates, LabAdvisor.ServerTls],
             SimplicityScore: 2,
             SecurityStrengthScore: 3,
-            Duration: "1-4 h",
             ExtraCapabilities:
             [
                 LabDesigner.Ocsp,
@@ -123,40 +186,45 @@ public static class LabScenarios
                 LabDesigner.Baseline
             ],
             Explanation: new LabScenarioExplanation(
-                "Models what a real enterprise needs on Day 2 without jumping all the way to Server Core, a dedicated Tier 0 jump server, and strict deny-inbound firewall lockdown. Builds all three parallel two-tier hierarchies (RSA + ML-DSA + ECDSA) alongside OCSP, automated backups, resilient CRL mirroring, 5-role AD CS RBAC separation, Windows Security Baselines, auditing, and witnessed ceremonies.",
+                "Practice certificate lifecycle operations across two enterprise hierarchies.",
                 [
-                    "RSA-4096 (Primary): Maintains full backward compatibility for Domain Controllers (KDC/ADWS), legacy enterprise apps, and older network appliances.",
-                    "ML-DSA 87->65->44 (Parallel + dedicated PQC OCSP02): A separate post-quantum hierarchy for testing ML-DSA certificates and revocation beside the classical chains, ahead of the NIST IR 8547 2030 and 2035 transition dates.",
-                    "ECDSA P-384 (Parallel): Serves modern classical IIS TLS, Remote Desktop, and workloads where RSA certificates are no longer preferred or accepted.",
-                    "Day-2 enterprise controls built in: OCSP + PQC OCSP, Practical PKI Part 2 CRL schedule + Robocopy sync, nightly gMSA CA DB backups, backup/restore drill, Appendix C 5-group AD CS Role Separation (T0-PKI-CA-Admins, T0-PKI-Cert-Managers, T0-PKI-Enrollment-Agents, T0-PKI-Auditors, T0-PKI-CA-Backup), Windows Security Baseline GPOs, CA auditing, and witnessed root key ceremonies."
+                    "Keep an RSA path for directory and legacy workloads.",
+                    "Test ECDSA with the intended TLS clients.",
+                    "Practice revocation, auditing, role separation and recovery."
                 ],
-                "Intentionally avoids half-measure Tier 0 setup: leaves full Tier 0 OU + DC logon restriction GPO, Server Core + PKIJMP01 jump server, deny-inbound host firewall/static RPC, witnessed step ratification, SMTP alerting, Site B Disaster Resiliency, and HSM KSP to Hardened Enterprise PKI.")),
+                "Add a parallel ML-DSA hierarchy in Cryptography when needed. Use Hardened for dedicated Tier 0 administration."))
+            {
+                EarlierUseCases = [[LabAdvisor.DcCertificates, LabAdvisor.ServerTls, LabAdvisor.PostQuantum]]
+            },
 
-        new(Hardened, "Hardened Enterprise PKI", "Hardened Enterprise PKI",
-            "Full Tier 0 defense-in-depth across all 3 hierarchies (RSA + ECDSA + ML-DSA): Server Core, PKI Jump Server, role separation, deny-inbound firewall, alerts, and witnessed governance.",
+        new(Hardened, "Hardened enterprise PKI", "Hardened enterprise PKI",
+            "Full Tier 0 defense-in-depth across RSA and ECDSA hierarchies with every CA key in a named hardware provider: Server Core, PKI Jump Server, role separation, deny-inbound firewall, alerts, and witnessed governance.",
             [
                 new("How a witnessed key ceremony, step ratification, and CA auditing govern Tier 0 CA keys.", ["lab-root-ca", "lab-enterprise-ca"]),
                 new("How AD CS role separation and a dedicated Tier 0 PKI jump server isolate administration.", ["lab-adcs-roles", "lab-pki-jump"]),
                 new("How automated gMSA DB backups, resilient Robocopy CRL sync, and SMTP alerts protect operations.", ["lab-auto-backup", "lab-crl-automation", "lab-pki-alerts", "lab-ca-backup"]),
                 new("How Tier 0 hardening, Windows Security Baselines, and deny-inbound firewall/static RPC lock down PKI hosts.", ["lab-tier0-hardening", "lab-security-baseline", "lab-network-ports"])
             ],
-            [LabAdvisor.CaOperations, LabAdvisor.DcCertificates, LabAdvisor.ServerTls, LabAdvisor.PostQuantum],
+            [LabAdvisor.CaOperations, LabAdvisor.DcCertificates, LabAdvisor.ServerTls],
             SimplicityScore: 1,
             SecurityStrengthScore: 5,
-            Duration: "2-6 h",
             ExtraCapabilities:
             [
                 LabDesigner.PkiAlerts
             ],
             Explanation: new LabScenarioExplanation(
-                "The fullest lab preset. It pairs RSA, ECDSA, and ML-DSA hierarchies with a named hardware KSP, Tier 0 isolation, Server Core CAs, a Desktop Experience jump server, role separation, a deny-inbound firewall, static RPC, and alerting. You name the KSP, including for ML-DSA.",
+                "The fullest lab preset. It pairs RSA and ECDSA hierarchies with Microsoft Platform Crypto Provider (vTPM) by default, Tier 0 isolation, Server Core CAs, a Desktop Experience jump server, role separation, a deny-inbound firewall, static RPC, and alerting. Check hardware compatibility before deployment. Simulators do not satisfy Hardened custody requirements.",
                 [
-                    "Three hierarchies side by side: RSA-4096 (AD and legacy compatibility), ECDSA P-384 (modern TLS and RDP), and ML-DSA 87->65->44 with a dedicated PQC OCSP02 for post-quantum testing ahead of the NIST IR 8547 transition dates.",
-                    "Pure Hardware by default: you install a KSP and type its certutil -csplist name. That name is used for the RSA, ECDSA, and ML-DSA CAs. ML-DSA requires CNG, so the provider has to list ML-DSA.",
+                    "Two hierarchies side by side: RSA-4096 (AD and legacy compatibility) and ECDSA P-384 (modern TLS and RDP). ML-DSA is left out because few hardware KSPs hold ML-DSA keys through CNG yet; choose AD-integrated ML-DSA to try it.",
+                    "Plan vTPM on Hyper-V or encrypted VMware VMs. Check each CA key size, review host custody and document recovery. Choose a recoverable HSM where restoration is required.",
                     "Tier 0 administration: Server Core CAs & DCs with inbound RDP/WinRM/RSAT restricted strictly to PKIJMP01, full Appendix C 5-group AD CS Role Separation (T0-PKI-CA-Admins, T0-PKI-Cert-Managers, T0-PKI-Enrollment-Agents, T0-PKI-Auditors, T0-PKI-CA-Backup), Tier 0 DC logon restriction GPO, and MSCT Security Baselines.",
                     "Operational controls: Witnessed Key Ceremonies, per-step Witnessed Ratification, CA Auditing (AuditFilter 127), nightly gMSA CA DB backups, Event-driven Robocopy CRL sync, and private IP-restricted SMTP alerting (SMTP01)."
                 ],
-                "Leaves Site A/B Disaster Resiliency (ISSCA-B01, PKIWEB-B01, OCSP-B01) as a 1-click opt-in under Customize lab to keep workstation RAM manageable. The preset does not pick a vendor KSP for you."))
+                "Leaves Site A/B Disaster Resiliency (ISSCA-B01, PKIWEB-B01, OCSP-B01) as a 1-click opt-in under Customize lab to keep workstation RAM manageable, and leaves out ML-DSA. Swap Microsoft Platform Crypto Provider for a vendor HSM KSP in Foundation → Configure the lab if desired."))
+            {
+                // Before 0.28.0 this lab also had an ML-DSA hierarchy.
+                EarlierUseCases = [[LabAdvisor.CaOperations, LabAdvisor.DcCertificates, LabAdvisor.ServerTls, LabAdvisor.PostQuantum]]
+            }
     ];
 
     public static LabScenario? ById(string? id) => All.FirstOrDefault(item => item.Id == id);
@@ -180,12 +248,16 @@ public static class LabScenarios
                     result = LabDesigner.SetCapability(catalog, result, cap, true);
             }
         }
+        if (scenario.Id == Directory)
+            result = LabDesigner.ApplyAnswer(catalog, result, DesignAnswers.QuestionTestMachines, "none");
         if (scenario.Id == Hardened)
         {
             result[LabKeyStorage.Question] = LabKeyStorage.Custom;
             result[LabKeyStorage.QuestionApi] = LabKeyStorage.KspApi;
+            result[LabKeyStorage.QuestionName] = LabKeyStorage.TpmName;
         }
         result[Question] = scenario.Id;
+        result[LabSetup.Intent] = id is Hardened or HardenedPqc ? LabSetup.Rehearsal : LabSetup.Experiment;
         return result;
     }
 
@@ -217,61 +289,7 @@ public static class LabScenarios
         if (!answers.TryGetValue(Question, out var id) || ById(id) is not { } scenario)
             return null;
         var chosen = LabAdvisor.Chosen(answers);
-        return chosen.Count == scenario.UseCases.Count && scenario.UseCases.All(chosen.Contains) ? scenario : null;
-    }
-
-    /// <summary>
-    /// The score this design would reach if every planned step were recorded as designed.
-    /// It is a projection for the Explore PKI cards, not a certification of a built CA.
-    /// </summary>
-    public static LabScorecardResult ProjectedScore(JourneyCatalog journeys, IReadOnlyDictionary<string, string> design)
-    {
-        var now = DateTimeOffset.UtcNow;
-        var preview = ProjectStore.Create("Preset Preview", now);
-        foreach (var pair in design)
-            preview.Answers.Add(new Answer { QuestionId = pair.Key, Value = pair.Value, Provenance = "preset", AnsweredAt = now });
-        var planned = JourneyPlanner.Plan(journeys, preview);
-        var completed = planned.Select(item => item with { Availability = ModuleAvailability.Recorded }).ToList();
-        var inventory = LabInventory.Plan(preview);
-        var audit = LabDesigner.Has(LabDesigner.CaAudit, design);
-        foreach (var step in completed.Where(item => LabCa.IsCaStep(item.Module.Id)))
-        {
-            var machine = LabCa.Machine(inventory, step.Module.Id);
-            var key = LabCa.KeyAlgorithm(preview, step.Module.Id);
-            if (machine is not null && key is not null)
-                LabCa.MarkInstalled(preview, step.Module.Id, machine, key, now, audit);
-        }
-
-        if (completed.Any(item => item.Module.Id == ObservationStore.ReadinessModule))
-        {
-            preview.Observations.Add(new Observation
-            {
-                SchemaVersion = ServerReadinessDocument.Version,
-                ModuleId = ObservationStore.ReadinessModule,
-                RelativePath = "artifacts/projected-readiness.json",
-                ObservedAt = now,
-                Sha256 = "projected",
-                Status = "ready",
-                Synthetic = false,
-                Note = "Projected. This file is not a server export."
-            });
-        }
-
-        if (completed.Any(item => item.Module.Id == ObservationStore.DirectoryCheckModule))
-        {
-            preview.Observations.Add(new Observation
-            {
-                SchemaVersion = DirectoryCheckDocument.Version,
-                ModuleId = ObservationStore.DirectoryCheckModule,
-                RelativePath = "artifacts/projected-directory.json",
-                ObservedAt = now,
-                Sha256 = "projected",
-                Status = "ready",
-                Synthetic = false,
-                Note = "Projected. This file is not a server export."
-            });
-        }
-
-        return LabScorecard.Evaluate(preview, completed);
+        bool Same(IReadOnlyList<string> set) => chosen.Count == set.Count && set.All(chosen.Contains);
+        return Same(scenario.UseCases) || scenario.EarlierUseCases.Any(Same) ? scenario : null;
     }
 }

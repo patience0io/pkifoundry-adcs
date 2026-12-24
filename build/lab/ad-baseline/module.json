@@ -1,7 +1,7 @@
 {
   "id": "lab-ad-baseline",
   "version": "2",
-  "title": "Optional Tier 0 admin baseline",
+  "title": "Tier 0 baseline",
   "purpose": "Create a Tier 0 admin OU and one separate admin account after the lab forest exists. The app does not run this script.",
   "audience": "lab",
   "readOnly": false,

@@ -1,225 +1,312 @@
-using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace PkiFoundryAdcs.Domain;
 
-/// <summary>One command inside a guide step to export as a numbered PowerShell script for offline/manual file transfer.</summary>
-public sealed record GuideExportCommand(
-    int StepNumber,
-    int CommandNumber,
-    string Label,
-    string ScriptText,
-    string? Note = null)
+public sealed record GuideExportCommand(int StepNumber, int CommandNumber, GuideAction Action, string Label,
+    string ScriptText, string? Note = null, bool Done = false, string? Confirmation = null, GuideSupport? Support = null)
 {
-    /// <summary>Human-readable section/sub-section code such as "3.1".</summary>
-    public string StepCode => StepNumber.ToString(CultureInfo.InvariantCulture) + "." + CommandNumber.ToString(CultureInfo.InvariantCulture);
-
-    /// <summary>Deterministic numbered .ps1 filename such as "03-01-check-server-builder-vm.ps1".</summary>
-    public string FileName => LabGuideExport.FileNameFor(StepNumber, CommandNumber, Label);
+    public string StepCode => $"{StepNumber}.{CommandNumber}";
+    public string FileName => $"{StepNumber:00}-{CommandNumber:00}-{LabGuideExport.Segment(Action.Operation)}.ps1";
 }
 
-/// <summary>One page/section of a guide for offline script bundle export.</summary>
-public sealed record GuideExportStep(
-    int Number,
-    string Title,
-    IReadOnlyList<GuideExportCommand> Commands);
+public sealed record GuideExportStep(int Number, string Title, IReadOnlyList<GuideExportCommand> Commands,
+    IReadOnlyList<string>? Instructions = null, string? Intro = null, string? Stop = null, string? Acknowledge = null);
 
-/// <summary>One generated artifact file in an offline guide script bundle (either 00-README.txt or a numbered NN-MM-*.ps1 script).</summary>
-public sealed record GuideExportFile(
-    string FileName,
-    string StepCode,
-    string Label,
-    string Content,
-    string Sha256,
-    int StepNumber,
-    int CommandNumber);
+public sealed record GuideExportFile(string FileName, byte[] Bytes, int StepNumber, int CommandNumber, bool IsSupport = false)
+{
+    public string StepCode => $"{StepNumber}.{CommandNumber}";
+    public string Content => Encoding.UTF8.GetString(Bytes).TrimStart('\uFEFF');
+    public string Sha256 => Convert.ToHexString(SHA256.HashData(Bytes));
+    public string Destination => Path.GetDirectoryName(FileName)?.Split(Path.DirectorySeparatorChar)[0] ?? "";
+}
 
-/// <summary>
-/// Generates numbered, labeled PowerShell step scripts (NN-MM-*.ps1) and a 00-README.txt manifest with SHA-256 hashes
-/// for operators completing a guide via offline/manual file transfer (VHDX transfer disk or USB drive) instead of
-/// Copy/Paste over RDP Enhanced Session. Foundry writes these scripts; it never runs them.
-/// </summary>
+/// <summary>One ordered manifest and a self-contained folder per execution location. Never runs commands.</summary>
 public static class LabGuideExport
 {
     public const string ModeCopyPaste = "copy-paste";
     public const string ModeOfflineTransfer = "offline-transfer";
-
     public const string ManifestFileName = "00-README.txt";
 
     public static string NormalizeMode(string? mode) =>
         string.Equals(mode, ModeOfflineTransfer, StringComparison.OrdinalIgnoreCase) ? ModeOfflineTransfer : ModeCopyPaste;
 
-    public static string ModeLabel(string? mode) =>
-        NormalizeMode(mode) == ModeOfflineTransfer
-            ? "Manual (Offline File Transfer — VHDX / USB)"
-            : "Copy/Paste (RDP Enhanced Session)";
-
-    /// <summary>Builds a short, Windows-safe, tab-completable slug (max 32 chars) from a guide title or command label.</summary>
-    public static string Slug(string text, int maxLength = 32)
+    public static string Segment(string text)
     {
-        if (string.IsNullOrWhiteSpace(text))
-            return "step";
-        var sb = new StringBuilder(maxLength);
-        var lastDash = true;
-        foreach (var ch in text.Trim().ToLowerInvariant())
+        var safe = Regex.Replace(text, "[^A-Za-z0-9_-]+", "-").Trim('-');
+        if (safe.Length == 0 || safe.Length > 90 || Regex.IsMatch(safe, "^(CON|AUX|PRN|NUL|COM[0-9]|LPT[0-9])$", RegexOptions.IgnoreCase))
+            throw new ArgumentException("Choose a valid, shorter package or machine name.");
+        return safe;
+    }
+
+    // Send-TransferFiles copies a whole directory, including optional updates. Keep each guide's inputs separate.
+    public static string NewHandoffFolder(string workDir, string machine) =>
+        Path.Combine(workDir, "for-" + Segment(machine), Guid.NewGuid().ToString("N")[..12]);
+
+    public static string RunCommand(string fileName) => @".\" + Path.GetFileName(fileName);
+
+    public static bool IsUrlOnly(string text) =>
+        Uri.TryCreate(text.Trim(), UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https"
+            && !text.Trim().Any(char.IsWhiteSpace);
+
+    // Keep the guide's delivery choices aligned with the files the package actually contains.
+    public static bool HasDelivery(GuideAction action, string text, bool done, GuideSupport? support) =>
+        support != null || (!done && action.Kind != GuideKind.Instruction && !string.IsNullOrWhiteSpace(text) && !IsUrlOnly(text));
+
+    private static string Flat(string text) => text.Replace('\r', ' ').Replace('\n', ' ').Replace('\u2028', ' ').Replace('\u2029', ' ');
+    public static string ManualText(string text) => text
+        .Replace("paste each block", "use the corresponding local files", StringComparison.OrdinalIgnoreCase)
+        .Replace("Paste in Windows PowerShell as an administrator inside the VM.", "Run inside the VM.")
+        .Replace("before you paste it", "before you run it")
+        .Replace("Turn on View > Enhanced session so a paste reaches the VM; otherwise use " + LabHost.TypedPaste, "Copy the destination folder into the VM before running its numbered files.")
+        .Replace("Turn on View > Enhanced session so a paste reaches the VM; otherwise switch delivery mode to Manual offline file transfer.", "Copy the destination folder into the VM.")
+        .Replace("Turn on View > Enhanced session for clipboard paste, or switch delivery mode above to Manual offline file transfer.", "Copy the destination folder into the VM.")
+        .Replace("Type or paste into the console: install VMware Tools for a shared clipboard.", "Copy the guest folder into the VM.")
+        .Replace("It has no network, so the paste goes through the console: the design carries files by copy and paste.", "Keep the machine offline during transfer.")
+        .Replace("with Enhanced session, copy them in the host's File Explorer and paste in the VM's.", "use approved transfer media.")
+        .Replace("Copy files between the VMs through the host: with Enhanced session on, copy in one VM's File Explorer and paste in the other's. On Server Core, use a shared folder or a small virtual disk.", "Use approved transfer media and keep the root offline.")
+        .Replace("Paste it with Enhanced session, or use " + LabHost.TypedPaste + " ", "")
+        .Replace("Type or paste it. ", "");
+
+    public static string? ManualNote(GuideAction action, string? note)
+    {
+        if (action.Input == null) return note == null ? null : ManualText(note);
+        if (note == null) return action.Input;
+        // Preserve cautions while replacing clipboard-only substitutions with the interactive prompt.
+        var detail = action.Operation switch
         {
-            if (char.IsAsciiLetterOrDigit(ch))
-            {
-                sb.Append(ch);
-                lastDash = false;
-            }
-            else if (!lastDash && sb.Length > 0)
-            {
-                sb.Append('-');
-                lastDash = true;
-            }
+            "Set-UsbPassthrough" => "Keep the VM off during configuration. The script backs up the VMX and asks for its filename. Starting the VM takes the device away from the host and other VMs.",
+            "New-ServerBuilder" => "The reference VM starts disconnected. Use temporary connectivity only if the design permits it.",
+            "Set-TransferLabel" or "Restore-CA" or "Approve-TestRequest" => "",
+            _ => note
+        };
+        return (action.Input + " " + ManualText(detail)).TrimEnd();
+    }
 
-            if (sb.Length >= maxLength)
-                break;
+    private static string CrLf(string text) => text.ReplaceLineEndings("\r\n").TrimEnd() + "\r\n";
+
+    // Use a BOM for non-ASCII PowerShell (Windows PowerShell 5.1). Support files always retain their original bytes.
+    private static byte[] ScriptBytes(string text) => Encoding.UTF8.GetBytes((text.Any(c => c > 127) ? "\uFEFF" : "") + CrLf(text));
+
+    private static string Body(GuideExportCommand cmd)
+    {
+        var script = cmd.ScriptText.TrimEnd();
+        if (cmd.Action.Operation is "Approve-TestRequest" or "Install-TestCertificate"
+            || script.Contains("<request ID>") || script.Contains("<KRA request ID>"))
+        {
+            return """
+                $id = Read-Host 'Request ID from the preceding request on this CA'
+                if ($id -notmatch '^[1-9][0-9]*$') { throw 'Enter the numeric request ID.' }
+                """ + "\n" + script.Replace("<request ID>", "$id").Replace("<KRA request ID>", "$id");
         }
-
-        var result = sb.ToString().Trim('-');
-        return result.Length == 0 ? "step" : result;
+        if (script.Contains("SecurityServer-<version>.msi"))
+        {
+            return """
+                $installer = Read-Host 'Full path to the verified SecurityServer installer'
+                if ($installer -notlike '*.msi' -or !(Test-Path -LiteralPath $installer -PathType Leaf)) { throw 'Installer not found.' }
+                """ + "\n" + Regex.Replace(script, @"-InstallerPath '[^']*SecurityServer-<version>\.msi'", _ => "-InstallerPath $installer");
+        }
+        switch (cmd.Action.Operation)
+        {
+            case "Test-InstallationMedia" when cmd.Action.Destination == "SOURCE":
+                return """
+                    $iso = Read-Host 'Full path to the installation ISO'
+                    if ($iso -notlike '*.iso' -or !(Test-Path -LiteralPath $iso -PathType Leaf)) { throw 'ISO not found.' }
+                    Get-FileHash -LiteralPath $iso -Algorithm SHA256 | Format-List Path, Hash
+                    """;
+            case "Restore-CA":
+                return """
+                    $backup = Read-Host 'Full path of the backup folder created on this CA'
+                    if (!(Test-Path -LiteralPath $backup -PathType Container)) { throw 'Backup folder not found.' }
+                    """ + "\n" + Regex.Replace(script, @"-BackupFolder .+\\<the folder the backup created>'?", _ => "-BackupFolder $backup");
+            case "Set-UsbPassthrough":
+                return """
+                    $device = Read-Host 'USB device VID:PID (four hex digits each)'
+                    if ($device -notmatch '^[0-9a-f]{4}:[0-9a-f]{4}$') { throw 'Invalid VID:PID.' }
+                    """ + "\n" + script.Replace("-AutoConnect " + LabVmware.ExampleUsbDevice, "-AutoConnect $device", StringComparison.Ordinal);
+            case "Set-TransferLabel":
+                return """
+                    $letter = Read-Host 'USB transfer drive letter (one letter)'
+                    if ($letter -notmatch '^[A-Z]$' -or "$($letter):" -eq $env:SystemDrive) { throw 'Invalid drive.' }
+                    $disk = Get-Partition -DriveLetter $letter | Get-Disk
+                    if ($disk.BusType -ne 'USB' -or $disk.IsBoot -or $disk.IsSystem) { throw 'Select the USB transfer drive.' }
+                    Get-Volume -DriveLetter $letter | Format-Table DriveLetter, FileSystemLabel, Size | Out-Host
+                    if ((Read-Host 'Type the drive letter again to confirm relabeling') -ne $letter) { throw 'Cancelled.' }
+                    """ + "\n" + script.Replace("-DriveLetter E ", "-DriveLetter $letter ", StringComparison.Ordinal);
+            case "New-ServerBuilder" or "New-DesktopBuilder" or "New-ClientBuilder":
+                return """
+                    $iso = Read-Host 'Full path to the verified installation ISO'
+                    if ($iso -notlike '*.iso' -or !(Test-Path -LiteralPath $iso -PathType Leaf)) { throw 'ISO not found.' }
+                    """ + "\n" + Regex.Replace(script, @"-IsoPath '(?:''|[^'])*'", _ => "-IsoPath $iso");
+            default:
+                return script;
+        }
     }
 
-    /// <summary>Deterministic numbered filename, e.g. 03-01-check-server-builder-vm.ps1 (easy to run via .\03-01&lt;Tab&gt;).</summary>
-    public static string FileNameFor(int stepNumber, int commandNumber, string label) =>
-        stepNumber.ToString("00", CultureInfo.InvariantCulture)
-        + "-" + commandNumber.ToString("00", CultureInfo.InvariantCulture)
-        + "-" + Slug(label, 32) + ".ps1";
-
-    /// <summary>Short runnable PowerShell command for Basic Session / console execution without long copy/paste.</summary>
-    public static string RunCommand(string fileName, string? workDir = null) =>
-        string.IsNullOrWhiteSpace(workDir)
-            ? ".\\" + fileName
-            : "Set-Location " + LabHost.Quote(LabWorkspace.Normalize(workDir)) + "; .\\" + fileName;
-
-    /// <summary>Returns true when a command looks like a browser URL rather than PowerShell code (still documented in manifest, omitted from .ps1).</summary>
-    public static bool IsUrlOnly(string text)
+    private static string Script(string guide, string stepTitle, string workDir, GuideExportCommand cmd,
+        IEnumerable<GuideSupport> assets)
     {
-        var trimmed = text.Trim();
-        return (trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-                || trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
-            && !trimmed.Contains('\n') && !trimmed.Contains(' ');
+        var action = cmd.Action;
+        var body = Body(cmd);
+        if (Regex.IsMatch(body, @"<(?:version|[^<>\r\n]*request ID|the folder the backup created|YOUR-PRODUCT-KEY|CONFIRMATION-ID|first VPN address|last VPN address)>"))
+            throw new InvalidDataException("Complete the configuration for " + cmd.Label + " before exporting.");
+        var script = new StringBuilder();
+        script.AppendLine("# PKI Foundry for AD CS | " + Flat(guide));
+        script.AppendLine("# Section: " + cmd.StepCode + " - " + Flat(stepTitle));
+        script.AppendLine("# Run on: " + action.Destination + " | " + action.Status + (action.AsTestUser ? " | Test user" : ""));
+        if (action.Affects != null) script.AppendLine("# Affects: " + Flat(action.Affects));
+        script.AppendLine("# Task: " + Flat(cmd.Label));
+        script.AppendLine("# Work folder: " + Flat(workDir));
+        if (ManualNote(action, cmd.Note) is { } note) script.AppendLine("# " + Flat(note));
+        if (cmd.Confirmation != null) script.AppendLine("# Confirm: " + Flat(cmd.Confirmation));
+        script.AppendLine("Set-StrictMode -Version 2.0");
+        script.AppendLine("$ErrorActionPreference = 'Stop'");
+        // A carried helper lives on the sending machine in the package. Its recipient verifies
+        // the local copy against the same original bytes, independently of the exchange disk.
+        foreach (Match match in Regex.Matches(body, @"(?im)(?:^|;)\s*(?:&\s+)?\.\\([\w.-]+\.ps1)\b"))
+        {
+            var name = match.Groups[1].Value;
+            var required = assets.Where(a => string.Equals(a.FileName, name, StringComparison.OrdinalIgnoreCase)
+                && (a.Destinations.Contains(action.Destination, StringComparer.OrdinalIgnoreCase) || a.ReceiveOn == action.Destination)).ToList();
+            if (required.Count == 0 || required.Select(a => Convert.ToHexString(SHA256.HashData(a.Bytes))).Distinct().Count() != 1)
+                throw new InvalidDataException($"Missing or ambiguous dependency {name} for {action.Destination}.");
+            if (required.Any(a => a.ReceiveOn == action.Destination))
+            {
+                var hash = Convert.ToHexString(SHA256.HashData(required[0].Bytes));
+                script.AppendLine("$received = " + LabHost.Quote(Path.Combine(workDir, name)));
+                script.AppendLine("if ((Get-FileHash -LiteralPath $received -Algorithm SHA256).Hash -ne '" + hash + "') { throw 'Missing or changed transferred script. Stop and repeat the handoff.' }");
+                script.AppendLine("Write-Host 'Verified " + name + " SHA-256 " + hash + "'");
+            }
+        }
+        foreach (var asset in assets.Where(a => a.Destinations.Contains(action.Destination, StringComparer.OrdinalIgnoreCase)))
+        {
+            // A carrier also needs the files being handed off, even when this command doesn't invoke them.
+            if (!body.Contains(asset.FileName, StringComparison.OrdinalIgnoreCase)
+                && !(action.Operation == "Send-TransferFiles" && asset.WorkFolder != workDir)
+                && !(asset.FileName.EndsWith(".json", StringComparison.OrdinalIgnoreCase) && body.Contains(".ps1", StringComparison.OrdinalIgnoreCase)))
+                continue;
+            var folder = LabHost.Quote(asset.WorkFolder);
+            var dest = LabHost.Quote(Path.Combine(asset.WorkFolder, asset.FileName));
+            script.AppendLine("$sourceFile = Join-Path $PSScriptRoot " + LabHost.Quote(Path.Combine("Support", asset.FileName)));
+            script.AppendLine("if ((Get-FileHash -LiteralPath $sourceFile -Algorithm SHA256).Hash -ne '" + Convert.ToHexString(SHA256.HashData(asset.Bytes))
+                + "') { throw 'Missing or changed support file. Restore the matching package.' }");
+            script.AppendLine("New-Item -ItemType Directory -Force -Path " + folder + " | Out-Null");
+            script.AppendLine("Copy-Item -LiteralPath $sourceFile -Destination " + dest + " -Force");
+        }
+        // Numbered files share a console. A deployment script may change directory, even on failure.
+        script.AppendLine("$guideLocation = Get-Location");
+        script.AppendLine("try {");
+        script.AppendLine(body);
+        script.AppendLine("} finally { Set-Location -LiteralPath $guideLocation.Path }");
+        return script.ToString();
     }
 
-    /// <summary>
-    /// Builds the complete in-memory package for a guide: one numbered .ps1 file per PowerShell command plus
-    /// 00-README.txt listing every step, sub-step, filename, and SHA-256 hash.
-    /// </summary>
-    public static IReadOnlyList<GuideExportFile> BuildPackage(
-        string guideTitle,
-        string? targetName,
-        string workDir,
-        string? transferHint,
-        IReadOnlyList<GuideExportStep> steps)
+    public static IReadOnlyList<GuideExportFile> BuildPackage(string guideTitle, string? targetName, string workDir,
+        string? transferHint, IReadOnlyList<GuideExportStep> steps, string? identity = null)
     {
-        var scriptFiles = new List<GuideExportFile>();
-        var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var normalizedDir = LabWorkspace.Normalize(string.IsNullOrWhiteSpace(workDir) ? LabWorkspace.SystemDriveFolder : workDir);
-
+        var files = new Dictionary<string, GuideExportFile>(StringComparer.OrdinalIgnoreCase);
+        var assets = steps.SelectMany(s => s.Commands).Select(c => c.Support).OfType<GuideSupport>().ToList();
+        var index = new StringBuilder();
+        index.AppendLine("PKI FOUNDRY FOR AD CS  |  " + guideTitle);
+        if (identity != null) index.AppendLine(identity);
+        index.AppendLine($"Generated {DateTimeOffset.UtcNow:u}  |  Foundry {ProjectOverviews.AppVersion}");
+        if (targetName != null) index.AppendLine("Guide subject: " + targetName);
+        index.AppendLine("Working folder: " + workDir);
+        index.AppendLine();
+        index.AppendLine("DELIVERY");
+        index.AppendLine("The HOST folder is for the hypervisor only. Copy to each server only the folder with its name, with the Support folder inside it.");
+        index.AppendLine(@"Use a local staging folder such as C:\FoundryStage before the first-boot step creates the lab folder. Never run from removable media.");
+        index.AppendLine("Keep packages outside the " + LabTransfer.DiskFolder + " exchange folder. Handoffs replace its contents.");
+        index.AppendLine("Open Windows PowerShell in the copied folder. Use elevation unless a step specifies a test user.");
+        index.AppendLine("Stage recipient folders before handing off requests or evidence. Bring the transfer volume online first if needed.");
+        index.AppendLine("On the first boot use the planned VM name to identify the guest. Windows may still show its temporary name.");
+        index.AppendLine(@"Run numbered files individually, for example .\01-01 followed by Tab. Never run Support files directly.");
+        index.AppendLine("The numbered files stage and verify their dependencies automatically.");
+        index.AppendLine("Review each action first. Respect all stops and confirmations. Foundry does not execute these scripts.");
+        if (transferHint != null) index.AppendLine(transferHint);
+        index.AppendLine();
+        index.AppendLine("EXECUTION ORDER");
         foreach (var step in steps)
         {
+            index.AppendLine();
+            index.AppendLine($"[{step.Number:00}] {step.Title}");
+            if (step.Intro != null) index.AppendLine(ManualText(step.Intro));
+            foreach (var instruction in step.Instructions ?? []) index.AppendLine("  " + instruction);
             foreach (var cmd in step.Commands)
             {
-                if (string.IsNullOrWhiteSpace(cmd.ScriptText) || IsUrlOnly(cmd.ScriptText))
+                var action = cmd.Action;
+                var prefix = $"  {cmd.StepCode,-5} ";
+                if (cmd.Support is { } support)
+                {
+                    foreach (var location in support.Destinations.Distinct(StringComparer.OrdinalIgnoreCase))
+                    {
+                        var relative = Path.Combine(Segment(location), "Support", support.FileName);
+                        var asset = new GuideExportFile(relative, support.Bytes, cmd.StepNumber, cmd.CommandNumber, true);
+                        if (!files.TryAdd(relative, asset) && files[relative].Sha256 != asset.Sha256)
+                            throw new InvalidDataException("Conflicting support files: " + relative);
+                        index.AppendLine(prefix + relative + (cmd.Done ? "  [previously staged, included for reuse]" : "  [dependency]"));
+                    }
                     continue;
-
-                var fileName = cmd.FileName;
-                if (!usedNames.Add(fileName))
-                {
-                    var stem = fileName[..^4];
-                    var suffix = 2;
-                    while (!usedNames.Add(stem + "-" + suffix.ToString(CultureInfo.InvariantCulture) + ".ps1"))
-                        suffix++;
-                    fileName = stem + "-" + suffix.ToString(CultureInfo.InvariantCulture) + ".ps1";
                 }
-
-                var header = new StringBuilder();
-                header.AppendLine("<#");
-                header.AppendLine("PKI Foundry for AD CS - Offline Transfer Step Script");
-                header.AppendLine("Guide:   " + guideTitle);
-                header.AppendLine("Section: " + cmd.StepCode + " - " + step.Title);
-                header.AppendLine("Task:    " + cmd.Label);
-                if (!string.IsNullOrWhiteSpace(targetName))
-                    header.AppendLine("Target:  " + targetName);
-                header.AppendLine("WorkDir: " + normalizedDir);
-                header.AppendLine("");
-                header.AppendLine("HOW TO USE:");
-                header.AppendLine("PKI Foundry for AD CS does not run this file. Review the commands below, copy this folder");
-                header.AppendLine("via your VHDX transfer disk or USB drive into " + normalizedDir + ", then run:");
-                header.AppendLine("  .\\" + fileName);
-                if (!string.IsNullOrWhiteSpace(cmd.Note))
+                if (cmd.Done)
                 {
-                    header.AppendLine("");
-                    header.AppendLine("NOTE: " + cmd.Note.Replace("\r\n", " ").Replace("\n", " "));
+                    index.AppendLine(prefix + "[Completed earlier] " + action.Destination + "  " + cmd.Label);
+                    continue;
                 }
-                header.AppendLine("#>");
-                header.AppendLine("Set-StrictMode -Version 2.0");
-                header.AppendLine("$ErrorActionPreference = 'Stop'");
-                header.AppendLine("");
-                header.AppendLine(cmd.ScriptText.TrimEnd());
-
-                var content = header.ToString().Replace("\r\n", "\n").Replace("\n", "\r\n");
-                var sha = Hashing.TextSha256(content);
-                scriptFiles.Add(new GuideExportFile(fileName, cmd.StepCode, cmd.Label, content, sha, cmd.StepNumber, cmd.CommandNumber));
+                if (!HasDelivery(action, cmd.ScriptText, cmd.Done, cmd.Support))
+                {
+                    index.AppendLine(prefix + action.Destination + "  " + cmd.Label);
+                    index.AppendLine("        " + (IsUrlOnly(cmd.ScriptText) ? "Download URL: " : "Manual: ") + cmd.ScriptText);
+                }
+                else
+                {
+                    var relative = Path.Combine(Segment(action.Destination), cmd.FileName);
+                    var bytes = ScriptBytes(Script(guideTitle, step.Title, workDir, cmd, assets));
+                    files.Add(relative, new(relative, bytes, cmd.StepNumber, cmd.CommandNumber));
+                    index.AppendLine(prefix + relative + "  [" + action.Status + (action.AsTestUser ? " | Test user" : "") + "]");
+                    index.AppendLine("        " + cmd.Label);
+                }
+                if (ManualNote(action, cmd.Note) is { } note) index.AppendLine("        " + note);
+                if (cmd.Confirmation != null) index.AppendLine("        Confirm: " + cmd.Confirmation);
             }
+            if (step.Stop != null) index.AppendLine("  STOP / CHECK: " + step.Stop);
+            if (step.Acknowledge != null) index.AppendLine("  CONFIRM: " + step.Acknowledge);
         }
-
-        var manifest = new StringBuilder();
-        manifest.AppendLine("PKI Foundry for AD CS - Offline File Transfer Script Bundle");
-        manifest.AppendLine("=======================================================");
-        manifest.AppendLine("Guide:            " + guideTitle);
-        if (!string.IsNullOrWhiteSpace(targetName))
-            manifest.AppendLine("Target:           " + targetName);
-        manifest.AppendLine("Working folder:   " + normalizedDir);
-        if (!string.IsNullOrWhiteSpace(transferHint))
-            manifest.AppendLine("Transfer method:  " + transferHint);
-        manifest.AppendLine("");
-        manifest.AppendLine("HOW TO USE (No Enhanced Session / No Long Copy-Paste Needed):");
-        manifest.AppendLine("1. Copy this entire folder onto your transfer media (P0-Transfer.vhdx or USB P0TRANSFER)");
-        manifest.AppendLine("   and move it into " + normalizedDir + " on the target machine.");
-        manifest.AppendLine("2. Verify SHA-256 hashes if your environment requires transfer integrity checks:");
-        manifest.AppendLine("   Get-FileHash .\\*.ps1 -Algorithm SHA256 | Format-Table Name, Hash -AutoSize");
-        manifest.AppendLine("3. Run each numbered script in order from elevated PowerShell using tab completion");
-        manifest.AppendLine("   (for example: .\\01-01<Tab> then Enter). Foundry never runs these files automatically.");
-        manifest.AppendLine("");
-        manifest.AppendLine("NUMBERED STEP SCRIPTS:");
-        foreach (var step in steps)
-        {
-            manifest.AppendLine("");
-            manifest.AppendLine("[" + step.Number.ToString(CultureInfo.InvariantCulture) + "] " + step.Title);
-            foreach (var file in scriptFiles.Where(f => f.StepNumber == step.Number))
-            {
-                manifest.AppendLine("  " + file.StepCode.PadRight(5) + " " + file.FileName);
-                manifest.AppendLine("        Task:   " + file.Label);
-                manifest.AppendLine("        SHA256: " + file.Sha256);
-            }
-            foreach (var urlCmd in step.Commands.Where(c => IsUrlOnly(c.ScriptText)))
-            {
-                manifest.AppendLine("  " + urlCmd.StepCode.PadRight(5) + " [Download URL - open on an online workstation]");
-                manifest.AppendLine("        Task:   " + urlCmd.Label);
-                manifest.AppendLine("        URL:    " + urlCmd.ScriptText.Trim());
-            }
-        }
-
-        var manifestText = manifest.ToString().Replace("\r\n", "\n").Replace("\n", "\r\n");
-        var manifestSha = Hashing.TextSha256(manifestText);
-        var result = new List<GuideExportFile>(scriptFiles.Count + 1)
-        {
-            new(ManifestFileName, "0.0", "Bundle manifest and SHA-256 index", manifestText, manifestSha, 0, 0)
-        };
-        result.AddRange(scriptFiles);
-        return result;
+        index.AppendLine();
+        index.AppendLine("FILE INTEGRITY  |  Compare SHA-256 values with the original index before use.");
+        index.AppendLine("Get-ChildItem -Recurse -File | Get-FileHash -Algorithm SHA256 | Format-List Path, Hash");
+        foreach (var file in files.Values) index.AppendLine(file.Sha256 + "  " + file.FileName);
+        return [new(ManifestFileName, Encoding.UTF8.GetBytes(CrLf(index.ToString())), 0, 0), .. files.Values];
     }
 
-    /// <summary>Writes all bundle files (00-README.txt + numbered NN-MM-*.ps1 scripts) into outputDirectory.</summary>
+    /// <summary>Publish only complete, independent revisions. Never merge packages or clear the user's media.</summary>
     public static string WritePackage(string outputDirectory, IReadOnlyList<GuideExportFile> files)
     {
-        var fullDir = Path.GetFullPath(outputDirectory);
-        Directory.CreateDirectory(fullDir);
+        var parent = Path.GetFullPath(outputDirectory);
+        var relative = Path.GetRelativePath(Path.GetPathRoot(parent)!, parent);
+        if (string.Equals(relative.Split(Path.DirectorySeparatorChar)[0], LabTransfer.DiskFolder, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Select the drive root or a folder outside the temporary exchange directory.");
+        var revision = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture)
+            + "-" + Guid.NewGuid().ToString("N")[..8];
+        var final = Path.Combine(parent, revision);
+        var staging = final + ".partial";
+        if (Directory.Exists(staging)) throw new IOException("Staging folder already exists.");
         foreach (var file in files)
-            File.WriteAllText(Path.Combine(fullDir, file.FileName), file.Content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-        return fullDir;
+        {
+            if (file.FileName.Split('/', '\\').Any(part => part is "" or "." or ".." || part.EndsWith('.')
+                || part.Any(ch => !char.IsAsciiLetterOrDigit(ch) && ch is not ('-' or '_' or '.'))))
+                throw new InvalidDataException("Invalid package path: " + file.FileName);
+        }
+        Directory.CreateDirectory(staging);
+        foreach (var file in files.OrderBy(f => f.FileName == ManifestFileName))
+        {
+            var path = Path.Combine(staging, file.FileName);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            stream.Write(file.Bytes);
+        }
+        Directory.Move(staging, final);
+        return final;
     }
 }
